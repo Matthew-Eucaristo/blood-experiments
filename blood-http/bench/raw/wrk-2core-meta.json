@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-29T17:23:00Z",
+  "generator": "wrk",
+  "config": {
+    "workers": 2,
+    "server_cpus": "0-1",
+    "load_cpus": "2-3"
+  },
+  "warmup": "2s",
+  "duration": "4s",
+  "repeats": 3,
+  "note": "wrk reports latency through p99, not p99.9. Load threads equal the two load CPUs."
+}

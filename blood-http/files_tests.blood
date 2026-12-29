@@ -1,0 +1,30 @@
+namespace blood_http
+
+test "percent decode leaves plain paths alone" {
+    assert percent_decode("/static/small.txt") == .Some("/static/small.txt")
+}
+
+test "percent decode rejects truncated escapes" {
+    assert percent_decode("/x%2") == .None
+    assert percent_decode("/x%zz") == .None
+    assert percent_decode("/x%00") == .None
+}
+
+test "safe_join rejects parent traversal" {
+    assert safe_join("public", "/static/../secret") == .None
+    assert safe_join("public", "/static/%2e%2e/secret") == .None
+    assert safe_join("public", "/static/..%2fsecret") == .None
+}
+
+test "safe_join keeps a normal file under the root" {
+    let got = safe_join("public", "/static/small.txt")
+    assert got is .Some(_)
+    if got is .Some(p) {
+        assert p.ends_with("public/static/small.txt") || p.ends_with("public\\static\\small.txt")
+    }
+}
+
+test "mime types for benchmark files" {
+    assert mime_of("small.txt") == "text/plain; charset=utf-8"
+    assert mime_of("large.bin") == "application/octet-stream"
+}

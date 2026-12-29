@@ -1,0 +1,118 @@
+namespace blood_http
+
+priv fn parse_text(s: str) -> ParseResult {
+    parse_request(s)
+}
+
+test "parses a simple GET" {
+    let raw = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    match parse_text(raw) {
+        .Done { req, consumed } => {
+            assert req.method is .Get
+            assert req.path == "/plaintext"
+            assert req.keep_alive
+            assert consumed == raw.len()
+        },
+        _ => assert false,
+    }
+}
+
+test "incomplete headers wait for the blank line" {
+    match parse_text("GET / HTTP/1.1\r\nHost: localhost\r\n") {
+        .Incomplete => assert true,
+        _ => assert false,
+    }
+}
+
+test "POST waits for the declared body" {
+    match parse_text("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nab") {
+        .Incomplete => assert true,
+        _ => assert false,
+    }
+}
+
+test "POST with a complete body is consumed" {
+    let raw = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nabcdNEXT"
+    match parse_text(raw) {
+        .Done { req, consumed } => {
+            assert req.method is .Post
+            assert req.body.len() == 4
+            assert consumed == raw.len() - 4
+        },
+        _ => assert false,
+    }
+}
+
+test "rejects a missing Host on HTTP/1.1" {
+    match parse_text("GET / HTTP/1.1\r\n\r\n") {
+        .Fail { status, close } => {
+            assert status == 400
+            assert close
+        },
+        _ => assert false,
+    }
+}
+
+test "rejects transfer encoding" {
+    match parse_text("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n") {
+        .Fail { status, close: _ } => assert status == 501,
+        _ => assert false,
+    }
+}
+
+test "rejects duplicate Content-Length" {
+    match parse_text("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na") {
+        .Fail { status, close: _ } => assert status == 400,
+        _ => assert false,
+    }
+}
+
+test "rejects a bare LF request line" {
+    match parse_text("GET / HTTP/1.1\nHost: x\n\n") {
+        .Fail { status, close: _ } => assert status == 400,
+        _ => assert false,
+    }
+}
+
+test "HTTP/1.0 defaults to close" {
+    match parse_text("GET / HTTP/1.0\r\n\r\n") {
+        .Done { req, consumed: _ } => assert !req.keep_alive,
+        _ => assert false,
+    }
+}
+
+test "HTTP/1.0 keep-alive token is honored" {
+    match parse_text("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n") {
+        .Done { req, consumed: _ } => assert req.keep_alive,
+        _ => assert false,
+    }
+}
+
+test "rejects an oversized header block" {
+    let raw = "GET / HTTP/1.1\r\nHost: x\r\nX-Long: "
+    let pad = ""
+    for _ in 0..40000 {
+        pad.push("a")
+    }
+    raw.push(pad)
+    raw.push("\r\n\r\n")
+    match parse_request(raw) {
+        .Fail { status, close: _ } => assert status == 431,
+        .Incomplete => assert false,
+        .Done { .. } => assert false,
+    }
+}
+
+test "rejects GET with a body" {
+    match parse_text("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\na") {
+        .Fail { status, close: _ } => assert status == 400,
+        _ => assert false,
+    }
+}
+
+test "rejects POST without Content-Length" {
+    match parse_text("POST /echo HTTP/1.1\r\nHost: x\r\n\r\n") {
+        .Fail { status, close: _ } => assert status == 411,
+        _ => assert false,
+    }
+}

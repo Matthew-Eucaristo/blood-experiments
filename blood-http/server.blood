@@ -1,0 +1,349 @@
+namespace blood_http
+
+pub const LISTENER: u64 = 9223372036854775808
+pub const DEFAULT_IDLE_NS: u64 = 30000000000
+pub const DEFAULT_HEADER_NS: u64 = 10000000000
+pub const POLL_SLICE_NS: u64 = 200000000
+
+pub struct Config {
+    pub port: u16,
+    pub workers: u64,
+    pub root: str,
+    pub idle_ns: u64,
+    pub header_ns: u64,
+    pub max_conns: u64,
+}
+
+pub struct Conn {
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    last_ns: u64,
+    born_ns: u64,
+    close_after: bool,
+    saw_request: bool,
+}
+
+pub fn Conn.new(now: u64) -> Conn {
+    Conn {
+        inbox: std.bytes.Bytes.with_capacity(4096),
+        outbox: std.bytes.Bytes.with_capacity(4096),
+        last_ns: now,
+        born_ns: now,
+        close_after: false,
+        saw_request: false,
+    }
+}
+
+pub struct Worker {
+    conns: Map<i32, Conn>,
+    root: str,
+    idle_ns: u64,
+    header_ns: u64,
+    max_conns: u64,
+}
+
+@derive(Copy)
+pub enum Step {
+    Moved { n: u64 }
+    Blocked
+    Ended
+    Failed
+}
+
+pub fn step_of(err: std.sys.IoError) -> Step {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other(code) => if code == std.os.EINTR { .Blocked } else { .Failed },
+        _ => .Failed,
+    }
+}
+
+pub fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+pub fn watch_token(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    let token = std.sys.Token { raw: raw }
+    try {
+        std.sys.Poll.modify(mut poll, fd, token, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            try {
+                std.sys.Poll.register(mut poll, fd, token, interest)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+    }
+}
+
+pub fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
+    watch_token(mut poll, fd, fd.to_u64() + 1, interest)
+}
+
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Step = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 8192)?
+        if n == 0 { .Ended } else { .Moved(n) }
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Step = try {
+        .Moved(std.sys.Net.send_from(f, tx, from)?)
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+pub fn hang_up(mut w: Worker, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net } {
+    let _ = w.conns.remove(fd)
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    close_fd(fd)
+}
+
+/// Parse and answer every complete request currently in the inbox.
+pub fn serve_inbox(mut w: Worker, mut c: Conn) needs { std.sys.Fs } {
+    loop {
+        if c.close_after {
+            break
+        }
+        match parse_request(c.inbox.view_of()) {
+            .Incomplete => break,
+            .Fail { status, close } => {
+                let reply = error_reply(status, false)
+                write_reply(mut c.outbox, reply)
+                c.close_after = true
+                c.saw_request = true
+                let _ = close
+                c.inbox.clear()
+                break
+            },
+            .Done { req, consumed } => {
+                let keep = req.keep_alive
+                let reply = handle(req, w.root)
+                write_reply(mut c.outbox, reply)
+                c.inbox.consume(consumed)
+                c.saw_request = true
+                if !keep {
+                    c.close_after = true
+                    break
+                }
+                continue
+            },
+        }
+    }
+}
+
+pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+    let sent: Step = loop (at: u64 = 0) {
+        if at == c.outbox.len() {
+            break .Moved(at)
+        }
+        match write_some(fd, c.outbox, at) {
+            .Moved(n) => continue(at + n),
+            .Blocked => break .Moved(at),
+            _ => break .Failed,
+        }
+    }
+    match sent {
+        .Moved(n) => {
+            c.outbox.consume(n)
+            if c.outbox.len() > 0 {
+                watch(mut poll, fd, std.sys.Interest.of(.Writable))
+            } else if c.close_after {
+                false
+            } else {
+                watch(mut poll, fd, std.sys.Interest.of(.Readable))
+            }
+        },
+        _ => false,
+    }
+}
+
+pub fn accept_all(mut w: Worker, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.accept_nonblocking(l)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break,
+            .Some(client) => {
+                let ready_client = try {
+                    std.sys.Net.set_nonblocking(client, true)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if !ready_client {
+                    std.sys.Net.close_quiet(move client)
+                    continue
+                }
+                let fd = std.os.into_raw(move client)
+                if w.conns.len() >= w.max_conns {
+                    close_fd(fd)
+                } else if watch(mut poll, fd, std.sys.Interest.of(.Readable)) {
+                    w.conns.insert(fd, Conn.new(std.perf.now_ns()))
+                } else {
+                    close_fd(fd)
+                }
+                continue
+            },
+        }
+    }
+}
+
+priv fn on_client(mut w: Worker, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+    if !w.conns.contains(fd) {
+        return
+    }
+    if dead {
+        hang_up(mut w, mut poll, fd)
+        return
+    }
+    let held = w.conns.remove(fd)
+    let .Some(c) = held else { return }
+    let now = std.perf.now_ns()
+    c.last_ns = now
+    let open = if writable {
+        flush(mut poll, fd, mut c)
+    } else {
+        match read_some(fd, mut c.inbox) {
+            .Moved(_) => {
+                if c.inbox.len() > MAX_HEADER_BYTES + MAX_BODY_BYTES + MAX_REQUEST_LINE {
+                    let reply = error_reply(413, false)
+                    write_reply(mut c.outbox, reply)
+                    c.close_after = true
+                    c.inbox.clear()
+                } else {
+                    serve_inbox(mut w, mut c)
+                }
+                flush(mut poll, fd, mut c)
+            },
+            .Blocked => watch(mut poll, fd, std.sys.Interest.of(.Readable)),
+            _ => false,
+        }
+    }
+    if open {
+        w.conns.insert(fd, move c)
+    } else {
+        std.sys.Poll.deregister(mut poll, fd) ?? ()
+        close_fd(fd)
+    }
+}
+
+pub fn sweep(mut w: Worker, mut poll: std.sys.Poller, now: u64) needs { std.sys.Poll, std.sys.Net } {
+    let stale: Vec<i32> = []
+    w.conns.for_each { fd, c =>
+        let idle = now - c.last_ns
+        let age = now - c.born_ns
+        if idle > w.idle_ns {
+            stale.push(fd)
+        } else         if !c.saw_request && age > w.header_ns {
+            stale.push(fd)
+        }
+    }
+    for fd in stale {
+        hang_up(mut w, mut poll, fd)
+    }
+}
+
+pub fn stopped(flag: Shared<Atomic<bool>>) -> bool {
+    std.sync.Shared.with(flag, { a => a.load(.Relaxed) })
+}
+
+pub fn run_loop(listener: i32, mut poll: std.sys.Poller, mut w: Worker, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+    let watched = watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable))
+    if !watched {
+        std.sync.Shared.release_atomic(move stop)
+        return
+    }
+    let ready = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        if stopped(stop) {
+            break
+        }
+        let failed: Option<std.sys.IoError> = try {
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(POLL_SLICE_NS))?
+            for i in 0..ready.len() {
+                let ev = ready[i]
+                if ev.token.raw == LISTENER {
+                    accept_all(mut w, mut poll, listener)
+                } else {
+                    on_client(mut w, mut poll, (ev.token.raw - 1).to_i32(), ev.writable, ev.hangup || ev.error)
+                }
+            }
+            sweep(mut w, mut poll, std.perf.now_ns())
+            .None
+        } catch {
+            err => .Some(err),
+        }
+        match failed {
+            .Some(_) => break,
+            .None => continue,
+        }
+    }
+    std.sync.Shared.release_atomic(move stop)
+}
+
+pub fn worker_main(cfg: Config, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let reuse = cfg.workers > 1
+    let listener = try {
+        std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(cfg.port),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: reuse, backlog: 1024 },
+        )?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("blood-http: listen failed")
+            let _ = err
+            std.sync.Shared.release_atomic(move stop)
+            return
+        },
+    }
+    try {
+        std.sys.Net.set_nonblocking(listener, true)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move listener)
+            std.sync.Shared.release_atomic(move stop)
+            return
+        },
+    }
+    let bound = std.sys.Net.local_port(listener) ?? cfg.port
+    if cfg.workers == 1 || bound != 0 {
+        std.sys.Stdio.eprintln("blood-http experimental listening on 127.0.0.1:$bound workers=${cfg.workers}")
+    }
+    let raw = std.os.into_raw(move listener)
+    let poll = try {
+        std.sys.Poll.open()?
+    } catch {
+        std.sys.IoError { .. } => {
+            close_fd(raw)
+            std.sync.Shared.release_atomic(move stop)
+            return
+        },
+    }
+    let w = Worker {
+        conns: Map.new(),
+        root: cfg.root.clone(),
+        idle_ns: cfg.idle_ns,
+        header_ns: cfg.header_ns,
+        max_conns: cfg.max_conns,
+    }
+    let q = poll
+    run_loop(raw, mut q, mut w, move stop)
+    std.sys.Poll.close(mut q) ?? ()
+    close_fd(raw)
+}

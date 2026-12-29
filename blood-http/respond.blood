@@ -1,0 +1,20 @@
+namespace blood_http
+
+pub fn write_reply(mut out: std.bytes.Bytes, reply: Reply) {
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(reply.status.to_u64())
+    out.push_byte(' ')
+    out.push_str(status_reason(reply.status))
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(reply.content_type)
+    out.push_str("\r\nContent-Length: ")
+    out.push_u64(reply.body.len())
+    if reply.keep_alive {
+        out.push_str("\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        out.push_str("\r\nConnection: close\r\n\r\n")
+    }
+    if !reply.head_only {
+        out.push_bytes(reply.body)
+    }
+}

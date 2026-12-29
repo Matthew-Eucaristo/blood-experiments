@@ -11,8 +11,8 @@ Like-with-like:
   blood-grep    selective geometric means from results.json (dense and
                 single-file -l early-exit cases are excluded there)
 
-Add a new experiment by dropping blood-<name>/ at the repo root with its own
-results.json, then extending load_rows() and the series list in main().
+CLI wall-time experiments only. blood-http uses a different metric
+(throughput ratio blood/peer) and is plotted by scripts/http_overview_chart.py.
 """
 from __future__ import annotations
 
@@ -189,7 +189,7 @@ def main() -> None:
     ax.set_xticks(x)
     ax.set_xticklabels([label for _, label in categories])
     ax.set_ylabel("Speedup (baseline median / Blood median)")
-    ax.set_title("Headline geometric-mean speedup across Blood experiments")
+    ax.set_title("Headline geometric-mean speedup across Blood CLI experiments")
     ax.grid(axis="y", color=GRID, which="both", zorder=0)
     ax.set_axisbelow(True)
     ax.legend(

@@ -1,0 +1,18 @@
+namespace blood_http
+
+test "HEAD responses omit the body and keep Content-Length" {
+    let out = std.bytes.Bytes.new()
+    let reply = text_reply(200, "Hello, World!", true, true)
+    write_reply(mut out, reply)
+    let text = out.to_str() ?? ""
+    assert text.contains("Content-Length: 13\r\n")
+    assert text.ends_with("\r\n\r\n")
+    assert !text.contains("Hello, World!")
+}
+
+test "GET responses include the body" {
+    let out = std.bytes.Bytes.new()
+    write_reply(mut out, text_reply(200, "Hello, World!", true, false))
+    let text = out.to_str() ?? ""
+    assert text.ends_with("Hello, World!")
+}
