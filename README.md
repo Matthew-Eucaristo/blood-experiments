@@ -89,11 +89,11 @@ Speedup is `peer_median / blood_median` render time, I/O excluded, same formula 
 
 | Workload | vs C++ | vs Rust | vs Go |
 |---|---:|---:|---:|
-| three-spheres 640×360 spp=32 | 0.90× | 0.95× | 2.70× |
-| cornell 400×400 spp=32 | 1.01× | 1.03× | 3.48× |
-| scatter 640×360 spp=16 | 0.91× | 0.94× | 3.07× |
-| studio 640×360 spp=16 | 1.05× | 1.05× | 3.80× |
-| four-scene geomean | 0.97× | 0.99× | 3.24× |
+| three-spheres 640×360 spp=32 | 0.90× | 0.99× | 1.56× |
+| cornell 400×400 spp=32 | 1.01× | 1.07× | 1.79× |
+| scatter 640×360 spp=16 | 0.91× | 0.95× | 1.74× |
+| studio 640×360 spp=16 | 1.06× | 1.08× | 2.26× |
+| four-scene geomean | 0.97× | 1.02× | 1.82× |
 
 ![blood-raytracer speedup vs C++, Rust, and Go](charts/raytracer.png)
 
@@ -109,7 +109,7 @@ The raytracer chart is rebuilt from `blood-raytracer/bench/results.json` by `pyt
 6. **Fair flags for grep.** Timed ripgrep is `rg --no-config --no-unicode -uuu -N --no-heading --color never` under `LC_ALL=C`, so case-folding and the file set match GNU grep. Default rg with Unicode and gitignore is a different program.
 7. **`channel_mix_51_stereo`** in blood-ffmpeg copies channels; FFmpeg downmixes. It is excluded from the ffmpeg geomeans and op counts, remains in the per-operation tables as not comparable, and is excluded from win/loss lists.
 8. **HTTP peers do more work per request** than blood-http (Date/Server headers, a fuller stack, nginx `sendfile` on static). Generator-limited two-core cells are lower bounds on server capacity, not upper bounds.
-9. **blood-raytracer is a same-algorithm bake-off.** C++, Rust, and Go ports share the scene files, RNG, BVH, `f64`, and bounce limits. A 10% C++ lead on three-spheres is a compiler/codegen gap, not extra features. Go's 2.7–3.8× is the same work, bit-exact pixels. Python is omitted from the headlines.
+9. **blood-raytracer is a same-algorithm bake-off.** C++, Rust, and Go ports share the scene files, RNG, BVH, `f64`, and bounce limits. A 10% C++ lead on three-spheres is a compiler/codegen gap, not extra features. Go's 1.56–2.26× is the same work, bit-exact pixels. Python is omitted from the headlines. Peak RSS is child `VmHWM`; `wait4` `ru_maxrss` after fork from Python is the parent high-water mark and is not used.
 10. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
 
 ## What I learned so far
@@ -121,7 +121,7 @@ The raytracer chart is rebuilt from `blood-raytracer/bench/results.json` by `pyt
 5. **Correctness on a bounded subset can be excellent.** Bit-exact WAV/FLAC/PNG/Y4M copies, 200/200 jq cases, 477/477 grep cases, 6/6 HTTP bodies, and bit-exact path-tracer pixels across Blood, C++, Rust, Go, and Python. The failures that remain are algorithm gaps (linear resample vs libswresample, Pike VM vs a DFA, no LPC in FLAC, no `sendfile`), not an inability to write the program.
 6. **Parallelism is not free.** On sub-2 ms ffmpeg jobs, `parallel -j4` was slower than sequential blood-ffmpeg. grep’s 4-thread recursive pool helps, and still does not match ripgrep’s walker. Tiny work plus process or pool overhead is easy to misread as a language result.
 7. **A minimal HTTP server is not the same work as nginx.** blood-http omits `Date` and `Server`, reads static files into memory, and implements a handful of routes. nginx JSON/echo/CPU in this campaign run in njs, so those wins are not native-C nginx. On the native routes, one-core plaintext is a small lead (1.06×) and static/churn are losses (0.66–0.97×). The interesting remaining work on that side is `sendfile`, real headers, and not saturating the load generator.
-8. **Heavy scalar floating point is a different profile from parsers.** blood-raytracer's four-scene geomean is 0.97× vs C++ and 0.99× vs Rust, with 97% parallel efficiency at 4 threads. That is next to g++ `-O3` and `cargo --release` on one kernel, not a claim about codecs or grep. Go is 3.24× on the same bit-exact path. The remaining work on that side is SIMD and a better BVH, not “can Blood multiply.”
+8. **Heavy scalar floating point is a different profile from parsers.** blood-raytracer's four-scene geomean is 0.97× vs C++ and 1.02× vs Rust, with 99% parallel efficiency at 4 threads. That is next to g++ `-O3` and `cargo --release` on one kernel, not a claim about codecs or grep. Go is 1.82× on the same bit-exact path after removing measured copies in the hit loop. The remaining work on that side is SIMD and a better BVH.
 9. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
 
 ## How to build

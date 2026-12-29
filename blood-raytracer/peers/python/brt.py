@@ -686,6 +686,17 @@ def has_flag(args: list[str], name: str) -> bool:
     return name in args
 
 
+def peak_rss_kib() -> int:
+    try:
+        with open("/proc/self/status", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    except OSError:
+        return 0
+    return 0
+
+
 def write_ppm(path: str, w: int, h: int, rgb: bytearray) -> None:
     with open(path, "wb") as f:
         f.write(f"P6\n{w} {h}\n255\n".encode("ascii"))
@@ -719,7 +730,7 @@ def main() -> int:
     if not has_flag(args, "--dry") and out:
         write_ppm(out, sc.width, sc.height, rgb)
     print(
-        f"brt render_ns={ns} rays={rays} width={sc.width} height={sc.height} spp={sc.spp} threads=1 prims={len(sc.prims)} nodes={len(sc.nodes)}",
+        f"brt render_ns={ns} rays={rays} width={sc.width} height={sc.height} spp={sc.spp} threads=1 prims={len(sc.prims)} nodes={len(sc.nodes)} rss_kib={peak_rss_kib()}",
         file=sys.stderr,
     )
     return 0

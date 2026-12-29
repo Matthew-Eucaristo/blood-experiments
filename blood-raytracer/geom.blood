@@ -86,28 +86,26 @@ pub fn prim_bounds(p: Prim) -> Aabb {
     }
 }
 
+pub fn aabb_axis(orig: f64, dir: f64, mn: f64, mx: f64, tmin: f64, tmax: f64) -> Option<(f64, f64)> {
+    let inv = 1.0 / dir
+    let t0 = (mn - orig) * inv
+    let t1 = (mx - orig) * inv
+    let lo = if inv < 0.0 { t1 } else { t0 }
+    let hi = if inv < 0.0 { t0 } else { t1 }
+    let ntmin = if lo > tmin { lo } else { tmin }
+    let ntmax = if hi < tmax { hi } else { tmax }
+    if ntmax <= ntmin { .None } else { .Some((ntmin, ntmax)) }
+}
+
 pub fn aabb_hit(b: Aabb, r: Ray, tmin0: f64, tmax0: f64) -> bool {
-    let tmin = tmin0
-    let tmax = tmax0
-    let a: u64 = 0
-    while a < 3 {
-        let orig = if a == 0 { r.o.x } else if a == 1 { r.o.y } else { r.o.z }
-        let dir = if a == 0 { r.d.x } else if a == 1 { r.d.y } else { r.d.z }
-        let mn = if a == 0 { b.mn.x } else if a == 1 { b.mn.y } else { b.mn.z }
-        let mx = if a == 0 { b.mx.x } else if a == 1 { b.mx.y } else { b.mx.z }
-        let inv = 1.0 / dir
-        let t0 = (mn - orig) * inv
-        let t1 = (mx - orig) * inv
-        let lo = if inv < 0.0 { t1 } else { t0 }
-        let hi = if inv < 0.0 { t0 } else { t1 }
-        let ntmin = if lo > tmin { lo } else { tmin }
-        let ntmax = if hi < tmax { hi } else { tmax }
-        if ntmax <= ntmin { return false }
-        tmin = ntmin
-        tmax = ntmax
-        a += 1
-    }
-    true
+    let x = aabb_axis(r.o.x, r.d.x, b.mn.x, b.mx.x, tmin0, tmax0)
+    if x is .None { return false }
+    let (tmin, tmax) = x ?? (0.0, 0.0)
+    let y = aabb_axis(r.o.y, r.d.y, b.mn.y, b.mx.y, tmin, tmax)
+    if y is .None { return false }
+    let (tmin2, tmax2) = y ?? (0.0, 0.0)
+    let z = aabb_axis(r.o.z, r.d.z, b.mn.z, b.mx.z, tmin2, tmax2)
+    z is .Some(_)
 }
 
 @derive(Copy)
@@ -246,10 +244,18 @@ pub fn bvh_hit(nodes: [BvhNode], order: [u64], prims: [Prim], r: Ray, tmin0: f64
     let hit = false
     let best = hit0()
     let tmax = tmax0
-    let stack = Vec.with_capacity<u64>(64)
-    stack.push(0)
-    while stack.len() > 0 {
-        let id = stack.pop() catch { _ => break }
+    // Fixed stack: the previous Vec.with_capacity path allocated on every ray.
+    let stack: [u64; 64] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    let sp: u64 = 1
+    stack[0] = 0
+    while sp > 0 {
+        sp -= 1
+        let id = stack[sp]
         let node = nodes[id]
         if !aabb_hit(node.box, r, tmin0, tmax) { continue }
         if node.count > 0 {
@@ -263,9 +269,11 @@ pub fn bvh_hit(nodes: [BvhNode], order: [u64], prims: [Prim], r: Ray, tmin0: f64
                 }
                 k += 1
             }
-        } else {
-            stack.push(node.left)
-            stack.push(node.right)
+        } else if sp < 62 {
+            stack[sp] = node.left
+            sp += 1
+            stack[sp] = node.right
+            sp += 1
         }
     }
     if hit { .Some(best) } else { .None }

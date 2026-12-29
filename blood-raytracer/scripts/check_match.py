@@ -24,7 +24,7 @@ BIN = {
 STATS_RE = re.compile(
     r"brt render_ns=(?P<ns>\d+) rays=(?P<rays>\d+) width=(?P<w>\d+) "
     r"height=(?P<h>\d+) spp=(?P<spp>\d+) threads=(?P<th>\d+) "
-    r"prims=(?P<prims>\d+) nodes=(?P<nodes>\d+)"
+    r"prims=(?P<prims>\d+) nodes=(?P<nodes>\d+)(?: rss_kib=(?P<rss>\d+))?"
 )
 
 

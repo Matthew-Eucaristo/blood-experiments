@@ -239,25 +239,26 @@ fn prim_bounds(p: &Prim) -> Aabb {
     b
 }
 
-fn aabb_hit(b: Aabb, r: Ray, mut tmin: f64, mut tmax: f64) -> bool {
-    for a in 0..3 {
-        let orig = [r.o.x, r.o.y, r.o.z][a];
-        let dir = [r.d.x, r.d.y, r.d.z][a];
-        let mn = [b.mn.x, b.mn.y, b.mn.z][a];
-        let mx = [b.mx.x, b.mx.y, b.mx.z][a];
-        let inv = 1.0 / dir;
-        let mut t0 = (mn - orig) * inv;
-        let mut t1 = (mx - orig) * inv;
-        if inv < 0.0 {
-            std::mem::swap(&mut t0, &mut t1);
-        }
-        tmin = if t0 > tmin { t0 } else { tmin };
-        tmax = if t1 < tmax { t1 } else { tmax };
-        if tmax <= tmin {
-            return false;
-        }
+fn aabb_axis(orig: f64, dir: f64, mn: f64, mx: f64, tmin: &mut f64, tmax: &mut f64) -> bool {
+    let inv = 1.0 / dir;
+    let mut t0 = (mn - orig) * inv;
+    let mut t1 = (mx - orig) * inv;
+    if inv < 0.0 {
+        std::mem::swap(&mut t0, &mut t1);
     }
-    true
+    if t0 > *tmin {
+        *tmin = t0;
+    }
+    if t1 < *tmax {
+        *tmax = t1;
+    }
+    *tmax > *tmin
+}
+
+fn aabb_hit(b: Aabb, r: Ray, mut tmin: f64, mut tmax: f64) -> bool {
+    aabb_axis(r.o.x, r.d.x, b.mn.x, b.mx.x, &mut tmin, &mut tmax)
+        && aabb_axis(r.o.y, r.d.y, b.mn.y, b.mx.y, &mut tmin, &mut tmax)
+        && aabb_axis(r.o.z, r.d.z, b.mn.z, b.mx.z, &mut tmin, &mut tmax)
 }
 
 #[derive(Clone, Copy)]
@@ -475,7 +476,7 @@ fn bvh_hit(sc: &Scene, r: Ray, tmin: f64, mut tmax: f64) -> Option<Hit> {
     sp += 1;
     while sp > 0 {
         sp -= 1;
-        let node = sc.nodes[stack[sp] as usize];
+        let node = &sc.nodes[stack[sp] as usize];
         if !aabb_hit(node.box_, r, tmin, tmax) {
             continue;
         }
@@ -987,6 +988,18 @@ fn write_ppm(path: &str, w: u32, h: u32, rgb: &[u8]) -> bool {
     f.write_all(rgb).is_ok()
 }
 
+fn peak_rss_kib() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            return rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    0
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if has_flag(&args, "--help") || has_flag(&args, "-h") || args.len() < 2 {
@@ -1049,6 +1062,7 @@ fn main() {
         std::process::exit(1);
     }
     eprintln!(
-        "brt render_ns={ns} rays={rays} width={width} height={height} spp={spp} threads={threads} prims={prims} nodes={nodes}"
+        "brt render_ns={ns} rays={rays} width={width} height={height} spp={spp} threads={threads} prims={prims} nodes={nodes} rss_kib={}",
+        peak_rss_kib()
     );
 }

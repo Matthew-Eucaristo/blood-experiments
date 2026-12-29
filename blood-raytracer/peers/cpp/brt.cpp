@@ -703,6 +703,18 @@ static bool has_flag(int argc, char** argv, const std::string& name) {
     return false;
 }
 
+static long peak_rss_kib() {
+    std::ifstream f("/proc/self/status");
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("VmHWM:", 0) != 0) continue;
+        std::size_t i = 6;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
+        return std::strtol(line.c_str() + i, nullptr, 10);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (has_flag(argc, argv, "--help") || has_flag(argc, argv, "-h") || argc < 2) {
         std::cerr << "usage: brt --scene FILE [--out FILE] [--width N] [--height N] [--spp N]\n"
@@ -747,6 +759,6 @@ int main(int argc, char** argv) {
     std::cerr << "brt render_ns=" << st.render_ns << " rays=" << st.rays
               << " width=" << sc.width << " height=" << sc.height << " spp=" << sc.spp
               << " threads=" << threads << " prims=" << sc.prims.size()
-              << " nodes=" << sc.nodes.size() << "\n";
+              << " nodes=" << sc.nodes.size() << " rss_kib=" << peak_rss_kib() << "\n";
     return 0;
 }

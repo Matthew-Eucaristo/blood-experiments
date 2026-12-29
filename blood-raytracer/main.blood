@@ -24,6 +24,25 @@ pub fn parse_f64_or(text: str, fallback: f64) -> f64 {
     std.num.parse_f64(text) ?? fallback
 }
 
+pub fn peak_rss_kib() -> u64 needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text("/proc/self/status")?
+    } catch {
+        std.sys.IoError { .. } => return 0
+        std.Malformed { .. } => return 0
+    }
+    for line in text.lines() {
+        if line.len() >= 6 && line[0..6] == "VmHWM:" {
+            let rest = line[6..].trim()
+            let parts = rest.split(" ")
+            if parts.len() > 0 {
+                return parse_u64_or(parts[0], 0)
+            }
+        }
+    }
+    0
+}
+
 pub fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("blood-raytracer: experimental CPU path tracer, not a production renderer")
     std.sys.Stdio.eprintln("usage: blood-raytracer --scene FILE [--out FILE] [--width N] [--height N] [--spp N]")
@@ -97,6 +116,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         std.text.push_u64(mut msg, sc.prims.len())
         msg.push(" nodes=")
         std.text.push_u64(mut msg, sc.nodes.len())
+        msg.push(" rss_kib=")
+        std.text.push_u64(mut msg, peak_rss_kib())
         std.sys.Stdio.eprintln(msg)
         0
     }

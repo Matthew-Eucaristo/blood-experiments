@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,18 +92,21 @@ func randomUnit(g *rng) vec3 {
 	z := g.next()*2 - 1
 	a := g.next() * (2 * pi)
 	r := math.Sqrt(math.Max(0, 1-z*z))
-	return vec3{r * math.Cos(a), r * math.Sin(a), z}
+	s, c := math.Sincos(a)
+	return vec3{r * c, r * s, z}
 }
 func randomInDisk(g *rng) vec3 {
 	r := math.Sqrt(g.next())
 	a := g.next() * (2 * pi)
-	return vec3{r * math.Cos(a), r * math.Sin(a), 0}
+	s, c := math.Sincos(a)
+	return vec3{r * c, r * s, 0}
 }
 func cosineDir(n vec3, g *rng) vec3 {
 	r1, r2 := g.next(), g.next()
 	phi := 2 * pi * r1
-	x := math.Cos(phi) * math.Sqrt(r2)
-	y := math.Sin(phi) * math.Sqrt(r2)
+	s, c := math.Sincos(phi)
+	x := c * math.Sqrt(r2)
+	y := s * math.Sqrt(r2)
 	z := math.Sqrt(math.Max(0, 1-r2))
 	w := n.unit()
 	helper := vec3{1, 0, 0}
@@ -174,29 +178,50 @@ func primBounds(p prim) aabb {
 	return b
 }
 
-func aabbHit(b aabb, r ray, tmin, tmax float64) bool {
-	orig := [3]float64{r.o.x, r.o.y, r.o.z}
-	dir := [3]float64{r.d.x, r.d.y, r.d.z}
-	mn := [3]float64{b.mn.x, b.mn.y, b.mn.z}
-	mx := [3]float64{b.mx.x, b.mx.y, b.mx.z}
-	for a := 0; a < 3; a++ {
-		inv := 1.0 / dir[a]
-		t0 := (mn[a] - orig[a]) * inv
-		t1 := (mx[a] - orig[a]) * inv
-		if inv < 0 {
-			t0, t1 = t1, t0
-		}
-		if t0 > tmin {
-			tmin = t0
-		}
-		if t1 < tmax {
-			tmax = t1
-		}
-		if tmax <= tmin {
-			return false
-		}
+func aabbHit(b *aabb, r *ray, tmin, tmax float64) bool {
+	inv := 1.0 / r.d.x
+	t0 := (b.mn.x - r.o.x) * inv
+	t1 := (b.mx.x - r.o.x) * inv
+	if inv < 0 {
+		t0, t1 = t1, t0
 	}
-	return true
+	if t0 > tmin {
+		tmin = t0
+	}
+	if t1 < tmax {
+		tmax = t1
+	}
+	if tmax <= tmin {
+		return false
+	}
+	inv = 1.0 / r.d.y
+	t0 = (b.mn.y - r.o.y) * inv
+	t1 = (b.mx.y - r.o.y) * inv
+	if inv < 0 {
+		t0, t1 = t1, t0
+	}
+	if t0 > tmin {
+		tmin = t0
+	}
+	if t1 < tmax {
+		tmax = t1
+	}
+	if tmax <= tmin {
+		return false
+	}
+	inv = 1.0 / r.d.z
+	t0 = (b.mn.z - r.o.z) * inv
+	t1 = (b.mx.z - r.o.z) * inv
+	if inv < 0 {
+		t0, t1 = t1, t0
+	}
+	if t0 > tmin {
+		tmin = t0
+	}
+	if t1 < tmax {
+		tmax = t1
+	}
+	return tmax > tmin
 }
 
 type hit struct {
@@ -206,7 +231,7 @@ type hit struct {
 	ok     bool
 }
 
-func sphereHit(p prim, r ray, tmin, tmax float64) hit {
+func sphereHit(p *prim, r *ray, tmin, tmax float64) hit {
 	oc := r.o.sub(p.a)
 	a := r.d.len2()
 	halfB := oc.dot(r.d)
@@ -233,7 +258,7 @@ func sphereHit(p prim, r ray, tmin, tmax float64) hit {
 	return hit{t: t, p: hp, n: n, mat: p.mat, ok: true}
 }
 
-func quadHit(p prim, r ray, tmin, tmax float64) hit {
+func quadHit(p *prim, r *ray, tmin, tmax float64) hit {
 	n := p.b.cross(p.c)
 	if n.len2() == 0 {
 		return hit{}
@@ -264,7 +289,7 @@ func quadHit(p prim, r ray, tmin, tmax float64) hit {
 	return hit{t: t, p: r.at(t), n: nn, mat: p.mat, ok: true}
 }
 
-func primHit(p prim, r ray, tmin, tmax float64) hit {
+func primHit(p *prim, r *ray, tmin, tmax float64) hit {
 	if p.kind == primSphere {
 		return sphereHit(p, r, tmin, tmax)
 	}
@@ -376,15 +401,20 @@ func bvhHit(sc *scene, r ray, tmin, tmax float64) hit {
 	sp := 0
 	stack[sp] = 0
 	sp++
+	nodes := sc.nodes
+	prims := sc.prims
+	order := sc.order
+	rp := &r
 	for sp > 0 {
 		sp--
-		node := sc.nodes[stack[sp]]
-		if !aabbHit(node.box, r, tmin, tmax) {
+		node := &nodes[stack[sp]]
+		if !aabbHit(&node.box, rp, tmin, tmax) {
 			continue
 		}
 		if node.count > 0 {
-			for i := uint32(0); i < node.count; i++ {
-				tmp := primHit(sc.prims[sc.order[node.start+i]], r, tmin, tmax)
+			end := node.start + node.count
+			for i := node.start; i < end; i++ {
+				tmp := primHit(&prims[order[i]], rp, tmin, tmax)
 				if tmp.ok {
 					tmax = tmp.t
 					best = tmp
@@ -444,7 +474,7 @@ func sampleLights(sc *scene, h hit, n, alb vec3, g *rng, rays *uint64) vec3 {
 	if li >= nL {
 		li = nL - 1
 	}
-	lp := sc.prims[sc.lights[li]]
+	lp := &sc.prims[sc.lights[li]]
 	su, sv := g.next(), g.next()
 	point := lp.a.add(lp.b.scale(su)).add(lp.c.scale(sv))
 	to := point.sub(h.p)
@@ -805,6 +835,23 @@ func hasFlag(args []string, name string) bool {
 	return false
 }
 
+func peakRSSKiB() uint64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "VmHWM:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				v, _ := strconv.ParseUint(f[1], 10, 64)
+				return v
+			}
+		}
+	}
+	return 0
+}
+
 func writePPM(path string, w, h uint32, rgb []byte) error {
 	f, err := os.Create(path)
 	if err != nil {
@@ -819,6 +866,18 @@ func writePPM(path string, w, h uint32, rgb []byte) error {
 }
 
 func main() {
+	if p := os.Getenv("BRT_CPUPROFILE"); p != "" {
+		f, err := os.Create(p)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "brt: cpu profile: %v\n", err)
+			os.Exit(1)
+		}
+		_ = pprof.StartCPUProfile(f)
+		defer func() {
+			pprof.StopCPUProfile()
+			_ = f.Close()
+		}()
+	}
 	args := os.Args
 	if hasFlag(args, "--help") || hasFlag(args, "-h") || len(args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: brt --scene FILE [--out FILE] [--width N] [--height N] [--spp N]")
@@ -877,6 +936,6 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	fmt.Fprintf(os.Stderr, "brt render_ns=%d rays=%d width=%d height=%d spp=%d threads=%d prims=%d nodes=%d\n",
-		ns, rays, sc.width, sc.height, sc.spp, threads, len(sc.prims), len(sc.nodes))
+	fmt.Fprintf(os.Stderr, "brt render_ns=%d rays=%d width=%d height=%d spp=%d threads=%d prims=%d nodes=%d rss_kib=%d\n",
+		ns, rays, sc.width, sc.height, sc.spp, threads, len(sc.prims), len(sc.nodes), peakRSSKiB())
 }

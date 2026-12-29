@@ -25,7 +25,7 @@ BLOOD_TOOLCHAIN=0.0.26 blood build --release -o blood-raytracer
 ./blood-raytracer --scene scenes/three-spheres.brt --out /tmp/out.ppm --width 320 --height 180 --spp 16 --threads 4
 ```
 
-Useful flags: `--scene`, `--out`, `--width`, `--height`, `--spp`, `--threads`, `--seed`, `--max-depth`, `--exposure`, `--dry`. `--help` prints the list. Stats go to stderr as `brt render_ns=… rays=…`.
+Useful flags: `--scene`, `--out`, `--width`, `--height`, `--spp`, `--threads`, `--seed`, `--max-depth`, `--exposure`, `--dry`. `--help` prints the list. Stats go to stderr as `brt render_ns=… rays=… rss_kib=…`.
 
 Peers (same flags, same `.brt` files):
 
@@ -61,26 +61,30 @@ Not supported: textures, environment maps as NEE lights, spectral rendering, GPU
 
 Sources sit at the package root: `vec`, `rng`, `geom`, `scene`, `trace`, `main`. The inner loop is scalar `f64`. Threads split rows; they do not share a RNG.
 
-Four scenes, simple to showcase: `three-spheres.brt`, `cornell.brt`, `scatter.brt`, `studio.brt`.
+Four scenes: `three-spheres.brt`, `cornell.brt`, `scatter.brt`, `studio.brt`.
 
 ## Results
 
-Measured on a 4-core Intel Xeon guest. Speedup is `peer_median / blood_median` render time (I/O excluded). **A value above 1 means Blood finished sooner.** Raw rows: `bench/results.json`. Full tables: [COMPARISON.md](COMPARISON.md).
+Measured on a 4-core Intel Xeon guest. Speedup is `peer_median / blood_median` render time (I/O excluded). **A value above 1 means Blood finished sooner.** Win ≥ 1.05, tie 0.95 < speedup < 1.05, loss ≤ 0.95. Raw rows: `bench/results.json`. Full tables: [COMPARISON.md](COMPARISON.md).
 
-Four-scene geometric mean, 1 thread: **0.967× vs C++**, **0.992× vs Rust**, **3.24× vs Go**. Blood is a few percent around C++ and Rust on this kernel. Go is slower on the same work. Python was not used for these jobs.
+Four-scene geometric mean, 1 thread: **0.970× vs C++**, **1.020× vs Rust**, **1.819× vs Go**. Blood is within a few percent of C++ and Rust on this kernel. Go is slower on the same bit-exact path. Python was not used for these jobs.
 
 | Scene | Blood | C++ | Rust | Go | vs C++ | vs Rust | vs Go |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| three-spheres 640×360 spp=32 | 2.404 s | 2.164 s | 2.280 s | 6.483 s | 0.90× | 0.95× | 2.70× |
-| cornell 400×400 spp=32 | 8.986 s | 9.097 s | 9.277 s | 31.299 s | 1.01× | 1.03× | 3.48× |
-| scatter 640×360 spp=16 | 2.996 s | 2.726 s | 2.830 s | 9.188 s | 0.91× | 0.94× | 3.07× |
-| studio 640×360 spp=16 | 15.690 s | 16.535 s | 16.425 s | 59.686 s | 1.05× | 1.05× | 3.80× |
+| three-spheres 640×360 spp=32 | 2.394 s | 2.162 s | 2.368 s | 3.725 s | 0.90× | 0.99× | 1.56× |
+| cornell 400×400 spp=32 | 8.873 s | 8.938 s | 9.453 s | 15.899 s | 1.01× | 1.07× | 1.79× |
+| scatter 640×360 spp=16 | 2.981 s | 2.725 s | 2.845 s | 5.181 s | 0.91× | 0.95× | 1.74× |
+| studio 640×360 spp=16 | 15.391 s | 16.373 s | 16.587 s | 34.745 s | 1.06× | 1.08× | 2.26× |
 
-Studio, 4 threads: Blood 2.261 s (3.89× vs 1 thread, 97% efficiency). C++ 2.385 s, Rust 2.358 s, Go 8.644 s. Scaling is similar in every language because the work is independent pixels.
+Against C++: win on studio, tie on cornell, loss on three-spheres and scatter. Against Rust: wins on cornell and studio, ties on three-spheres and scatter. Against Go: win on every scene.
+
+Studio, 4 threads: Blood 2.212 s (3.96× vs 1 thread, 98.9% efficiency). C++ 2.361 s, Rust 2.425 s, Go 4.994 s.
 
 Correctness: 13/13 Blood unit tests. Tiny images were bit-exact across Blood, C++, Rust, Go, and Python (max abs error 0, PSNR infinite). Ray counts and BVH node counts agreed. Blood 1-thread and 4-thread pixels matched.
 
 ![Summary card](bench/charts/summary-card.png)
+
+![Studio 1600×900](renders/studio-1600x900.jpg)
 
 ![Studio](renders/studio.jpg)
 
@@ -96,15 +100,15 @@ Correctness: 13/13 Blood unit tests. Tiny images were bit-exact across Blood, C+
 
 ![Parallel efficiency](bench/charts/threads_efficiency.png)
 
-The committed JPEGs are higher spp than the timed jobs (studio 960×540 spp=256). They are for looking at, not for the clock.
+The committed JPEGs use a higher sample count than the timed jobs, plus a 5×5 bilateral filter applied only to those stills. The filter is not part of the renderer and is not used in any timing. Showcase: studio 1600×900 spp=192.
 
 ## Limitations
 
 - Not a production renderer and not a port of a book renderer.
-- Indoor frames at the timed spp still show Monte Carlo noise. The showcase JPEGs use more samples.
+- Indoor frames at the timed spp still show Monte Carlo noise. The showcase JPEGs use more samples and a display-only denoise.
 - Sky is not an NEE light; outdoor Lambert relies on bounce and the sun quad.
-- BVH is a midpoint split, not SAH. Scatter (~80 spheres) feels that.
-- `blood lint` reports `large_copy_struct` on `Prim` / `Hit` / `Camera` / `BvhNode` and a `silent_catch` on BVH stack pop.
+- BVH is a midpoint split, not SAH. Scatter (~80 spheres) has a lower ray rate for that reason.
+- `blood lint` reports `large_copy_struct` on `Prim` / `Hit` / `Camera` / `BvhNode`.
 
 ## Reproducing the benchmarks
 
@@ -115,7 +119,7 @@ python3 bench/plot.py
 python3 ../scripts/raytracer_overview_chart.py
 ```
 
-A full rerun needs Blood 0.0.26, g++ with libstdc++, Rustc/Cargo, Go, and Python 3 with matplotlib and Pillow. GNU `time` is not required; the runner uses `os.wait4`.
+A full rerun needs Blood 0.0.26, g++ with libstdc++, current stable rustc/cargo and Go, and Python 3 with matplotlib and Pillow. Peak RSS is the child's `/proc/self/status` `VmHWM` (`rss_kib=` on stderr). Linux `wait4` `ru_maxrss` after fork+exec still reports the Python parent's high-water mark, so it is not used.
 
 ```sh
 bash scripts/build.sh

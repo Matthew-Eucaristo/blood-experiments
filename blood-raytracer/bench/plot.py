@@ -311,60 +311,79 @@ def cpu_chart() -> None:
 
 
 def summary_card() -> None:
-    """1600×900 card: studio render + headline numbers. Exact pixel size."""
+    """1600×900 card: four-scene geomeans and per-scene range. Exact pixel size."""
     fig = plt.figure(figsize=(16, 9), dpi=100)
     fig.patch.set_facecolor(BG)
 
-    render_path = ROOT / "renders" / "studio.jpg"
+    render_path = ROOT / "renders" / "studio-1600x900.jpg"
+    if not render_path.exists():
+        render_path = ROOT / "renders" / "studio.jpg"
     if render_path.exists():
+        img = np.array(Image.open(render_path).convert("RGB"))
+        # Left panel is 58% of a 16:9 card (~1.03 aspect). Center-crop the still to fill it.
         ax_img = fig.add_axes([0.0, 0.0, 0.58, 1.0])
-        ax_img.imshow(np.array(Image.open(render_path)))
+        ih, iw = img.shape[:2]
+        crop_w = max(1, int(round(ih * (0.58 * 16.0 / 9.0))))
+        crop_w = min(crop_w, iw)
+        x0 = max(0, (iw - crop_w) // 2)
+        ax_img.imshow(img[:, x0 : x0 + crop_w], aspect="auto")
         ax_img.axis("off")
     else:
-        fig.text(0.08, 0.5, "renders/studio.jpg missing", color=LOSS, fontsize=16)
+        fig.text(0.08, 0.5, "renders/studio.jpg missing", color=LOSS, fontsize=18)
 
-    fig.text(0.60, 0.92, "blood-raytracer", fontsize=28, color=COLORS["blood"], weight="bold")
-    fig.text(0.60, 0.865, "CPU path tracer  ·  Blood 0.0.26  ·  same algorithm in C++ / Rust / Go", fontsize=10, color=MUTED)
+    scenes = ["three-spheres.brt", "cornell.brt", "scatter.brt", "studio.brt"]
+    geos = {}
+    ranges = {}
+    for lang in ("cpp", "rust", "go"):
+        ratios = []
+        for scene in scenes:
+            b = jobs("scene", lang="blood", scene=scene)
+            p = jobs("scene", lang=lang, scene=scene)
+            if not b or not p:
+                continue
+            ratios.append(p[0]["median_render_s"] / b[0]["median_render_s"])
+        if not ratios:
+            geos[lang] = 0.0
+            ranges[lang] = (0.0, 0.0)
+            continue
+        geos[lang] = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
+        ranges[lang] = (min(ratios), max(ratios))
 
-    studio = jobs("scene", lang="blood", scene="studio.brt")
-    three = jobs("scene", lang="blood", scene="three-spheres.brt")
-    if not studio or not three:
-        fig.savefig(CHARTS / "summary-card.png", dpi=100, facecolor=BG)
-        plt.close(fig)
-        return
-    b_studio = studio[0]
-    b_three = three[0]
-
-    def peer_speed(scene, lang):
-        b = jobs("scene", lang="blood", scene=scene)[0]["median_render_s"]
-        p = jobs("scene", lang=lang, scene=scene)[0]["median_render_s"]
-        return p / b
-
-    vs_cpp = peer_speed("studio.brt", "cpp")
-    vs_rust = peer_speed("studio.brt", "rust")
-    vs_go = peer_speed("studio.brt", "go")
-    rays = b_studio["median_rays_per_s"] / 1e6
+    fig.text(0.56, 0.91, "blood-raytracer", fontsize=32, color=COLORS["blood"], weight="bold")
+    fig.text(
+        0.56,
+        0.845,
+        "Blood 0.0.26  ·  same algorithm in C++ / Rust / Go",
+        fontsize=13,
+        color=MUTED,
+    )
+    fig.text(
+        0.56,
+        0.795,
+        "Four-scene geometric mean  ·  1 thread  ·  >1 Blood faster",
+        fontsize=14,
+        color=FG,
+    )
 
     cards = [
-        ("Studio 640×360 spp16", f"{b_studio['median_render_s']:.2f}s", f"{rays:.1f} M rays/s"),
-        ("vs C++ (studio)", f"{vs_cpp:.2f}×", "peer / Blood"),
-        ("vs Rust (studio)", f"{vs_rust:.2f}×", "peer / Blood"),
-        ("vs Go (studio)", f"{vs_go:.2f}×", "peer / Blood"),
+        ("vs C++", geos.get("cpp", 0), ranges.get("cpp", (0, 0)), COLORS["cpp"]),
+        ("vs Rust", geos.get("rust", 0), ranges.get("rust", (0, 0)), COLORS["rust"]),
+        ("vs Go", geos.get("go", 0), ranges.get("go", (0, 0)), COLORS["go"]),
     ]
-    y0 = 0.72
-    for i, (title, value, note) in enumerate(cards):
-        y = y0 - i * 0.13
-        fig.text(0.60, y, title, fontsize=11, color=MUTED)
-        fig.text(0.60, y - 0.045, value, fontsize=22, color=FG, weight="bold")
-        fig.text(0.82, y - 0.038, note, fontsize=10, color=MUTED)
+    y0 = 0.68
+    for i, (title, geo, (lo, hi), col) in enumerate(cards):
+        y = y0 - i * 0.16
+        fig.text(0.56, y, title, fontsize=16, color=MUTED)
+        fig.text(0.56, y - 0.055, f"{geo:.3f}×", fontsize=36, color=col, weight="bold")
+        fig.text(0.78, y - 0.038, f"range {lo:.3f}–{hi:.3f}", fontsize=16, color=MUTED)
 
     fig.text(
-        0.60,
-        0.14,
-        "Speedup is peer time / Blood time. Above 1 means Blood finished sooner.\n"
-        "Render time excludes scene load and PPM write. Same RNG, BVH, f64, scenes.\n"
-        "Not a production renderer. 4-core Xeon guest.",
-        fontsize=9.5,
+        0.56,
+        0.12,
+        "Speedup is peer median / Blood median render time.\n"
+        "Win ≥ 1.05  ·  tie 0.95–1.05  ·  loss ≤ 0.95\n"
+        "I/O excluded. Same RNG, BVH, f64, scenes. 4-core Xeon guest.",
+        fontsize=13,
         color=MUTED,
         linespacing=1.45,
         va="bottom",

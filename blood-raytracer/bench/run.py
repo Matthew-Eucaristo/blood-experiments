@@ -2,8 +2,10 @@
 """Benchmark campaign for blood-raytracer and language peers.
 
 Primary timed quantity is render_ns from the program (scene load and PPM
-write sit outside that timer). Wall time, peak RSS, and CPU come from
-os.wait4. GNU time is not required.
+write sit outside that timer). Wall time and CPU come from os.wait4.
+Peak RSS is the child's /proc/self/status VmHWM (rss_kib= on stderr).
+Linux ru_maxrss after fork+exec still reports the Python parent's HWM,
+so wait4 RSS is not used. GNU time is not required.
 """
 from __future__ import annotations
 
@@ -27,12 +29,15 @@ RESULTS = BENCH / "results.json"
 STATS_RE = re.compile(
     r"brt render_ns=(?P<ns>\d+) rays=(?P<rays>\d+) width=(?P<w>\d+) "
     r"height=(?P<h>\d+) spp=(?P<spp>\d+) threads=(?P<th>\d+) "
-    r"prims=(?P<prims>\d+) nodes=(?P<nodes>\d+)"
+    r"prims=(?P<prims>\d+) nodes=(?P<nodes>\d+)(?: rss_kib=(?P<rss>\d+))?"
 )
 
 ENV = os.environ.copy()
 ENV["BLOOD_TOOLCHAIN"] = "0.0.26"
 ENV["CARGO_TERM_COLOR"] = "never"
+# Prefer current stable Go / rustc when installed beside the image defaults.
+_extra_path = "/usr/local/go-1.27.5/bin:/usr/local/cargo/bin"
+ENV["PATH"] = _extra_path + ":" + ENV.get("PATH", "")
 
 BINS = {
     "blood": [str(ROOT / "blood-raytracer")],
@@ -135,7 +140,8 @@ def measure_compile() -> dict:
         "seconds": t,
         "binary": str(ROOT / "blood-raytracer"),
         "bytes": (ROOT / "blood-raytracer").stat().st_size,
-        "cmd": "BLOOD_TOOLCHAIN=0.0.26 blood build --release -o blood-raytracer",
+        "cmd": "rm -rf .blood && BLOOD_TOOLCHAIN=0.0.26 blood build --release -o blood-raytracer",
+        "note": "package rebuild; toolchain cache in ~/.cache/blood is not deleted (std is not recompiled)",
     }
     print(f"  blood {t:.3f}s  {(ROOT / 'blood-raytracer').stat().st_size} bytes", flush=True)
 
@@ -152,24 +158,47 @@ def measure_compile() -> dict:
 
     rust_dir = ROOT / "peers" / "rust"
     subprocess.run(["cargo", "clean"], cwd=rust_dir, env=ENV, capture_output=True)
-    t, _, _, _ = time_cmd(["cargo", "build", "--release"], cwd=rust_dir)
+    env_rs = ENV.copy()
+    env_rs["CARGO_INCREMENTAL"] = "0"
+    t0 = time.perf_counter()
+    p = subprocess.run(
+        ["cargo", "build", "--release"],
+        cwd=rust_dir,
+        capture_output=True,
+        text=True,
+        env=env_rs,
+    )
+    t = time.perf_counter() - t0
+    if p.returncode != 0:
+        raise SystemExit(f"cargo build failed\n{p.stderr}")
     rust_bin = rust_dir / "target" / "release" / "brt"
     rows["rust"] = {
         "seconds": t,
         "binary": str(rust_bin),
         "bytes": rust_bin.stat().st_size,
-        "cmd": "cargo build --release",
+        "cmd": "CARGO_INCREMENTAL=0 cargo clean && cargo build --release",
+        "note": "crates.io deps already downloaded; incremental compilation off",
     }
     print(f"  rust  {t:.3f}s  {rust_bin.stat().st_size} bytes", flush=True)
 
     go_dir = ROOT / "peers" / "go"
     (go_dir / "brt").unlink(missing_ok=True)
-    t, _, _, _ = time_cmd(["go", "build", "-o", "brt", "."], cwd=go_dir)
+    gocache = BENCH / "tmp" / "gocache"
+    subprocess.run(["rm", "-rf", str(gocache)], check=False)
+    gocache.mkdir(parents=True, exist_ok=True)
+    env_go = ENV.copy()
+    env_go["GOCACHE"] = str(gocache)
+    t0 = time.perf_counter()
+    p = subprocess.run(["go", "build", "-o", "brt", "."], cwd=go_dir, capture_output=True, text=True, env=env_go)
+    t = time.perf_counter() - t0
+    if p.returncode != 0:
+        raise SystemExit(f"go build failed\n{p.stderr}")
     rows["go"] = {
         "seconds": t,
         "binary": str(go_dir / "brt"),
         "bytes": (go_dir / "brt").stat().st_size,
-        "cmd": "go build -ldflags= -o brt .",
+        "cmd": "GOCACHE=<empty> go build -o brt .",
+        "note": "fresh GOCACHE; stdlib in GOROOT is still precompiled",
     }
     print(f"  go    {t:.3f}s  {(go_dir / 'brt').stat().st_size} bytes", flush=True)
 
@@ -225,7 +254,7 @@ def run_wait4(cmd: list[str]) -> dict:
         "render_ns": render_ns,
         "rays": rays,
         "rays_per_s": rays / render_s if render_s > 0 else 0.0,
-        "rss_kib": int(ru.ru_maxrss),
+        "rss_kib": int(m.group("rss")) if m.group("rss") else 0,
         "cpu_user_s": float(ru.ru_utime),
         "cpu_sys_s": float(ru.ru_stime),
         "cpu_s": float(ru.ru_utime) + float(ru.ru_stime),
@@ -354,9 +383,9 @@ def run_suite() -> dict:
     jobs: list[dict] = []
 
     scene_specs = [
-        ("three-spheres.brt", 640, 360, 32, 1, 1, 5),
-        ("cornell.brt", 400, 400, 32, 1, 1, 5),
-        ("scatter.brt", 640, 360, 16, 1, 1, 5),
+        ("three-spheres.brt", 640, 360, 32, 1, 1, 3),
+        ("cornell.brt", 400, 400, 32, 1, 1, 3),
+        ("scatter.brt", 640, 360, 16, 1, 1, 3),
         ("studio.brt", 640, 360, 16, 1, 1, 3),
     ]
     print("== scenes (1 thread) ==", flush=True)
@@ -369,7 +398,7 @@ def run_suite() -> dict:
 
     print("== resolution sweep (three-spheres spp=16 t=1) ==", flush=True)
     for w, h in ((160, 90), (320, 180), (640, 360), (960, 540)):
-        reps = 5 if w <= 320 else 3
+        reps = 3
         for lang in COMPILED:
             row = measure_job(lang, SCENES / "three-spheres.brt", w, h, 16, 1, 1, reps)
             row["group"] = "resolution"
@@ -378,7 +407,7 @@ def run_suite() -> dict:
 
     print("== spp sweep (three-spheres 320x180 t=1) ==", flush=True)
     for spp in (4, 16, 64, 128):
-        reps = 5 if spp <= 16 else 3
+        reps = 3
         for lang in COMPILED:
             row = measure_job(lang, SCENES / "three-spheres.brt", 320, 180, spp, 1, 1, reps)
             row["group"] = "spp"
@@ -436,7 +465,7 @@ def run_suite() -> dict:
         "blood": "0.0.26",
         "algorithm": "unidirectional path tracer, NEE on Lambert/checker toward quad lights, midpoint-split BVH, f64, xorshift64* RNG, ACES+gamma 2.2",
         "speedup_definition": "peer_median_render_s / blood_median_render_s; >1 means Blood finished sooner",
-        "timer": "render_ns from the program (excludes scene load and PPM write); wall/RSS/CPU from wait4",
+        "timer": "render_ns from the program (excludes scene load and PPM write); wall/CPU from wait4; RSS is child VmHWM (rss_kib=)",
         "machine": machine(),
         "tools": tool_versions(),
         "compile": compile_info,
