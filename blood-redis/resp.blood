@@ -1,0 +1,258 @@
+namespace blood_redis
+
+pub const DEFAULT_MAX_BULK: u64 = 67108864
+pub const MAX_INLINE: u64 = 65536
+pub const MAX_ARGC: u64 = 1048576
+pub const MAX_INBOX: u64 = 67108864
+
+pub enum ParseCmd {
+    Incomplete
+    Error { msg: str }
+    Done { args: Vec<Vec<u8>>, consumed: u64 }
+}
+
+pub fn find_crlf(buf: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + 1 < buf.len() {
+        if buf[i] == '\r' && buf[i + 1] == '\n' {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Parse one client command from `buf`. Supports RESP arrays of bulk strings
+/// and the inline / telnet form (`PING\r\n`).
+pub fn parse_command(buf: [u8], max_bulk: u64) -> ParseCmd {
+    if buf.len() == 0 {
+        return .Incomplete
+    }
+    if buf[0] == '*' {
+        parse_array(buf, max_bulk)
+    } else if buf[0] == '+' || buf[0] == '-' || buf[0] == ':' || buf[0] == '$' {
+        .Error { msg: "ERR Protocol error: expected '*', got unexpected type" }
+    } else {
+        parse_inline(buf)
+    }
+}
+
+priv fn parse_array(buf: [u8], max_bulk: u64) -> ParseCmd {
+    let line = match find_crlf(buf, 1) {
+        .None => {
+            if buf.len() > MAX_INLINE {
+                return .Error { msg: "ERR Protocol error: too big inline request" }
+            }
+            return .Incomplete
+        },
+        .Some(at) => at,
+    }
+    if line == 1 {
+        return .Error { msg: "ERR Protocol error: invalid multibulk length" }
+    }
+    let n_raw = buf[1..line]
+    if n_raw.len() > 0 && n_raw[0] == '-' {
+        return .Error { msg: "ERR Protocol error: invalid multibulk length" }
+    }
+    let argc = match parse_u64_digits(n_raw) {
+        .Some(n) => n,
+        .None => return .Error { msg: "ERR Protocol error: invalid multibulk length" },
+    }
+    if argc > MAX_ARGC {
+        return .Error { msg: "ERR Protocol error: invalid multibulk length" }
+    }
+    if argc == 0 {
+        return .Done { args: [], consumed: line + 2 }
+    }
+    let args: Vec<Vec<u8>> = []
+    let pos = line + 2
+    let i: u64 = 0
+    while i < argc {
+        match parse_bulk_at(buf, pos, max_bulk) {
+            .Incomplete => return .Incomplete,
+            .Error { msg } => return .Error { msg: msg },
+            .Done { args: one, consumed } => {
+                args.push(one[0].clone())
+                pos = consumed
+            },
+        }
+        i += 1
+    }
+    .Done { args: args, consumed: pos }
+}
+
+priv fn parse_bulk_at(buf: [u8], from: u64, max_bulk: u64) -> ParseCmd {
+    if from >= buf.len() {
+        return .Incomplete
+    }
+    if buf[from] != '$' {
+        return .Error { msg: "ERR Protocol error: expected '$', got unexpected type" }
+    }
+    let line = match find_crlf(buf, from + 1) {
+        .None => {
+            if buf.len() - from > MAX_INLINE {
+                return .Error { msg: "ERR Protocol error: invalid bulk length" }
+            }
+            return .Incomplete
+        },
+        .Some(at) => at,
+    }
+    let n_raw = buf[from + 1..line]
+    if n_raw.len() > 0 && n_raw[0] == '-' {
+        return .Error { msg: "ERR Protocol error: invalid bulk length" }
+    }
+    let n = match parse_u64_digits(n_raw) {
+        .Some(v) => v,
+        .None => return .Error { msg: "ERR Protocol error: invalid bulk length" },
+    }
+    if n > max_bulk {
+        return .Error { msg: "ERR Protocol error: invalid bulk length" }
+    }
+    let data_at = line + 2
+    let need = data_at + n + 2
+    if buf.len() < need {
+        return .Incomplete
+    }
+    if buf[data_at + n] != '\r' || buf[data_at + n + 1] != '\n' {
+        return .Error { msg: "ERR Protocol error: invalid bulk string terminator" }
+    }
+    let arg = owned_bytes(buf[data_at..data_at + n])
+    let one: Vec<Vec<u8>> = []
+    one.push(arg)
+    .Done { args: one, consumed: need }
+}
+
+priv fn parse_inline(buf: [u8]) -> ParseCmd {
+    let nl = std.bytes.find_byte(buf, 0, buf.len(), '\n')
+    if nl == buf.len() {
+        if buf.len() > MAX_INLINE {
+            return .Error { msg: "ERR Protocol error: too big inline request" }
+        }
+        return .Incomplete
+    }
+    let line_end = if nl > 0 && buf[nl - 1] == '\r' { nl - 1 } else { nl }
+    if line_end > MAX_INLINE {
+        return .Error { msg: "ERR Protocol error: too big inline request" }
+    }
+    let args: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < line_end {
+        while i < line_end && buf[i] == ' ' {
+            i += 1
+        }
+        if i >= line_end {
+            break
+        }
+        let start = i
+        while i < line_end && buf[i] != ' ' {
+            i += 1
+        }
+        args.push(owned_bytes(buf[start..i]))
+    }
+    if args.len() == 0 {
+        return .Done { args: args, consumed: nl + 1 }
+    }
+    .Done { args: args, consumed: nl + 1 }
+}
+
+pub fn write_ok(mut out: std.bytes.Bytes) {
+    out.push_str("+OK\r\n")
+}
+
+pub fn write_pong(mut out: std.bytes.Bytes) {
+    out.push_str("+PONG\r\n")
+}
+
+pub fn write_simple(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('+')
+    out.push_str(s)
+    out.push_str("\r\n")
+}
+
+pub fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_byte('-')
+    out.push_str(msg)
+    out.push_str("\r\n")
+}
+
+pub fn write_wrongtype(mut out: std.bytes.Bytes) {
+    write_err(mut out, "WRONGTYPE Operation against a key holding the wrong kind of value")
+}
+
+pub fn write_arity(mut out: std.bytes.Bytes, name: str) {
+    out.push_str("-ERR wrong number of arguments for '")
+    out.push_str(name)
+    out.push_str("' command\r\n")
+}
+
+pub fn write_syntax(mut out: std.bytes.Bytes) {
+    write_err(mut out, "ERR syntax error")
+}
+
+pub fn write_not_int(mut out: std.bytes.Bytes) {
+    write_err(mut out, "ERR value is not an integer or out of range")
+}
+
+pub fn write_overflow(mut out: std.bytes.Bytes) {
+    write_err(mut out, "ERR increment or decrement would overflow")
+}
+
+pub fn write_int(mut out: std.bytes.Bytes, n: i64) {
+    out.push_byte(':')
+    out.push_i64(n)
+    out.push_str("\r\n")
+}
+
+pub fn write_null_bulk(mut out: std.bytes.Bytes) {
+    out.push_str("$-1\r\n")
+}
+
+pub fn write_null_array(mut out: std.bytes.Bytes) {
+    out.push_str("*-1\r\n")
+}
+
+pub fn write_bulk(mut out: std.bytes.Bytes, d: [u8]) {
+    out.push_byte('$')
+    out.push_u64(d.len())
+    out.push_str("\r\n")
+    out.push_bytes(d)
+    out.push_str("\r\n")
+}
+
+pub fn write_array_header(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte('*')
+    out.push_u64(n)
+    out.push_str("\r\n")
+}
+
+pub fn write_empty_array(mut out: std.bytes.Bytes) {
+    out.push_str("*0\r\n")
+}
+
+pub fn write_unknown(mut out: std.bytes.Bytes, args: Vec<Vec<u8>>) {
+    out.push_str("-ERR unknown command '")
+    let shown = try {
+        std.bytes.to_str_ascii(args[0])?
+    } catch {
+        std.Malformed { .. } => "?",
+    }
+    out.push_str(shown)
+    out.push_str("'")
+    if args.len() > 1 {
+        out.push_str(", with args beginning with:")
+        let i: u64 = 1
+        while i < args.len() {
+            out.push_str(" '")
+            let piece = try {
+                std.bytes.to_str_ascii(args[i])?
+            } catch {
+                std.Malformed { .. } => "?",
+            }
+            out.push_str(piece)
+            out.push_str("'")
+            i += 1
+        }
+        out.push_str(" ")
+    }
+    out.push_str("\r\n")
+}

@@ -1,0 +1,137 @@
+namespace blood_redis
+
+priv fn parse(s: str) -> ParseCmd {
+    parse_command(s, DEFAULT_MAX_BULK)
+}
+
+priv fn encode_ok() -> str {
+    let out = std.bytes.Bytes.new()
+    write_ok(mut out)
+    out.to_str() ?? ""
+}
+
+test "parses a RESP SET command" {
+    let raw = "*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n"
+    match parse(raw) {
+        .Done { args, consumed } => {
+            assert args.len() == 3
+            assert consumed == raw.len()
+            assert eq_cmd(args[0], "SET")
+            assert args[1] == std.bytes.of_str("key")
+            assert args[2] == std.bytes.of_str("value")
+        },
+        _ => assert false,
+    }
+}
+
+test "incomplete bulk waits for the payload" {
+    match parse("*2\r\n$3\r\nGET\r\n$3\r\nab") {
+        .Incomplete => assert true,
+        _ => assert false,
+    }
+}
+
+test "incomplete array waits for CRLF" {
+    match parse("*2\r\n$3\r\nGET") {
+        .Incomplete => assert true,
+        _ => assert false,
+    }
+}
+
+test "parses pipelined commands one at a time" {
+    let raw = "*2\r\n$4\r\nPING\r\n$4\r\nPONG\r\n*1\r\n$4\r\nPING\r\n"
+    match parse(raw) {
+        .Done { args, consumed } => {
+            assert args.len() == 2
+            assert consumed < raw.len()
+            match parse_command(raw[consumed..], DEFAULT_MAX_BULK) {
+                .Done { args: a2, consumed: c2 } => {
+                    assert a2.len() == 1
+                    assert consumed + c2 == raw.len()
+                },
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "parses inline PING" {
+    match parse("PING\r\n") {
+        .Done { args, consumed } => {
+            assert args.len() == 1
+            assert eq_cmd(args[0], "PING")
+            assert consumed == 6
+        },
+        _ => assert false,
+    }
+}
+
+test "parses inline SET with spaces" {
+    match parse("SET  k  v\n") {
+        .Done { args, consumed: _ } => {
+            assert args.len() == 3
+            assert eq_cmd(args[0], "SET")
+        },
+        _ => assert false,
+    }
+}
+
+test "rejects a negative bulk length" {
+    match parse("*1\r\n$-1\r\n") {
+        .Error { msg } => assert msg.contains("bulk length"),
+        _ => assert false,
+    }
+}
+
+test "rejects a huge declared bulk before allocating it" {
+    match parse("*1\r\n$999999999\r\n") {
+        .Error { msg } => assert msg.contains("bulk length"),
+        .Incomplete => assert false,
+        _ => assert false,
+    }
+}
+
+test "binary-safe bulk payload keeps CR LF and NUL" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("*2\r\n$3\r\nSET\r\n$4\r\n")
+    raw.push_byte('\r')
+    raw.push_byte('\n')
+    raw.push_byte(0)
+    raw.push_byte('x')
+    raw.push_str("\r\n")
+    match parse_command(raw.view_of(), DEFAULT_MAX_BULK) {
+        .Done { args, consumed } => {
+            assert args.len() == 2
+            assert args[1].len() == 4
+            assert args[1][0] == '\r'
+            assert args[1][1] == '\n'
+            assert args[1][2] == 0
+            assert consumed == raw.len()
+        },
+        _ => assert false,
+    }
+}
+
+test "encodes simple replies" {
+    assert encode_ok() == "+OK\r\n"
+    let out = std.bytes.Bytes.new()
+    write_int(mut out, -2)
+    assert (out.to_str() ?? "") == ":-2\r\n"
+    let b = std.bytes.Bytes.new()
+    write_bulk(mut b, "hi")
+    assert (b.to_str() ?? "") == "$2\r\nhi\r\n"
+    let n = std.bytes.Bytes.new()
+    write_null_bulk(mut n)
+    assert (n.to_str() ?? "") == "$-1\r\n"
+}
+
+test "empty inline line is skipped" {
+    match parse("\r\n") {
+        .Done { args, consumed } => {
+            assert args.len() == 0
+            assert consumed == 2
+        },
+        _ => assert false,
+    }
+}

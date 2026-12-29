@@ -1,0 +1,33 @@
+namespace blood_redis
+
+test "parse_i64_strict accepts signs and rejects junk" {
+    assert parse_i64_strict("0") is .Some(0)
+    assert parse_i64_strict("123") is .Some(123)
+    assert parse_i64_strict("-7") is .Some(-7)
+    assert parse_i64_strict("001") is .Some(1)
+    assert parse_i64_strict("+1") is .None
+    assert parse_i64_strict("") is .None
+    assert parse_i64_strict("-") is .None
+    assert parse_i64_strict("1x") is .None
+    assert parse_i64_strict(" 1") is .None
+    assert parse_i64_strict("9223372036854775807") is .Some(I64_MAX)
+    assert parse_i64_strict("9223372036854775808") is .None
+    assert parse_i64_strict("-9223372036854775808") is .Some(I64_MIN)
+    assert parse_i64_strict("-9223372036854775809") is .None
+}
+
+test "add_i64 reports overflow" {
+    assert add_i64(1, 2) is .Some(3)
+    assert add_i64(I64_MAX, 1) is .None
+    assert add_i64(I64_MIN, -1) is .None
+    assert add_i64(I64_MAX, 0) is .Some(I64_MAX)
+    assert add_i64(I64_MIN, 0) is .Some(I64_MIN)
+}
+
+test "eq_cmd is case-insensitive ASCII" {
+    assert eq_cmd("GET", "GET")
+    assert eq_cmd("get", "GET")
+    assert eq_cmd("Get", "get")
+    assert !eq_cmd("GETX", "GET")
+    assert !eq_cmd("GE", "GET")
+}

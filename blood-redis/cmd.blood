@@ -1,0 +1,1197 @@
+namespace blood_redis
+
+/// Apply one command. Returns true when the connection should close (QUIT).
+pub fn apply(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) -> bool {
+    if args.len() == 0 {
+        write_err(mut out, "ERR unknown command ''")
+        return false
+    }
+    let name = args[0]
+    if eq_cmd(name, "PING") {
+        cmd_ping(args, mut out)
+    } else if eq_cmd(name, "ECHO") {
+        cmd_echo(args, mut out)
+    } else if eq_cmd(name, "GET") {
+        cmd_get(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SET") {
+        cmd_set(mut store, args, now, mut out)
+    } else if eq_cmd(name, "DEL") || eq_cmd(name, "UNLINK") {
+        cmd_del(mut store, args, now, mut out)
+    } else if eq_cmd(name, "EXISTS") {
+        cmd_exists(mut store, args, now, mut out)
+    } else if eq_cmd(name, "INCR") {
+        cmd_incrby(mut store, args, now, 1, "incr", mut out)
+    } else if eq_cmd(name, "DECR") {
+        cmd_incrby(mut store, args, now, -1, "decr", mut out)
+    } else if eq_cmd(name, "INCRBY") {
+        cmd_incrby_arg(mut store, args, now, "incrby", mut out)
+    } else if eq_cmd(name, "DECRBY") {
+        cmd_decrby_arg(mut store, args, now, mut out)
+    } else if eq_cmd(name, "MGET") {
+        cmd_mget(mut store, args, now, mut out)
+    } else if eq_cmd(name, "MSET") {
+        cmd_mset(mut store, args, now, mut out)
+    } else if eq_cmd(name, "EXPIRE") {
+        cmd_expire(mut store, args, now, false, "expire", mut out)
+    } else if eq_cmd(name, "PEXPIRE") {
+        cmd_expire(mut store, args, now, true, "pexpire", mut out)
+    } else if eq_cmd(name, "TTL") {
+        cmd_ttl(mut store, args, now, false, mut out)
+    } else if eq_cmd(name, "PTTL") {
+        cmd_ttl(mut store, args, now, true, mut out)
+    } else if eq_cmd(name, "PERSIST") {
+        cmd_persist(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SETEX") {
+        cmd_setex(mut store, args, now, false, mut out)
+    } else if eq_cmd(name, "PSETEX") {
+        cmd_setex(mut store, args, now, true, mut out)
+    } else if eq_cmd(name, "SETNX") {
+        cmd_setnx(mut store, args, now, mut out)
+    } else if eq_cmd(name, "STRLEN") {
+        cmd_strlen(mut store, args, now, mut out)
+    } else if eq_cmd(name, "TYPE") {
+        cmd_type(mut store, args, now, mut out)
+    } else if eq_cmd(name, "LPUSH") {
+        cmd_push(mut store, args, now, true, mut out)
+    } else if eq_cmd(name, "RPUSH") {
+        cmd_push(mut store, args, now, false, mut out)
+    } else if eq_cmd(name, "LPOP") {
+        cmd_pop(mut store, args, now, true, mut out)
+    } else if eq_cmd(name, "RPOP") {
+        cmd_pop(mut store, args, now, false, mut out)
+    } else if eq_cmd(name, "LRANGE") {
+        cmd_lrange(mut store, args, now, mut out)
+    } else if eq_cmd(name, "LLEN") {
+        cmd_llen(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SADD") {
+        cmd_sadd(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SMEMBERS") {
+        cmd_smembers(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SISMEMBER") {
+        cmd_sismember(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SCARD") {
+        cmd_scard(mut store, args, now, mut out)
+    } else if eq_cmd(name, "SREM") {
+        cmd_srem(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HSET") {
+        cmd_hset(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HGET") {
+        cmd_hget(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HGETALL") {
+        cmd_hgetall(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HDEL") {
+        cmd_hdel(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HEXISTS") {
+        cmd_hexists(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HLEN") {
+        cmd_hlen(mut store, args, now, mut out)
+    } else if eq_cmd(name, "DBSIZE") {
+        if args.len() != 1 {
+            write_arity(mut out, "dbsize")
+        } else {
+            write_int(mut out, Store.dbsize(store).to_i64())
+        }
+    } else if eq_cmd(name, "FLUSHALL") || eq_cmd(name, "FLUSHDB") {
+        if args.len() != 1 && !(args.len() == 2 && (eq_cmd(args[1], "SYNC") || eq_cmd(args[1], "ASYNC"))) {
+            write_arity(mut out, if eq_cmd(name, "FLUSHALL") { "flushall" } else { "flushdb" })
+        } else {
+            Store.flush(mut store)
+            write_ok(mut out)
+        }
+    } else if eq_cmd(name, "QUIT") {
+        write_ok(mut out)
+        return true
+    } else if eq_cmd(name, "HELLO") {
+        cmd_hello(args, mut out)
+    } else if eq_cmd(name, "CLIENT") {
+        cmd_client(args, mut out)
+    } else if eq_cmd(name, "COMMAND") {
+        write_empty_array(mut out)
+    } else if eq_cmd(name, "AUTH") {
+        write_ok(mut out)
+    } else if eq_cmd(name, "SELECT") {
+        cmd_select(args, mut out)
+    } else if eq_cmd(name, "INFO") {
+        cmd_info(store, mut out)
+    } else if eq_cmd(name, "ROLE") {
+        out.push_str("*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n")
+    } else if eq_cmd(name, "CONFIG") {
+        cmd_config(args, mut out)
+    } else if eq_cmd(name, "READONLY") || eq_cmd(name, "READWRITE") {
+        write_ok(mut out)
+    } else if eq_cmd(name, "TIME") {
+        cmd_time(now, mut out)
+    } else {
+        write_unknown(mut out, args)
+    }
+    false
+}
+
+priv fn live(mut store: Store, key: Vec<u8>, now: u64) -> bool {
+    !Store.expire_due(mut store, key, now) && Store.exists(store, key)
+}
+
+priv fn cmd_ping(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if args.len() == 1 {
+        write_pong(mut out)
+    } else if args.len() == 2 {
+        write_bulk(mut out, args[1])
+    } else {
+        write_arity(mut out, "ping")
+    }
+}
+
+priv fn cmd_echo(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "echo")
+    } else {
+        write_bulk(mut out, args[1])
+    }
+}
+
+priv fn cmd_get(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "get")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_null_bulk(mut out)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_null_bulk(mut out),
+        .Some(.Str) => match Store.get_string_view(store, key) {
+            .Some(v) => write_bulk(mut out, v.view_of()),
+            .None => write_null_bulk(mut out),
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_set(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 3 {
+        write_arity(mut out, "set")
+        return
+    }
+    let key = args[1]
+    let val = args[2]
+    let nx = false
+    let xx = false
+    let expire_at: Option<u64> = .None
+    let i: u64 = 3
+    while i < args.len() {
+        if eq_cmd(args[i], "NX") {
+            nx = true
+            i += 1
+        } else if eq_cmd(args[i], "XX") {
+            xx = true
+            i += 1
+        } else if eq_cmd(args[i], "EX") {
+            i += 1
+            if i >= args.len() {
+                write_syntax(mut out)
+                return
+            }
+            match parse_i64_strict(args[i]) {
+                .None => {
+                    write_err(mut out, "ERR value is not an integer or out of range")
+                    return
+                },
+                .Some(sec) => {
+                    if sec <= 0 {
+                        write_err(mut out, "ERR invalid expire time in 'set' command")
+                        return
+                    }
+                    match ns_from_seconds(sec.to_u64()) {
+                        .None => {
+                            write_err(mut out, "ERR invalid expire time in 'set' command")
+                            return
+                        },
+                        .Some(d) => expire_at = .Some(saturating_add_ns(now, d)),
+                    }
+                    i += 1
+                },
+            }
+        } else if eq_cmd(args[i], "PX") {
+            i += 1
+            if i >= args.len() {
+                write_syntax(mut out)
+                return
+            }
+            match parse_i64_strict(args[i]) {
+                .None => {
+                    write_err(mut out, "ERR value is not an integer or out of range")
+                    return
+                },
+                .Some(ms) => {
+                    if ms <= 0 {
+                        write_err(mut out, "ERR invalid expire time in 'set' command")
+                        return
+                    }
+                    match ns_from_millis(ms.to_u64()) {
+                        .None => {
+                            write_err(mut out, "ERR invalid expire time in 'set' command")
+                            return
+                        },
+                        .Some(d) => expire_at = .Some(saturating_add_ns(now, d)),
+                    }
+                    i += 1
+                },
+            }
+        } else {
+            write_syntax(mut out)
+            return
+        }
+    }
+    if nx && xx {
+        write_syntax(mut out)
+        return
+    }
+    let _ = Store.expire_due(mut store, key, now)
+    let present = Store.exists(store, key)
+    if nx && present {
+        write_null_bulk(mut out)
+        return
+    }
+    if xx && !present {
+        write_null_bulk(mut out)
+        return
+    }
+    Store.put_string(mut store, key.clone(), val.clone())
+    match expire_at {
+        .Some(at) => Store.set_expire(mut store, key.clone(), at),
+        .None => Store.clear_expire(mut store, key),
+    }
+    write_ok(mut out)
+}
+
+priv fn cmd_del(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 2 {
+        write_arity(mut out, "del")
+        return
+    }
+    let n: i64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        let _ = Store.expire_due(mut store, args[i], now)
+        if Store.drop_key(mut store, args[i]) {
+            n += 1
+        }
+        i += 1
+    }
+    write_int(mut out, n)
+}
+
+priv fn cmd_exists(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 2 {
+        write_arity(mut out, "exists")
+        return
+    }
+    let n: i64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        if live(mut store, args[i], now) {
+            n += 1
+        }
+        i += 1
+    }
+    write_int(mut out, n)
+}
+
+priv fn cmd_incrby(mut store: Store, args: Vec<Vec<u8>>, now: u64, delta: i64, name: str, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, name)
+        return
+    }
+    apply_incr(mut store, args[1], now, delta, mut out)
+}
+
+priv fn cmd_incrby_arg(mut store: Store, args: Vec<Vec<u8>>, now: u64, name: str, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, name)
+        return
+    }
+    match parse_i64_strict(args[2]) {
+        .None => write_not_int(mut out),
+        .Some(d) => apply_incr(mut store, args[1], now, d, mut out),
+    }
+}
+
+priv fn cmd_decrby_arg(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, "decrby")
+        return
+    }
+    match parse_i64_strict(args[2]) {
+        .None => write_not_int(mut out),
+        .Some(d) => match add_i64(0, 0 - d) {
+            .None => {
+                // d == I64_MIN; decrement by MIN is -MIN which overflows.
+                // apply as adding I64_MIN via the add helper from current value.
+                apply_incr(mut store, args[1], now, I64_MIN, mut out)
+            },
+            .Some(neg) => apply_incr(mut store, args[1], now, neg, mut out),
+        },
+    }
+}
+
+priv fn apply_incr(mut store: Store, key: Vec<u8>, now: u64, delta: i64, mut out: std.bytes.Bytes) {
+    let _ = Store.expire_due(mut store, key, now)
+    match Store.kind_of(store, key) {
+        .Some(.List) | .Some(.Set) | .Some(.Hash) => {
+            write_wrongtype(mut out)
+            return
+        },
+        _ => (),
+    }
+    let cur: i64 = match Store.take_string(mut store, key) {
+        .None => 0,
+        .Some(v) => match parse_i64_strict(v) {
+            .None => {
+                Store.put_string(mut store, key.clone(), v)
+                write_not_int(mut out)
+                return
+            },
+            .Some(n) => n,
+        },
+    }
+    match add_i64(cur, delta) {
+        .None => {
+            Store.put_string(mut store, key.clone(), i64_bytes(cur))
+            write_overflow(mut out)
+        },
+        .Some(n) => {
+            Store.put_string(mut store, key.clone(), i64_bytes(n))
+            write_int(mut out, n)
+        },
+    }
+}
+
+priv fn cmd_mget(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 2 {
+        write_arity(mut out, "mget")
+        return
+    }
+    write_array_header(mut out, args.len() - 1)
+    let i: u64 = 1
+    while i < args.len() {
+        let key = args[i]
+        if Store.expire_due(mut store, key, now) {
+            write_null_bulk(mut out)
+        } else {
+            match Store.kind_of(store, key) {
+                .Some(.Str) => match Store.get_string_view(store, key) {
+                    .Some(v) => write_bulk(mut out, v.view_of()),
+                    .None => write_null_bulk(mut out),
+                },
+                _ => write_null_bulk(mut out),
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn cmd_mset(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 3 || (args.len() - 1) % 2 != 0 {
+        write_arity(mut out, "mset")
+        return
+    }
+    let _ = now
+    let i: u64 = 1
+    while i + 1 < args.len() {
+        Store.put_string(mut store, args[i].clone(), args[i + 1].clone())
+        Store.clear_expire(mut store, args[i])
+        i += 2
+    }
+    write_ok(mut out)
+}
+
+priv fn cmd_expire(mut store: Store, args: Vec<Vec<u8>>, now: u64, millis: bool, name: str, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, name)
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) || !Store.exists(store, key) {
+        write_int(mut out, 0)
+        return
+    }
+    match parse_i64_strict(args[2]) {
+        .None => write_not_int(mut out),
+        .Some(n) => {
+            if n <= 0 {
+                let _ = Store.drop_key(mut store, key)
+                write_int(mut out, 1)
+                return
+            }
+            let delta = if millis {
+                ns_from_millis(n.to_u64())
+            } else {
+                ns_from_seconds(n.to_u64())
+            }
+            match delta {
+                .None => write_err(mut out, "ERR invalid expire time"),
+                .Some(d) => {
+                    Store.set_expire(mut store, key.clone(), saturating_add_ns(now, d))
+                    write_int(mut out, 1)
+                },
+            }
+        },
+    }
+}
+
+priv fn cmd_ttl(mut store: Store, args: Vec<Vec<u8>>, now: u64, millis: bool, mut out: std.bytes.Bytes) {
+    let name = if millis { "pttl" } else { "ttl" }
+    if args.len() != 2 {
+        write_arity(mut out, name)
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) || !Store.exists(store, key) {
+        write_int(mut out, -2)
+        return
+    }
+    match Store.ttl_ns(store, key) {
+        .None => write_int(mut out, -1),
+        .Some(at) => {
+            let rem = if at > now { at - now } else { 0 }
+            if millis {
+                write_int(mut out, (rem / NS_PER_MS).to_i64())
+            } else {
+                // Redis rounds remaining TTL up to the next second.
+                let sec = (rem + NS_PER_SEC - 1) / NS_PER_SEC
+                write_int(mut out, sec.to_i64())
+            }
+        },
+    }
+}
+
+priv fn cmd_persist(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "persist")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) || !Store.exists(store, key) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.ttl_ns(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(_) => {
+            Store.clear_expire(mut store, key)
+            write_int(mut out, 1)
+        },
+    }
+}
+
+priv fn cmd_setex(mut store: Store, args: Vec<Vec<u8>>, now: u64, millis: bool, mut out: std.bytes.Bytes) {
+    let name = if millis { "psetex" } else { "setex" }
+    if args.len() != 4 {
+        write_arity(mut out, name)
+        return
+    }
+    match parse_i64_strict(args[2]) {
+        .None => write_not_int(mut out),
+        .Some(n) => {
+            if n <= 0 {
+                write_err(mut out, "ERR invalid expire time in 'setex' command")
+                return
+            }
+            let delta = if millis { ns_from_millis(n.to_u64()) } else { ns_from_seconds(n.to_u64()) }
+            match delta {
+                .None => write_err(mut out, "ERR invalid expire time in 'setex' command"),
+                .Some(d) => {
+                    Store.put_string(mut store, args[1].clone(), args[3].clone())
+                    Store.set_expire(mut store, args[1].clone(), saturating_add_ns(now, d))
+                    write_ok(mut out)
+                },
+            }
+        },
+    }
+}
+
+priv fn cmd_setnx(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, "setnx")
+        return
+    }
+    let _ = Store.expire_due(mut store, args[1], now)
+    if Store.exists(store, args[1]) {
+        write_int(mut out, 0)
+    } else {
+        Store.put_string(mut store, args[1].clone(), args[2].clone())
+        Store.clear_expire(mut store, args[1])
+        write_int(mut out, 1)
+    }
+}
+
+priv fn cmd_strlen(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "strlen")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Str) => match Store.get_string_view(store, key) {
+            .Some(v) => write_int(mut out, v.len().to_i64()),
+            .None => write_int(mut out, 0),
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_type(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "type")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_simple(mut out, "none")
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_simple(mut out, "none"),
+        .Some(.Str) => write_simple(mut out, "string"),
+        .Some(.List) => write_simple(mut out, "list"),
+        .Some(.Set) => write_simple(mut out, "set"),
+        .Some(.Hash) => write_simple(mut out, "hash"),
+    }
+}
+
+priv fn cmd_push(mut store: Store, args: Vec<Vec<u8>>, now: u64, left: bool, mut out: std.bytes.Bytes) {
+    let name = if left { "lpush" } else { "rpush" }
+    if args.len() < 3 {
+        write_arity(mut out, name)
+        return
+    }
+    let key = args[1]
+    let _ = Store.expire_due(mut store, key, now)
+    match Store.kind_of(store, key) {
+        .Some(.Str) | .Some(.Set) | .Some(.Hash) => {
+            write_wrongtype(mut out)
+            return
+        },
+        _ => (),
+    }
+    let list = Store.take_list(mut store, key) ?? std.VecDeque.new()
+    let i: u64 = 2
+    while i < args.len() {
+        if left {
+            list.push_front(args[i].clone())
+        } else {
+            list.push_back(args[i].clone())
+        }
+        i += 1
+    }
+    let n = list.len().to_i64()
+    Store.put_list(mut store, key.clone(), move list)
+    write_int(mut out, n)
+}
+
+priv fn cmd_pop(mut store: Store, args: Vec<Vec<u8>>, now: u64, left: bool, mut out: std.bytes.Bytes) {
+    let name = if left { "lpop" } else { "rpop" }
+    if args.len() != 2 && args.len() != 3 {
+        write_arity(mut out, name)
+        return
+    }
+    let key = args[1]
+    let count: Option<u64> = if args.len() == 3 {
+        match parse_i64_strict(args[2]) {
+            .None => {
+                write_not_int(mut out)
+                return
+            },
+            .Some(n) => {
+                if n < 0 {
+                    write_err(mut out, "ERR value is out of range, must be positive")
+                    return
+                }
+                .Some(n.to_u64())
+            },
+        }
+    } else {
+        .None
+    }
+    if Store.expire_due(mut store, key, now) {
+        if count is .Some(_) {
+            write_null_array(mut out)
+        } else {
+            write_null_bulk(mut out)
+        }
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => {
+            if count is .Some(_) {
+                write_null_array(mut out)
+            } else {
+                write_null_bulk(mut out)
+            }
+            return
+        },
+        .Some(.List) => (),
+        .Some(_) => {
+            write_wrongtype(mut out)
+            return
+        },
+    }
+    let list = match Store.take_list(mut store, key) {
+        .Some(d) => d,
+        .None => {
+            write_null_bulk(mut out)
+            return
+        },
+    }
+    match count {
+        .None => {
+            let item = if left { list.pop_front() } else { list.pop_back() }
+            if list.len() > 0 {
+                Store.put_list(mut store, key.clone(), move list)
+            }
+            match item {
+                .Some(v) => write_bulk(mut out, v),
+                .None => write_null_bulk(mut out),
+            }
+        },
+        .Some(n) => {
+            if n == 0 {
+                Store.put_list(mut store, key.clone(), move list)
+                write_empty_array(mut out)
+                return
+            }
+            let got: Vec<Vec<u8>> = []
+            let k: u64 = 0
+            while k < n {
+                let item = if left { list.pop_front() } else { list.pop_back() }
+                match item {
+                    .None => break,
+                    .Some(v) => got.push(move v),
+                }
+                k += 1
+            }
+            if list.len() > 0 {
+                Store.put_list(mut store, key.clone(), move list)
+            }
+            write_array_header(mut out, got.len())
+            for v in got {
+                write_bulk(mut out, v)
+            }
+        },
+    }
+}
+
+priv fn cmd_llen(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "llen")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.List) => write_int(mut out, (Store.list_len(store, key) ?? 0).to_i64()),
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_lrange(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 4 {
+        write_arity(mut out, "lrange")
+        return
+    }
+    let key = args[1]
+    let start = match parse_i64_strict(args[2]) {
+        .Some(n) => n,
+        .None => {
+            write_not_int(mut out)
+            return
+        },
+    }
+    let stop = match parse_i64_strict(args[3]) {
+        .Some(n) => n,
+        .None => {
+            write_not_int(mut out)
+            return
+        },
+    }
+    if Store.expire_due(mut store, key, now) {
+        write_empty_array(mut out)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => {
+            write_empty_array(mut out)
+            return
+        },
+        .Some(.List) => (),
+        .Some(_) => {
+            write_wrongtype(mut out)
+            return
+        },
+    }
+    let list = match Store.take_list(mut store, key) {
+        .Some(d) => d,
+        .None => {
+            write_empty_array(mut out)
+            return
+        },
+    }
+    let len = list.len()
+    let lo = lrange_start(start, len)
+    let hi = lrange_stop(stop, len)
+    if lo > hi || lo >= len {
+        Store.put_list(mut store, key.clone(), move list)
+        write_empty_array(mut out)
+        return
+    }
+    let n = hi - lo + 1
+    write_array_header(mut out, n)
+    let i = lo
+    while i <= hi {
+        match list.get(i) {
+            .Some(v) => write_bulk(mut out, v.view_of()),
+            .None => write_bulk(mut out, ""),
+        }
+        i += 1
+    }
+    Store.put_list(mut store, key.clone(), move list)
+}
+
+priv fn lrange_start(idx: i64, len: u64) -> u64 {
+    if idx < 0 {
+        let mag = (0 - idx).to_u64()
+        if mag >= len { 0 } else { len - mag }
+    } else {
+        idx.to_u64()
+    }
+}
+
+priv fn lrange_stop(idx: i64, len: u64) -> u64 {
+    if len == 0 {
+        return 0
+    }
+    if idx < 0 {
+        let mag = (0 - idx).to_u64()
+        if mag >= len { 0 } else { len - mag }
+    } else {
+        let u = idx.to_u64()
+        if u >= len { len - 1 } else { u }
+    }
+}
+
+priv fn cmd_sadd(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 3 {
+        write_arity(mut out, "sadd")
+        return
+    }
+    let key = args[1]
+    let _ = Store.expire_due(mut store, key, now)
+    match Store.kind_of(store, key) {
+        .Some(.Str) | .Some(.List) | .Some(.Hash) => {
+            write_wrongtype(mut out)
+            return
+        },
+        _ => (),
+    }
+    let set = Store.take_set(mut store, key) ?? Set.new()
+    let added: i64 = 0
+    let i: u64 = 2
+    while i < args.len() {
+        if set.insert(args[i].clone()) {
+            added += 1
+        }
+        i += 1
+    }
+    Store.put_set(mut store, key.clone(), move set)
+    write_int(mut out, added)
+}
+
+priv fn cmd_smembers(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "smembers")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_empty_array(mut out)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_empty_array(mut out),
+        .Some(.Set) => {
+            let set = match Store.take_set(mut store, key) {
+                .Some(s) => s,
+                .None => {
+                    write_empty_array(mut out)
+                    return
+                },
+            }
+            write_array_header(mut out, set.len())
+            for m in set.items_view() {
+                write_bulk(mut out, m.view_of())
+            }
+            Store.put_set(mut store, key.clone(), move set)
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_sismember(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, "sismember")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Set) => {
+            let hit = Store.set_has(store, key, args[2]) ?? false
+            write_int(mut out, if hit { 1 } else { 0 })
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_scard(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "scard")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Set) => write_int(mut out, (Store.set_len(store, key) ?? 0).to_i64()),
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_srem(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 3 {
+        write_arity(mut out, "srem")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Set) => {
+            let set = match Store.take_set(mut store, key) {
+                .Some(s) => s,
+                .None => {
+                    write_int(mut out, 0)
+                    return
+                },
+            }
+            let n: i64 = 0
+            let i: u64 = 2
+            while i < args.len() {
+                if set.remove(args[i]) {
+                    n += 1
+                }
+                i += 1
+            }
+            if set.len() > 0 {
+                Store.put_set(mut store, key.clone(), move set)
+            }
+            write_int(mut out, n)
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_hset(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 4 || (args.len() - 2) % 2 != 0 {
+        write_arity(mut out, "hset")
+        return
+    }
+    let key = args[1]
+    let _ = Store.expire_due(mut store, key, now)
+    match Store.kind_of(store, key) {
+        .Some(.Str) | .Some(.List) | .Some(.Set) => {
+            write_wrongtype(mut out)
+            return
+        },
+        _ => (),
+    }
+    let h = Store.take_hash(mut store, key) ?? Map.new()
+    let added: i64 = 0
+    let i: u64 = 2
+    while i + 1 < args.len() {
+        let was = h.contains(args[i])
+        h.insert(args[i].clone(), args[i + 1].clone())
+        if !was {
+            added += 1
+        }
+        i += 2
+    }
+    Store.put_hash(mut store, key.clone(), move h)
+    write_int(mut out, added)
+}
+
+priv fn cmd_hget(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, "hget")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_null_bulk(mut out)
+        return
+    }
+    match Store.hash_get(store, key, args[2]) {
+        .None => {
+            match Store.kind_of(store, key) {
+                .None => write_null_bulk(mut out),
+                .Some(.Hash) => write_null_bulk(mut out),
+                .Some(_) => write_wrongtype(mut out),
+            }
+        },
+        .Some(.None) => write_null_bulk(mut out),
+        .Some(.Some(v)) => write_bulk(mut out, v),
+    }
+}
+
+priv fn cmd_hgetall(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "hgetall")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_empty_array(mut out)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_empty_array(mut out),
+        .Some(.Hash) => {
+            let h = match Store.take_hash(mut store, key) {
+                .Some(x) => x,
+                .None => {
+                    write_empty_array(mut out)
+                    return
+                },
+            }
+            write_array_header(mut out, h.len() * 2)
+            h.for_each { f, v =>
+                write_bulk(mut out, f.view_of())
+                write_bulk(mut out, v.view_of())
+            }
+            Store.put_hash(mut store, key.clone(), move h)
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_hdel(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() < 3 {
+        write_arity(mut out, "hdel")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Hash) => {
+            let h = match Store.take_hash(mut store, key) {
+                .Some(x) => x,
+                .None => {
+                    write_int(mut out, 0)
+                    return
+                },
+            }
+            let n: i64 = 0
+            let i: u64 = 2
+            while i < args.len() {
+                if h.remove(args[i]) is .Some(_) {
+                    n += 1
+                }
+                i += 1
+            }
+            if h.len() > 0 {
+                Store.put_hash(mut store, key.clone(), move h)
+            }
+            write_int(mut out, n)
+        },
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_hexists(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 3 {
+        write_arity(mut out, "hexists")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.hash_get(store, key, args[2]) {
+        .None => {
+            match Store.kind_of(store, key) {
+                .None => write_int(mut out, 0),
+                .Some(.Hash) => write_int(mut out, 0),
+                .Some(_) => write_wrongtype(mut out),
+            }
+        },
+        .Some(.None) => write_int(mut out, 0),
+        .Some(.Some(_)) => write_int(mut out, 1),
+    }
+}
+
+priv fn cmd_hlen(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "hlen")
+        return
+    }
+    let key = args[1]
+    if Store.expire_due(mut store, key, now) {
+        write_int(mut out, 0)
+        return
+    }
+    match Store.kind_of(store, key) {
+        .None => write_int(mut out, 0),
+        .Some(.Hash) => write_int(mut out, (Store.hash_len(store, key) ?? 0).to_i64()),
+        .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_hello(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    let proto: i64 = 2
+    if args.len() >= 2 {
+        match parse_i64_strict(args[1]) {
+            .None => {
+                write_err(mut out, "ERR Protocol version is not an integer or out of range")
+                return
+            },
+            .Some(n) => proto = n,
+        }
+    }
+    if proto != 2 {
+        write_err(mut out, "NOPROTO sorry this protocol version is not supported")
+        return
+    }
+    // RESP2 map as a flat array: server, version, proto, id, mode, role, modules.
+    out.push_str("*14\r\n")
+    write_bulk(mut out, "server")
+    write_bulk(mut out, "redis")
+    write_bulk(mut out, "version")
+    write_bulk(mut out, "0.1.0")
+    write_bulk(mut out, "proto")
+    write_int(mut out, 2)
+    write_bulk(mut out, "id")
+    write_int(mut out, 1)
+    write_bulk(mut out, "mode")
+    write_bulk(mut out, "standalone")
+    write_bulk(mut out, "role")
+    write_bulk(mut out, "master")
+    write_bulk(mut out, "modules")
+    write_empty_array(mut out)
+}
+
+priv fn cmd_client(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if args.len() < 2 {
+        write_arity(mut out, "client")
+        return
+    }
+    if eq_cmd(args[1], "SETINFO") || eq_cmd(args[1], "SETNAME") {
+        write_ok(mut out)
+    } else if eq_cmd(args[1], "GETNAME") {
+        write_null_bulk(mut out)
+    } else if eq_cmd(args[1], "ID") {
+        write_int(mut out, 1)
+    } else if eq_cmd(args[1], "REPLY") {
+        write_ok(mut out)
+    } else if eq_cmd(args[1], "INFO") || eq_cmd(args[1], "LIST") {
+        write_bulk(mut out, "id=1 addr=127.0.0.1:0 fd=0 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1")
+    } else {
+        write_ok(mut out)
+    }
+}
+
+priv fn cmd_select(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if args.len() != 2 {
+        write_arity(mut out, "select")
+        return
+    }
+    match parse_i64_strict(args[1]) {
+        .Some(0) => write_ok(mut out),
+        .Some(_) => write_err(mut out, "ERR DB index is out of range"),
+        .None => write_err(mut out, "ERR value is not an integer or out of range"),
+    }
+}
+
+priv fn cmd_config(args: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    if args.len() < 2 {
+        write_arity(mut out, "config")
+        return
+    }
+    if eq_cmd(args[1], "GET") {
+        if args.len() < 3 {
+            write_arity(mut out, "config|get")
+            return
+        }
+        // redis-benchmark probes `save` and `appendonly`. Persistence is off.
+        if eq_cmd(args[2], "save") || eq_cmd(args[2], "appendonly") {
+            write_array_header(mut out, 2)
+            write_bulk(mut out, args[2])
+            if eq_cmd(args[2], "appendonly") {
+                write_bulk(mut out, "no")
+            } else {
+                write_bulk(mut out, "")
+            }
+        } else {
+            write_empty_array(mut out)
+        }
+    } else if eq_cmd(args[1], "SET") {
+        write_ok(mut out)
+    } else if eq_cmd(args[1], "RESETSTAT") {
+        write_ok(mut out)
+    } else {
+        write_ok(mut out)
+    }
+}
+
+priv fn cmd_info(store: Store, mut out: std.bytes.Bytes) {
+    let body = std.bytes.Bytes.new()
+    body.push_str("# Server\r\nredis_version:0.1.0\r\nredis_mode:standalone\r\nos:Linux\r\narch_bits:64\r\n")
+    body.push_str("# Keyspace\r\ndb0:keys=")
+    body.push_u64(Store.dbsize(store))
+    body.push_str(",expires=")
+    body.push_u64(Store.expire_count(store))
+    body.push_str(",avg_ttl=0\r\n")
+    write_bulk(mut out, body.view_of())
+}
+
+priv fn cmd_time(now: u64, mut out: std.bytes.Bytes) {
+    let sec = now / NS_PER_SEC
+    let us = (now % NS_PER_SEC) / 1000
+    write_array_header(mut out, 2)
+    write_bulk(mut out, i64_bytes(sec.to_i64()))
+    write_bulk(mut out, i64_bytes(us.to_i64()))
+}
