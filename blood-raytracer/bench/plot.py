@@ -255,18 +255,9 @@ def thread_charts() -> None:
     save(fig, "threads_efficiency.png")
 
 
-def compile_and_size() -> None:
+def binary_size() -> None:
     comp = RESULTS["compile"]
     langs = ["blood", "cpp", "rust", "go"]
-    fig, ax = plt.subplots(figsize=(8.8, 5.0))
-    vals = [comp[l]["seconds"] or 0 for l in langs]
-    ax.bar([LABEL[l] for l in langs], vals, color=[COLORS[l] for l in langs])
-    ax.set_ylabel("seconds")
-    ax.set_title("Clean rebuild time")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    save(fig, "compile_time.png")
-
     fig, ax = plt.subplots(figsize=(8.8, 5.0))
     sizes = [comp[l]["bytes"] / 1024.0 for l in langs]
     ax.bar([LABEL[l] for l in langs], sizes, color=[COLORS[l] for l in langs])
@@ -315,21 +306,30 @@ def summary_card() -> None:
     fig = plt.figure(figsize=(16, 9), dpi=100)
     fig.patch.set_facecolor(BG)
 
+    img_w, text_x = 0.52, 0.52
     render_path = ROOT / "renders" / "studio-1600x900.jpg"
     if not render_path.exists():
         render_path = ROOT / "renders" / "studio.jpg"
     if render_path.exists():
         img = np.array(Image.open(render_path).convert("RGB"))
-        # Left panel is 58% of a 16:9 card (~1.03 aspect). Center-crop the still to fill it.
-        ax_img = fig.add_axes([0.0, 0.0, 0.58, 1.0])
+        ax_img = fig.add_axes([0.0, 0.0, img_w, 1.0])
         ih, iw = img.shape[:2]
-        crop_w = max(1, int(round(ih * (0.58 * 16.0 / 9.0))))
+        crop_w = max(1, int(round(ih * (img_w * 16.0 / 9.0))))
         crop_w = min(crop_w, iw)
         x0 = max(0, (iw - crop_w) // 2)
         ax_img.imshow(img[:, x0 : x0 + crop_w], aspect="auto")
+        ax_img.set_xlim(0, crop_w - 1)
+        ax_img.set_ylim(ih - 1, 0)
         ax_img.axis("off")
+        ax_img.set_clip_on(True)
     else:
         fig.text(0.08, 0.5, "renders/studio.jpg missing", color=LOSS, fontsize=18)
+
+    ax_text = fig.add_axes([text_x, 0.0, 1.0 - text_x, 1.0])
+    ax_text.set_facecolor(BG)
+    ax_text.set_xlim(0, 1)
+    ax_text.set_ylim(0, 1)
+    ax_text.axis("off")
 
     scenes = ["three-spheres.brt", "cornell.brt", "scatter.brt", "studio.brt"]
     geos = {}
@@ -349,20 +349,22 @@ def summary_card() -> None:
         geos[lang] = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
         ranges[lang] = (min(ratios), max(ratios))
 
-    fig.text(0.56, 0.91, "blood-raytracer", fontsize=32, color=COLORS["blood"], weight="bold")
-    fig.text(
-        0.56,
+    ax_text.text(0.08, 0.91, "blood-raytracer", fontsize=30, color=COLORS["blood"], weight="bold", transform=ax_text.transAxes)
+    ax_text.text(
+        0.08,
         0.845,
         "Blood 0.0.26  ·  same algorithm in C++ / Rust / Go",
-        fontsize=13,
+        fontsize=12,
         color=MUTED,
+        transform=ax_text.transAxes,
     )
-    fig.text(
-        0.56,
-        0.795,
+    ax_text.text(
+        0.08,
+        0.79,
         "Four-scene geometric mean  ·  1 thread  ·  >1 Blood faster",
-        fontsize=14,
+        fontsize=13,
         color=FG,
+        transform=ax_text.transAxes,
     )
 
     cards = [
@@ -372,21 +374,22 @@ def summary_card() -> None:
     ]
     y0 = 0.68
     for i, (title, geo, (lo, hi), col) in enumerate(cards):
-        y = y0 - i * 0.16
-        fig.text(0.56, y, title, fontsize=16, color=MUTED)
-        fig.text(0.56, y - 0.055, f"{geo:.3f}×", fontsize=36, color=col, weight="bold")
-        fig.text(0.78, y - 0.038, f"range {lo:.3f}–{hi:.3f}", fontsize=16, color=MUTED)
+        y = y0 - i * 0.155
+        ax_text.text(0.08, y, title, fontsize=15, color=MUTED, transform=ax_text.transAxes)
+        ax_text.text(0.08, y - 0.055, f"{geo:.3f}×", fontsize=34, color=col, weight="bold", transform=ax_text.transAxes)
+        ax_text.text(0.55, y - 0.038, f"range {lo:.3f}–{hi:.3f}", fontsize=14, color=MUTED, transform=ax_text.transAxes)
 
-    fig.text(
-        0.56,
-        0.12,
+    ax_text.text(
+        0.08,
+        0.07,
         "Speedup is peer median / Blood median render time.\n"
         "Win ≥ 1.05  ·  tie 0.95–1.05  ·  loss ≤ 0.95\n"
         "I/O excluded. Same RNG, BVH, f64, scenes. 4-core Xeon guest.",
-        fontsize=13,
+        fontsize=12,
         color=MUTED,
         linespacing=1.45,
         va="bottom",
+        transform=ax_text.transAxes,
     )
     CHARTS.mkdir(parents=True, exist_ok=True)
     fig.savefig(CHARTS / "summary-card.png", dpi=100, facecolor=BG)
@@ -423,7 +426,7 @@ def main() -> None:
     resolution_chart()
     spp_chart()
     thread_charts()
-    compile_and_size()
+    binary_size()
     python_chart()
     cpu_chart()
     overview_mini()

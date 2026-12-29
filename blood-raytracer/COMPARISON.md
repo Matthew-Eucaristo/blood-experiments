@@ -26,7 +26,7 @@ This is not evidence that Blood is as fast as C++ in general. The kernel is one 
 | speedup | `peer_median / blood_median`. Above 1 means Blood finished sooner |
 | win / tie / loss | speedup ≥ 1.05 / 0.95 < speedup < 1.05 / ≤ 0.95 |
 | geometric mean | Geometric mean of the four 1-thread scene speedups |
-| RSS | Child `/proc/self/status` `VmHWM` printed as `rss_kib=` after render. Not `wait4` `ru_maxrss` |
+| RSS | Child `/proc/self/status` `VmHWM`. The program prints `rss_kib=` (KiB). Tables and prose below use MiB (`KiB / 1024`). Not `wait4` `ru_maxrss` |
 | CPU s | User + system from `wait4` |
 | rays/s | `rays / render_s` from the program's counters |
 | efficiency | `(T1 / TN) / N` on the studio thread sweep |
@@ -46,7 +46,7 @@ Linux `ru_maxrss` is not reset by `exec` after `fork` from Python, so every lang
 | Rust | rustc 1.101.0, `CARGO_INCREMENTAL=0 cargo build --release` (LTO off, default codegen units) |
 | Go | go 1.27.5 |
 | Python | 3.12.3 |
-| Campaign wall | 1089.6 s (18.2 min), including compile |
+| Campaign wall | 1089.6 s (18.2 min) |
 
 clang++ 18.1 is on the image but cannot link `libstdc++` here, so C++ timings use g++ 13.3. rustc 1.101.0 and Go 1.27.5 are the current stable toolchains used for this run. The hostname is omitted.
 
@@ -104,14 +104,14 @@ Studio Blood spread (n=3): median 15.391 s, min 15.384, max 15.408, stdev 0.012.
 
 1-thread scene jobs. CPU is user+sys from `wait4`. On one thread it tracks render time, which is what you want for a compute kernel. RSS is child `VmHWM`.
 
-| Scene | Blood CPU s | C++ | Rust | Go | Blood RSS KiB | C++ | Rust | Go |
+| Scene | Blood CPU s | C++ | Rust | Go | Blood RSS MiB | C++ | Rust | Go |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| three-spheres | 2.394 | 2.164 | 2.370 | 3.735 | 2920 | 4716 | 3408 | 3420 |
-| cornell | 8.873 | 8.941 | 9.454 | 15.920 | 2716 | 4508 | 3240 | 3196 |
-| scatter | 2.984 | 2.728 | 2.847 | 5.194 | 2960 | 4788 | 3504 | 3512 |
-| studio | 15.392 | 16.374 | 16.589 | 34.804 | 2928 | 4804 | 3468 | 3384 |
+| three-spheres | 2.394 | 2.164 | 2.370 | 3.735 | 2.85 | 4.61 | 3.33 | 3.34 |
+| cornell | 8.873 | 8.941 | 9.454 | 15.920 | 2.65 | 4.40 | 3.16 | 3.12 |
+| scatter | 2.984 | 2.728 | 2.847 | 5.194 | 2.89 | 4.68 | 3.42 | 3.43 |
+| studio | 15.392 | 16.374 | 16.589 | 34.804 | 2.86 | 4.69 | 3.39 | 3.30 |
 
-The languages no longer report the same ~11 MiB. Blood stays around 2.7–3.0 MiB; C++ around 4.5–4.8 MiB (libstdc++ / process overhead); Rust and Go around 3.2–3.5 MiB. The 640×360 framebuffer is under 1 MiB. Python on the tiny image was 15272 KiB.
+The languages no longer report the same ~11 MiB. Blood stays around 2.7–2.9 MiB; C++ around 4.4–4.7 MiB (libstdc++ / process overhead); Rust and Go around 3.1–3.4 MiB. The 640×360 framebuffer is under 1 MiB. Python on the tiny image was 14.9 MiB.
 
 ![rss](bench/charts/rss_scenes.png)
 
@@ -167,31 +167,29 @@ studio 480×270 spp=16.
 
 three-spheres 64×36 spp=2, 1 thread. This cell is 1.8–3.0 ms in the compiled languages, so the Blood/C++/Rust ranking here is noise. Python is not.
 
-| Lang | median s | vs Blood | RSS KiB |
+| Lang | median s | vs Blood | RSS MiB |
 |---|---:|---:|---:|
-| Blood | 0.00185 | 1.00 | 2248 |
-| C++ | 0.00175 | 0.95 | 4048 |
-| Rust | 0.00187 | 1.01 | 2816 |
-| Go | 0.00302 | 1.63 | 2620 |
-| Python | 0.25865 | 139.8 | 15272 |
+| Blood | 0.00185 | 1.00 | 2.20 |
+| C++ | 0.00175 | 0.95 | 3.95 |
+| Rust | 0.00187 | 1.01 | 2.75 |
+| Go | 0.00302 | 1.63 | 2.56 |
+| Python | 0.25865 | 139.8 | 14.91 |
 
 Python is in the repo to check the algorithm, not to race it.
 
 ![python](bench/charts/python_small.png)
 
-## Compile time and binary size
+## Binary size
 
-Clean package rebuilds, warm toolchains: `rm -rf .blood` then `blood build --release`; `make clean && make`; `CARGO_INCREMENTAL=0 cargo clean && cargo build --release` (crates already downloaded); `GOCACHE` pointed at an empty directory then `go build`. These are not from-zero compiler bootstraps. Blood's 34 ms is the package with `~/.cache/blood` still populated (std is not recompiled). Go with a fresh `GOCACHE` is 4.03 s; a warm Go cache was 99 ms in an earlier run and is not used here. g++ `-O3` on one ~750-line file is 1.98 s.
+Unstripped release binaries from this campaign. Compile times are not compared: a fair clean rebuild would need the same cache policy in every toolchain, and the Go/Blood caches do not mean the same thing.
 
-| Lang | rebuild s | unstripped bytes | notes |
-|---|---:|---:|---|
-| Blood | 0.034 | 661920 | package only; toolchain cache kept |
-| C++ | 1.977 | 106880 | smallest binary |
-| Rust | 0.595 | 591656 | this crate after `cargo clean`, incremental off |
-| Go | 4.028 | 3035935 | empty GOCACHE; GOROOT stdlib still precompiled |
-| Python | — | 21156 | source, interpreted |
-
-![compile](bench/charts/compile_time.png)
+| Lang | unstripped bytes | notes |
+|---|---:|---|
+| Blood | 661920 | |
+| C++ | 106880 | smallest binary |
+| Rust | 591656 | `cargo build --release`, LTO off |
+| Go | 3035935 | unstripped |
+| Python | 21156 | source, interpreted |
 
 ![size](bench/charts/binary_size.png)
 
@@ -235,7 +233,7 @@ After those changes, `go tool pprof` on the same 320×180 spp=32 job still spent
 - SIMD, GPU, or a production BVH
 - Blood vs Embree / PBRT / Cycles
 - A claim about parsers, HTTP, or codecs (those are other folders)
-- That a 34 ms Blood package rebuild makes g++ obsolete
+- Compile-time rankings (caches are not comparable across these toolchains)
 
 ## Renders
 
