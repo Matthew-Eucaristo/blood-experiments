@@ -1,0 +1,26 @@
+# Build products
+bin/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# Blood local store / cache
+.blood/
+
+# Generated fixtures and campaign work files
+testdata/*
+!testdata/.gitkeep
+bench/work/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Editor / OS
+.DS_Store
+*~

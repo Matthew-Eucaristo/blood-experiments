@@ -1,0 +1,108 @@
+namespace blood_grep
+
+fn matches(pat: str, line: str, ere: bool) -> bool {
+    let syn = if ere { Syntax.Ere } else { Syntax.Bre }
+    let nfa = compile_pattern(pat, syn, false) ?? Nfa {
+        insts: [], classes: [], start: 0, icase: false, literal: [], is_literal: false, prefilter: []
+    }
+    let m = Matcher.new(nfa)
+    Matcher.line_matches(mut m, line)
+}
+
+fn matches_i(pat: str, line: str) -> bool {
+    let nfa = compile_pattern(pat, .Ere, true) ?? Nfa {
+        insts: [], classes: [], start: 0, icase: true, literal: [], is_literal: true, prefilter: []
+    }
+    let m = Matcher.new(nfa)
+    Matcher.line_matches(mut m, line)
+}
+
+test "ERE literals and dot" {
+    assert matches("abc", "xxabcxx", true)
+    assert !matches("abc", "ab", true)
+    assert matches("a.c", "abc", true)
+    assert matches("a.c", "a c", true)
+    assert !matches("a.c", "ac", true)
+}
+
+test "ERE classes and negated classes" {
+    assert matches("[a-z]+", "123abc", true)
+    assert matches("[^a]", "b", true)
+    assert !matches("[^a]", "a", true)
+    assert matches("[]a]", "]", true)
+}
+
+test "ERE anchors" {
+    assert matches("^abc", "abcdef", true)
+    assert !matches("^abc", "xabc", true)
+    assert matches("abc$", "xxabc", true)
+    assert !matches("abc$", "abcx", true)
+}
+
+test "ERE quantifiers and braces" {
+    assert matches("ab*c", "ac", true)
+    assert matches("ab*c", "abbbc", true)
+    assert matches("ab+c", "abc", true)
+    assert !matches("ab+c", "ac", true)
+    assert matches("ab?c", "ac", true)
+    assert matches("a{2,3}", "xaaay", true)
+    assert !matches("^a{2,3}$", "a", true)
+    assert matches("^a{2,3}$", "aa", true)
+    assert matches("^a{2,3}$", "aaa", true)
+    assert !matches("^a{2,3}$", "aaaa", true)
+}
+
+test "ERE alternation and groups" {
+    assert matches("cat|dog", "hotdog", true)
+    assert matches("(ab)+c", "ababc", true)
+    assert !matches("(ab)+c", "abac", true)
+}
+
+test "GNU classes and word boundaries" {
+    assert matches("\\w+", " hi_9 ", true)
+    assert matches("\\d+", "ab12", true)
+    assert matches("\\s", "a b", true)
+    assert matches("\\bcat\\b", "a cat!", true)
+    assert !matches("\\bcat\\b", "cats", true)
+}
+
+test "BRE star is special and plus is escaped" {
+    assert matches("ab*c", "ac", false)
+    assert matches("ab\\+c", "abbc", false)
+    assert !matches("ab+c", "abbc", false)
+    assert matches("ab+c", "ab+c", false)
+}
+
+test "case insensitive regex" {
+    assert matches_i("hello", "HeLLo")
+    assert matches_i("[a-z]+", "ABC")
+}
+
+test "leftmost longest find" {
+    let nfa = compile_pattern("a|ab", .Ere, false) ?? Nfa {
+        insts: [], classes: [], start: 0, icase: false, literal: [], is_literal: false, prefilter: []
+    }
+    let m = Matcher.new(nfa)
+    let hit = Matcher.find_from(mut m, b"ab", 0)
+    assert hit is .Some
+    let .Some((s, e)) = hit else { return }
+    assert s == 0
+    // POSIX grep prefers longest: "ab"
+    assert e == 2
+}
+
+test "pathological nested stars finish" {
+    let nfa = compile_pattern("(a*)*b", .Ere, false) ?? Nfa {
+        insts: [], classes: [], start: 0, icase: false, literal: [], is_literal: false, prefilter: []
+    }
+    let m = Matcher.new(nfa)
+    let line = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"
+    assert !Matcher.line_matches(mut m, line)
+}
+
+test "malformed patterns fail" {
+    assert (try compile_pattern("(", .Ere, false)) is .Err
+    assert (try compile_pattern("[abc", .Ere, false)) is .Err
+    assert (try compile_pattern("*", .Ere, false)) is .Err
+    assert (try compile_pattern("\\", .Ere, false)) is .Err
+}

@@ -1,0 +1,142 @@
+/// `bffmpeg` command-line entry.
+namespace bffmpeg
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    try {
+        run_cli()?
+    } catch {
+        avutil.Error { msg, .. } => {
+            std.sys.Stdio.eprintln("bffmpeg: $msg")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("bffmpeg: i/o error on $path")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bffmpeg: malformed argument")
+            1
+        }
+        std.Overflow { .. } => {
+            std.sys.Stdio.eprintln("bffmpeg: numeric overflow")
+            1
+        }
+    }
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, avutil.Error, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() == 0 || has_flag(args, "-h") || has_flag(args, "-help") || has_flag(args, "--help") {
+        std.sys.Stdio.write_out(usage())?
+        return 0
+    }
+    if has_flag(args, "-version") || has_flag(args, "--version") {
+        std.sys.Stdio.write_out("${version()}\n")?
+        return 0
+    }
+    let in_path = flag_value(args, "-i") ?? { fail avutil.invalid(0, "missing -i input") }
+    let out_path = last_positional(args) ?? { fail avutil.invalid(0, "missing output path") }
+    let opt = pipeline.Options.plain()
+    opt.vf = flag_value(args, "-vf") ?? ""
+    opt.af = flag_value(args, "-af") ?? ""
+    if flag_value(args, "-f") is .Some(f) { opt.out_fmt = format_from_name(f) }
+    if flag_value(args, "-ar") is .Some(v) { opt.sample_rate = std.num.parse_u64(v)? }
+    if flag_value(args, "-ac") is .Some(v) { opt.channels = std.num.parse_u64(v)? }
+    if flag_value(args, "-sample_fmt") is .Some(v) { opt.sample_fmt = avutil.SampleFmt.from_name(v) }
+    if flag_value(args, "-pix_fmt") is .Some(v) { opt.pix_fmt = avutil.PixFmt.from_name(v) }
+    if flag_value(args, "-s") is .Some(v) {
+        let (w, h) = parse_size(v)?
+        opt.width = w
+        opt.height = h
+    }
+    if flag_value(args, "-f") is .Some(_) {
+        // already applied as output; input raw hints use -raw_fmt etc.
+    }
+    if flag_value(args, "-in_sample_fmt") is .Some(v) { opt.in_sample_fmt = avutil.SampleFmt.from_name(v) }
+    if flag_value(args, "-in_ar") is .Some(v) { opt.in_sample_rate = std.num.parse_u64(v)? }
+    if flag_value(args, "-in_ac") is .Some(v) { opt.in_channels = std.num.parse_u64(v)? }
+    if flag_value(args, "-in_pix_fmt") is .Some(v) { opt.in_pix_fmt = avutil.PixFmt.from_name(v) }
+    if flag_value(args, "-in_s") is .Some(v) {
+        let (w, h) = parse_size(v)?
+        opt.in_width = w
+        opt.in_height = h
+    }
+    pipeline.transcode_file(in_path, out_path, opt)?
+    0
+}
+
+priv fn usage() -> str {
+    """
+    bffmpeg -i INPUT [options] OUTPUT
+      -vf CHAIN     video filters: scale, crop, format
+      -af CHAIN     audio filters: volume, aresample, aformat
+      -f FMT        output format: wav, flac, y4m, png, rawvideo, s16le
+      -ar RATE      output sample rate
+      -ac N         output channels
+      -sample_fmt F s16, s24, s32, flt, u8
+      -pix_fmt F    rgb24, rgba, gray, yuv420p, yuv444p
+      -s WxH        output video size
+      -in_ar/-in_ac/-in_sample_fmt  raw PCM input hints
+      -in_s WxH -in_pix_fmt F      raw video input hints
+    """
+}
+
+priv fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+priv fn flag_value(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn last_positional(args: Vec<str>) -> Option<str> {
+    let last: Option<str> = .None
+    let skip = false
+    for a in args {
+        if skip { skip = false; continue }
+        if a.starts_with("-") {
+            if takes_value(a) { skip = true }
+            continue
+        }
+        last = .Some(a.clone())
+    }
+    last
+}
+
+priv fn takes_value(flag: str) -> bool {
+    flag == "-i" || flag == "-vf" || flag == "-af" || flag == "-f" || flag == "-ar" || flag == "-ac" || flag == "-sample_fmt" || flag == "-pix_fmt" || flag == "-s" || flag == "-in_ar" || flag == "-in_ac" || flag == "-in_sample_fmt" || flag == "-in_pix_fmt" || flag == "-in_s"
+}
+
+priv fn parse_size(s: str) -> (u64, u64) fails { avutil.Error } {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == 'x' || b[i] == 'X' {
+            let w = std.num.parse_u64(std.text.from_utf8_lossy(b[..i])) ?? { fail avutil.invalid(0, "size") }
+            let h = std.num.parse_u64(std.text.from_utf8_lossy(b[i + 1..])) ?? { fail avutil.invalid(0, "size") }
+            return (w, h)
+        }
+    }
+    fail avutil.invalid(0, "size")
+}
+
+priv fn format_from_name(name: str) -> avutil.FormatId {
+    match avutil.lower_ascii(name) {
+        "wav" => .Wav
+        "flac" => .Flac
+        "y4m" => .Y4m
+        "yuv4mpegpipe" => .Y4m
+        "png" => .Png
+        "image2" => .Png
+        "rawvideo" => .RawVideo
+        "s16le" => .RawPcm
+        "f32le" => .RawPcm
+        "s24le" => .RawPcm
+        _ => .Unknown
+    }
+}

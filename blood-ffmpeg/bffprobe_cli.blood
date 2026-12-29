@@ -1,0 +1,86 @@
+/// `bffprobe` command-line entry.
+namespace bffprobe
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    try {
+        run_cli()?
+    } catch {
+        avutil.Error { msg, .. } => {
+            std.sys.Stdio.eprintln("bffprobe: $msg")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("bffprobe: i/o error on $path")
+            1
+        }
+    }
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, avutil.Error } {
+    let args = std.os.args()
+    if args.len() == 0 || has_flag(args, "-h") || has_flag(args, "--help") {
+        std.sys.Stdio.write_out("bffprobe [-show_format] [-show_streams] INPUT\n")?
+        return 0
+    }
+    let path = input_path(args) ?? { fail avutil.invalid(0, "missing input") }
+    let data = std.sys.Fs.read(path)?
+    let info = format.probe_bytes(path, data, .None, 0, 0, .None, 0, 0)?
+    let show_streams = has_flag(args, "-show_streams") || !has_flag(args, "-show_format")
+    let show_format = has_flag(args, "-show_format") || !has_flag(args, "-show_streams")
+    let out = std.bytes.Bytes.new()
+    if show_streams {
+        for s in info.streams {
+            out.push_str("[STREAM]\n")
+            out.push_str("index=${s.index}\n")
+            out.push_str("codec_type=${media_name(s.media)}\n")
+            out.push_str("codec_name=${s.codec.name()}\n")
+            if s.media is .Audio {
+                out.push_str("sample_rate=${s.sample_rate}\n")
+                out.push_str("channels=${s.channels}\n")
+                out.push_str("sample_fmt=${s.sample_fmt.name()}\n")
+            } else {
+                out.push_str("width=${s.width}\n")
+                out.push_str("height=${s.height}\n")
+                out.push_str("pix_fmt=${s.pix_fmt.name()}\n")
+            }
+            out.push_str("duration_ts=${s.duration_ts}\n")
+            out.push_str("[/STREAM]\n")
+        }
+    }
+    if show_format {
+        out.push_str("[FORMAT]\n")
+        out.push_str("filename=$path\n")
+        out.push_str("format_name=${info.format.name()}\n")
+        out.push_str("nb_streams=${info.streams.len()}\n")
+        out.push_str("duration_us=${info.duration_us}\n")
+        out.push_str("bit_rate=${info.bit_rate}\n")
+        out.push_str("[/FORMAT]\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+priv fn input_path(args: Vec<str>) -> Option<str> {
+    let last: Option<str> = .None
+    for a in args {
+        if a.starts_with("-") { continue }
+        last = .Some(a.clone())
+    }
+    last
+}
+
+priv fn media_name(m: avutil.MediaType) -> str {
+    match m {
+        .Audio => "audio"
+        .Video => "video"
+        .Image => "video"
+        .Unknown => "unknown"
+    }
+}

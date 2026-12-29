@@ -1,0 +1,165 @@
+namespace blood_grep
+
+// Kernel: find_byte_simd scans 32-byte AVX2 blocks for a needle byte, then a scalar tail.
+// Reference: std.bytes.find_byte
+// Test: bytesearch_tests.blood#SIMD memchr matches scalar find_byte on unaligned and tail cases
+
+pub const CHUNK: u64 = 1_048_576
+pub const OUT_FLUSH: u64 = 65_536
+
+@inline
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+@inline
+pub fn is_word(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+@inline
+pub fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11u8 || b == 12u8
+}
+
+@inline
+pub fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+pub fn find_byte_simd(buf: [u8], from: u64, to: u64, needle: u8) -> u64 {
+    if from >= to { return to }
+    let splat = std.simd.u8x32.splat(needle)
+    let pos = from
+    while pos + 32 <= to {
+        let block = std.simd.u8x32.load(buf, pos)
+        let mask = (block == splat).bitmask()
+        if mask != 0 {
+            return pos + trailing_zeros32(mask)
+        }
+        pos += 32
+    }
+    while pos < to {
+        if buf[pos] == needle { return pos }
+        pos += 1
+    }
+    to
+}
+
+@inline
+priv fn trailing_zeros32(mask: u32) -> u64 {
+    let m = mask
+    let n: u64 = 0
+    while (m & 1) == 0 {
+        m = m >> 1
+        n += 1
+    }
+    n
+}
+
+pub fn rfind_byte(buf: [u8], from: u64, to: u64, needle: u8) -> Option<u64> {
+    if from >= to { return .None }
+    let i = to
+    while i > from {
+        i -= 1
+        if buf[i] == needle { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_literal(hay: [u8], from: u64, needle: [u8]) -> u64 {
+    std.bytes.find(hay, from, hay.len(), needle)
+}
+
+pub fn find_literal_ci(hay: [u8], from: u64, needle: [u8]) -> u64 {
+    if needle.len() == 0 { return from }
+    if from >= hay.len() { return hay.len() }
+    if needle.len() > hay.len() - from { return hay.len() }
+    if needle.len() == 1 {
+        return find_byte_ci(hay, from, hay.len(), needle[0])
+    }
+    let first = ascii_lower(needle[0])
+    let last = ascii_lower(needle[needle.len() - 1])
+    let nlen = needle.len()
+    let limit = hay.len() - nlen + 1
+    let pos = from
+    while pos < limit {
+        let hit = find_byte_ci(hay, pos, limit, needle[0])
+        if hit >= limit { return hay.len() }
+        if ascii_lower(hay[hit + nlen - 1]) == last && eq_ci_at(hay, hit, needle) {
+            return hit
+        }
+        pos = hit + 1
+        let _ = first
+    }
+    hay.len()
+}
+
+priv fn find_byte_ci(hay: [u8], from: u64, to: u64, needle: u8) -> u64 {
+    let lo = ascii_lower(needle)
+    let hi = if lo >= 'a' && lo <= 'z' { lo - 32 } else { lo }
+    if lo == hi {
+        return find_byte_simd(hay, from, to, lo)
+    }
+    let a = std.simd.u8x32.splat(lo)
+    let b = std.simd.u8x32.splat(hi)
+    let pos = from
+    while pos + 32 <= to {
+        let block = std.simd.u8x32.load(hay, pos)
+        let mask = (block == a).bitmask() | (block == b).bitmask()
+        if mask != 0 {
+            return pos + trailing_zeros32(mask)
+        }
+        pos += 32
+    }
+    while pos < to {
+        let c = hay[pos]
+        if c == lo || c == hi { return pos }
+        pos += 1
+    }
+    to
+}
+
+pub fn eq_ci_at(hay: [u8], at: u64, needle: [u8]) -> bool {
+    if at + needle.len() > hay.len() { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if ascii_lower(hay[at + i]) != ascii_lower(needle[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn eq_at(hay: [u8], at: u64, needle: [u8]) -> bool {
+    if at + needle.len() > hay.len() { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if hay[at + i] != needle[i] { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn word_left_ok(line: [u8], start: u64) -> bool {
+    if start == 0 { return true }
+    !is_word(line[start - 1])
+}
+
+pub fn word_right_ok(line: [u8], end: u64) -> bool {
+    if end >= line.len() { return true }
+    !is_word(line[end])
+}
+
+pub fn word_bounds_ok(line: [u8], start: u64, end: u64) -> bool {
+    if start == end { return false }
+    if start > 0 && is_word(line[start - 1]) && is_word(line[start]) { return false }
+    if end < line.len() && end > 0 && is_word(line[end - 1]) && is_word(line[end]) { return false }
+    if start == 0 && end == line.len() {
+        return line.len() > 0 && is_word(line[0])
+    }
+    true
+}
+
+pub fn contains_nul(buf: [u8]) -> bool {
+    find_byte_simd(buf, 0, buf.len(), 0) < buf.len()
+}

@@ -1,0 +1,26 @@
+# Blood local store / cache (any package)
+.blood/
+
+# Compiler / linker debris
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Editor / OS
+.DS_Store
+*~
+.idea/
+.vscode/
+
+# Hyperfine leftovers if a campaign is run from the repo root by mistake
+.hyperfine/

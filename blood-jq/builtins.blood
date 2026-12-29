@@ -1,0 +1,768 @@
+namespace blood_jq
+
+pub fn builtin(name: str, args: Vec<Expr>, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    if name == "empty" { return [] }
+    if name == "not" { return [.Bool(!is_truthy(input))] }
+    if name == "length" { return [length_of(input)?] }
+    if name == "type" { return [.Str(type_name(input))] }
+    if name == "keys" { return [keys_of(input, true)?] }
+    if name == "keys_unsorted" { return [keys_of(input, false)?] }
+    if name == "values" {
+        if input is .Null { return [] }
+        return [input.clone()]
+    }
+    if name == "has" { return [has_of(input, arg0(args, input.clone(), env.clone())?)?] }
+    if name == "in" { return [in_of(input, arg0(args, input.clone(), env.clone())?)?] }
+    if name == "contains" { return [.Bool(contains(input, arg0(args, input.clone(), env)?)?)] }
+    if name == "select" { return select_of(input, args, env)? }
+    if name == "map" { return [map_of(input, args, env)?] }
+    if name == "map_values" { return [map_values_of(input, args, env)?] }
+    if name == "sort" { return [sort_of(input)?] }
+    if name == "sort_by" { return [sort_by_of(input, args, env)?] }
+    if name == "group_by" { return [group_by_of(input, args, env)?] }
+    if name == "unique" { return [unique_of(input)?] }
+    if name == "unique_by" { return [unique_by_of(input, args, env)?] }
+    if name == "reverse" { return [reverse_of(input)?] }
+    if name == "flatten" {
+        if args.len() == 0 { return [flatten_of(input, -1)?] }
+        let d = arg0(args, input.clone(), env)?
+        return [flatten_of(input, as_f64(d)?.to_i64())?]
+    }
+    if name == "add" { return [add_of(input)?] }
+    if name == "min" { return [min_of(input)?] }
+    if name == "max" { return [max_of(input)?] }
+    if name == "min_by" { return [min_by_of(input, args, env)?] }
+    if name == "max_by" { return [max_by_of(input, args, env)?] }
+    if name == "first" {
+        if args.len() == 0 { return first_of(input)? }
+        let xs = eval(args[0].clone(), input, env)?
+        return first_stream(xs)
+    }
+    if name == "last" {
+        if args.len() == 0 { return last_of(input)? }
+        let xs = eval(args[0].clone(), input, env)?
+        if xs.len() == 0 { return [] }
+        return [xs[xs.len() - 1].clone()]
+    }
+    if name == "nth" { return nth_of(input, args, env)? }
+    if name == "range" { return range_of(input, args, env)? }
+    if name == "to_entries" { return [to_entries(input)?] }
+    if name == "from_entries" { return [from_entries(input)?] }
+    if name == "with_entries" { return [with_entries(input, args, env)?] }
+    if name == "del" { return [del_of(input, args, env)?] }
+    if name == "tostring" { return [.Str(to_string_jq(input))] }
+    if name == "tonumber" { return [to_number(input)?] }
+    if name == "ascii_downcase" { return [.Str(ascii_case(need_str(input)?, true))] }
+    if name == "ascii_upcase" { return [.Str(ascii_case(need_str(input)?, false))] }
+    if name == "split" { return [split_of(input, args, env)?] }
+    if name == "join" { return [join_of(input, args, env)?] }
+    if name == "startswith" { return [.Bool(need_str(input.clone())?.starts_with(need_str(arg0(args, input, env)?)?))] }
+    if name == "endswith" { return [.Bool(need_str(input.clone())?.ends_with(need_str(arg0(args, input, env)?)?))] }
+    if name == "ltrimstr" { return [.Str(ltrimstr(need_str(input.clone())?, need_str(arg0(args, input, env)?)?))] }
+    if name == "rtrimstr" { return [.Str(rtrimstr(need_str(input.clone())?, need_str(arg0(args, input, env)?)?))] }
+    if name == "indices" { return [indices_of(input, args, env)?] }
+    if name == "any" { return [any_of(input, args, env)?] }
+    if name == "all" { return [all_of(input, args, env)?] }
+    if name == "error" {
+        if args.len() == 0 { fail err_val(to_string_jq(input.clone()), input) }
+        let v = arg0(args, input, env)?
+        fail err_val(to_string_jq(v.clone()), v)
+    }
+    fail err("unknown function ${name}")
+}
+
+priv fn first_stream(xs: Vec<Value>) -> Vec<Value> {
+    if xs.len() == 0 { [] } else { [xs[0].clone()] }
+}
+
+priv fn arg0(args: Vec<Expr>, input: Value, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 { fail err("missing argument") }
+    let xs = eval(args[0].clone(), input, env)?
+    if xs.len() == 0 { fail err("argument produced no value") }
+    xs[0].clone()
+}
+
+priv fn need_str(v: Value) -> str fails { JqError } {
+    match v {
+        .Str(s) => s.clone()
+        _ => fail err("string required")
+    }
+}
+
+priv fn length_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Null => v_f64(0.0)
+        .Num(n) => {
+            let a = if n.f < 0.0 { -n.f } else { n.f }
+            v_f64(a)
+        }
+        .Str(s) => v_f64(utf8_len(s).to_f64())
+        .Arr(xs) => v_f64(xs.len().to_f64())
+        .Obj(o) => v_f64(o.keys.len().to_f64())
+        .Bool(_) => fail err("boolean has no length")
+    }
+}
+
+priv fn keys_of(v: Value, sorted: bool) -> Value fails { JqError } {
+    match v {
+        .Obj(o) => {
+            let ks = if sorted { sorted_keys(o) } else { o.keys }
+            let out: Vec<Value> = []
+            for k in ks { out.push(Value.Str(k.clone())) }
+            .Arr(out)
+        }
+        .Arr(xs) => {
+            let out: Vec<Value> = []
+            for i in 0..xs.len() { out.push(v_f64(i.to_f64())) }
+            .Arr(out)
+        }
+        _ => fail err("keys requires object or array")
+    }
+}
+
+priv fn has_of(input: Value, key: Value) -> Value fails { JqError } {
+    match input {
+        .Obj(o) => match key {
+            .Str(k) => .Bool(o.has(k))
+            _ => fail err("object key must be a string")
+        }
+        .Arr(xs) => match key {
+            .Num(n) => {
+                let i = n.f.to_i64()
+                .Bool(i >= 0 && i < xs.len().to_i64())
+            }
+            _ => fail err("array key must be a number")
+        }
+        _ => fail err("has requires object or array")
+    }
+}
+
+priv fn in_of(key: Value, container: Value) -> Value fails { JqError } {
+    has_of(container, key)?
+}
+
+priv fn select_of(input: Value, args: Vec<Expr>, env: Env) -> Vec<Value> fails { JqError } {
+    if args.len() == 0 { fail err("select needs a condition") }
+    let cs = eval(args[0].clone(), input.clone(), env)?
+    let out: Vec<Value> = []
+    for c in cs { if is_truthy(c.clone()) { out.push(input.clone()) } }
+    out
+}
+
+priv fn map_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 { fail err("map needs a filter") }
+    let items = iterate_vals(input)?
+    let out: Vec<Value> = []
+    for it in items { out = concat_vs(move out, eval(args[0].clone(), it.clone(), env.clone())?) }
+    .Arr(out)
+}
+
+priv fn map_values_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 { fail err("map_values needs a filter") }
+    match input {
+        .Arr(xs) => {
+            let out: Vec<Value> = []
+            for x in xs {
+                let ys = eval(args[0].clone(), x, env.clone())?
+                if ys.len() > 0 { out.push(ys[0].clone()) }
+            }
+            .Arr(out)
+        }
+        .Obj(o) => {
+            let n = Obj.new()
+            for i in 0..o.keys.len() {
+                let ys = eval(args[0].clone(), o.vals[i].clone(), env.clone())?
+                if ys.len() > 0 { n.set(o.keys[i].clone(), ys[0].clone()) }
+            }
+            .Obj(n)
+        }
+        _ => fail err("map_values requires object or array")
+    }
+}
+
+priv fn iterate_vals(v: Value) -> Vec<Value> fails { JqError } {
+    match v {
+        .Arr(xs) => xs.clone()
+        .Obj(o) => o.vals.clone()
+        _ => fail err("cannot iterate ${type_name(v)}")
+    }
+}
+
+priv fn concat_vs(move a: Vec<Value>, b: Vec<Value>) -> Vec<Value> {
+    for v in b { a.push(v.clone()) }
+    a
+}
+
+priv fn sort_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => {
+            let ys = xs.clone()
+            ys.sort_by { a, b => values_cmp(a.clone(), b.clone()) }
+            .Arr(ys)
+        }
+        _ => fail err("sort requires array")
+    }
+}
+
+priv struct SortItem {
+    key: Value
+    val: Value
+    idx: u64
+}
+
+priv fn sort_item_cmp(a: SortItem, b: SortItem) -> Ordering {
+    let c = values_cmp(a.key.clone(), b.key.clone())
+    if c is .Equal {
+        if a.idx < b.idx { return .Less }
+        if a.idx > b.idx { return .Greater }
+        return .Equal
+    }
+    c
+}
+
+priv fn sort_by_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    match input {
+        .Arr(src) => {
+            if args.len() == 0 { fail err("sort_by needs a filter") }
+            let items: Vec<SortItem> = []
+            for i in 0..src.len() {
+                let x = src[i].clone()
+                items.push(SortItem {
+                    key: Value.Arr(eval(args[0].clone(), x.clone(), env.clone())?),
+                    val: x,
+                    idx: i
+                })
+            }
+            items.sort_by { a, b => sort_item_cmp(a.clone(), b.clone()) }
+            let xs: Vec<Value> = []
+            for it in items { xs.push(it.val.clone()) }
+            .Arr(xs)
+        }
+        _ => fail err("sort_by requires array")
+    }
+}
+
+priv fn group_by_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    let sorted = sort_by_of(input, args.clone(), env.clone())?
+    match sorted {
+        .Arr(xs) => {
+            if args.len() == 0 { fail err("group_by needs a filter") }
+            let out: Vec<Value> = []
+            if xs.len() == 0 { return .Arr(out) }
+            let cur_key = eval(args[0].clone(), xs[0].clone(), env.clone())?
+            let group: Vec<Value> = [xs[0].clone()]
+            for i in 1..xs.len() {
+                let k = eval(args[0].clone(), xs[i].clone(), env.clone())?
+                if values_eq(.Arr(k.clone()), .Arr(cur_key.clone())) {
+                    group.push(xs[i].clone())
+                } else {
+                    out.push(.Arr(group))
+                    group = [xs[i].clone()]
+                    cur_key = k
+                }
+            }
+            out.push(.Arr(group))
+            .Arr(out)
+        }
+        _ => fail err("group_by requires array")
+    }
+}
+
+priv fn unique_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(src) => {
+            let xs = src.clone()
+            xs.sort_by { a, b => values_cmp(a.clone(), b.clone()) }
+            let out: Vec<Value> = []
+            for x in xs {
+                if out.len() == 0 || !values_eq(out[out.len() - 1].clone(), x.clone()) { out.push(x.clone()) }
+            }
+            .Arr(out)
+        }
+        _ => fail err("unique requires array")
+    }
+}
+
+priv fn unique_by_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    let sorted = sort_by_of(input, args.clone(), env.clone())?
+    match sorted {
+        .Arr(xs) => {
+            let out: Vec<Value> = []
+            let last: Option<Value> = .None
+            for x in xs {
+                let k = Value.Arr(eval(args[0].clone(), x.clone(), env.clone())?)
+                if last is .Some(prev) && values_eq(prev, k.clone()) { }
+                else {
+                    out.push(x.clone())
+                    last = .Some(k)
+                }
+            }
+            .Arr(out)
+        }
+        _ => fail err("unique_by requires array")
+    }
+}
+
+priv fn reverse_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => {
+            let out: Vec<Value> = []
+            let i = xs.len()
+            while i > 0 { i -= 1; out.push(xs[i].clone()) }
+            .Arr(out)
+        }
+        _ => fail err("reverse requires array")
+    }
+}
+
+priv fn flatten_of(v: Value, depth: i64) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => .Arr(flatten_arr(xs, depth))
+        _ => fail err("flatten requires array")
+    }
+}
+
+priv fn flatten_arr(xs: Vec<Value>, depth: i64) -> Vec<Value> {
+    if depth == 0 { return xs.clone() }
+    let out: Vec<Value> = []
+    for x in xs {
+        match x {
+            .Arr(ys) => {
+                let inner = flatten_arr(ys, if depth < 0 { -1 } else { depth - 1 })
+                for y in inner { out.push(y.clone()) }
+            }
+            _ => out.push(x.clone())
+        }
+    }
+    out
+}
+
+priv fn add_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => add_list(xs)?
+        .Obj(o) => add_list(o.vals)?
+        _ => fail err("Cannot iterate over ${type_name(v)}")
+    }
+}
+
+priv fn add_list(xs: Vec<Value>) -> Value fails { JqError } {
+    if xs.len() == 0 { return .Null }
+    let acc = xs[0].clone()
+    for i in 1..xs.len() { acc = apply_bin(.Add, acc, xs[i].clone())? }
+    acc
+}
+
+priv fn min_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => {
+            if xs.len() == 0 { return .Null }
+            let m = xs[0].clone()
+            for i in 1..xs.len() {
+                if values_cmp(xs[i].clone(), m.clone()) is .Less { m = xs[i].clone() }
+            }
+            m
+        }
+        _ => fail err("min requires array")
+    }
+}
+
+priv fn max_of(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => {
+            if xs.len() == 0 { return .Null }
+            let m = xs[0].clone()
+            for i in 1..xs.len() {
+                if values_cmp(xs[i].clone(), m.clone()) is .Greater { m = xs[i].clone() }
+            }
+            m
+        }
+        _ => fail err("max requires array")
+    }
+}
+
+priv fn min_by_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    match input {
+        .Arr(xs) => {
+            if xs.len() == 0 { return .Null }
+            let best = xs[0].clone()
+            let bestk = Value.Arr(eval(args[0].clone(), best.clone(), env.clone())?)
+            for i in 1..xs.len() {
+                let k = Value.Arr(eval(args[0].clone(), xs[i].clone(), env.clone())?)
+                if values_cmp(k.clone(), bestk.clone()) is .Less {
+                    best = xs[i].clone()
+                    bestk = k
+                }
+            }
+            best
+        }
+        _ => fail err("min_by requires array")
+    }
+}
+
+priv fn max_by_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    match input {
+        .Arr(xs) => {
+            if xs.len() == 0 { return .Null }
+            let best = xs[0].clone()
+            let bestk = Value.Arr(eval(args[0].clone(), best.clone(), env.clone())?)
+            for i in 1..xs.len() {
+                let k = Value.Arr(eval(args[0].clone(), xs[i].clone(), env.clone())?)
+                if values_cmp(k.clone(), bestk.clone()) is .Greater {
+                    best = xs[i].clone()
+                    bestk = k
+                }
+            }
+            best
+        }
+        _ => fail err("max_by requires array")
+    }
+}
+
+priv fn first_of(v: Value) -> Vec<Value> fails { JqError } {
+    match v {
+        .Arr(xs) => if xs.len() == 0 { [] } else { [xs[0].clone()] }
+        _ => fail err("first requires array")
+    }
+}
+
+priv fn last_of(v: Value) -> Vec<Value> fails { JqError } {
+    match v {
+        .Arr(xs) => if xs.len() == 0 { [] } else { [xs[xs.len() - 1].clone()] }
+        _ => fail err("last requires array")
+    }
+}
+
+priv fn nth_of(input: Value, args: Vec<Expr>, env: Env) -> Vec<Value> fails { JqError } {
+    if args.len() == 0 { fail err("nth needs an index") }
+    if args.len() == 1 {
+        let n = as_f64(arg0(args, input.clone(), env)?)?.to_i64()
+        match input {
+            .Arr(xs) => {
+                if n < 0 { fail err("nth doesn't support negative indices") }
+                if n >= xs.len().to_i64() { return [.Null] }
+                return [xs[n.to_u64()].clone()]
+            }
+            _ => fail err("nth requires array")
+        }
+    }
+    let n = as_f64(arg0(args.clone(), input.clone(), env.clone())?)?.to_i64()
+    let xs = eval(args[1].clone(), input, env)?
+    if n < 0 { fail err("nth doesn't support negative indices") }
+    if n >= xs.len().to_i64() { return [] }
+    [xs[n.to_u64()].clone()]
+}
+
+priv fn range_of(input: Value, args: Vec<Expr>, env: Env) -> Vec<Value> fails { JqError } {
+    if args.len() == 0 { fail err("range needs arguments") }
+    let a0 = as_f64(arg0(args.clone(), input.clone(), env.clone())?)?
+    let start = 0.0
+    let end = a0
+    let step = 1.0
+    if args.len() >= 2 {
+        start = a0
+        end = as_f64(eval_arg(args[1].clone(), input.clone(), env.clone())?)?
+    }
+    if args.len() >= 3 {
+        step = as_f64(eval_arg(args[2].clone(), input, env)?)?
+    }
+    if step == 0.0 { fail err("range step cannot be 0") }
+    let out: Vec<Value> = []
+    let x = start
+    if step > 0.0 {
+        while x < end { out.push(v_f64(x)); x += step }
+    } else {
+        while x > end { out.push(v_f64(x)); x += step }
+    }
+    out
+}
+
+priv fn eval_arg(e: Expr, input: Value, env: Env) -> Value fails { JqError } {
+    let xs = eval(e, input, env)?
+    if xs.len() == 0 { fail err("argument produced no value") }
+    xs[0].clone()
+}
+
+priv fn to_entries(v: Value) -> Value fails { JqError } {
+    match v {
+        .Obj(o) => {
+            let out: Vec<Value> = []
+            for i in 0..o.keys.len() {
+                let e = Obj.new()
+                e.set("key", .Str(o.keys[i].clone()))
+                e.set("value", o.vals[i].clone())
+                out.push(.Obj(e))
+            }
+            .Arr(out)
+        }
+        _ => fail err("to_entries requires object")
+    }
+}
+
+priv fn from_entries(v: Value) -> Value fails { JqError } {
+    match v {
+        .Arr(xs) => {
+            let o = Obj.new()
+            for x in xs {
+                match x {
+                    .Obj(e) => {
+                        let k = entry_key(e.clone())?
+                        let val = e.get("value") ?? e.get("v") ?? .Null
+                        o.set(k, val)
+                    }
+                    _ => fail err("from_entries requires array of objects")
+                }
+            }
+            .Obj(o)
+        }
+        _ => fail err("from_entries requires array")
+    }
+}
+
+priv fn entry_key(e: Obj) -> str fails { JqError } {
+    if e.get("key") is .Some(v) { return key_str(v)? }
+    if e.get("Key") is .Some(v) { return key_str(v)? }
+    if e.get("name") is .Some(v) { return key_str(v)? }
+    if e.get("k") is .Some(v) { return key_str(v)? }
+    fail err("from_entries: missing key")
+}
+
+priv fn key_str(v: Value) -> str fails { JqError } {
+    match v {
+        .Str(s) => s.clone()
+        .Num(n) => format_computed(n.f)
+        _ => fail err("object key must be a string")
+    }
+}
+
+priv fn with_entries(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 { fail err("with_entries needs a filter") }
+    let ents = to_entries(input)?
+    let mapped = map_of(ents, args, env)?
+    from_entries(mapped)?
+}
+
+priv fn del_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 { fail err("del needs a path") }
+    // Support .foo, .[n], .a.b
+    del_path(input, args[0].clone(), env)?
+}
+
+priv fn del_path(input: Value, path: Expr, env: Env) -> Value fails { JqError } {
+    match path {
+        .Field(name) => match input {
+            .Obj(o) => { let obj = o.clone(); obj.remove(name); .Obj(obj) }
+            .Null => .Null
+            _ => fail err("cannot delete field of ${type_name(input)}")
+        }
+        .Path(a, b) => {
+            // delete nested: eval a to get container? limited: .a.b
+            let node = a.get().clone()
+            match node {
+                .Field(name) => match input {
+                    .Obj(o) => {
+                        let obj = o.clone()
+                        if obj.get(name.clone()) is .Some(child) {
+                            obj.set(name.clone(), del_path(child, b.get().clone(), env.clone())?)
+                        }
+                        .Obj(obj)
+                    }
+                    _ => fail err("cannot delete nested path")
+                }
+                .Identity => {
+                    let nxt = b.get().clone()
+                    let r = del_path(input.clone(), nxt, env.clone())?
+                    r.clone()
+                }
+                _ => fail err("del path not supported")
+            }
+        }
+        .Index(ix) => {
+            let i = as_f64(eval_arg(ix.get().clone(), input.clone(), env.clone())?)?.to_i64()
+            match input {
+                .Arr(xs) => {
+                    let n = xs.len().to_i64()
+                    let k = if i < 0 { n + i } else { i }
+                    if k < 0 || k >= n { return .Arr(xs.clone()) }
+                    let out: Vec<Value> = []
+                    for j in 0..xs.len() { if j != k.to_u64() { out.push(xs[j].clone()) } }
+                    .Arr(out)
+                }
+                .Obj(o) => fail err("object delete by index")
+                _ => fail err("cannot delete index")
+            }
+        }
+        _ => fail err("del path not supported")
+    }
+}
+
+pub fn to_string_jq(v: Value) -> str {
+    match v {
+        .Str(s) => s.clone()
+        _ => value_to_string(v, PrintOpts { compact: true, raw: false, sort_keys: false, indent: 2, tab: false })
+    }
+}
+
+priv fn to_number(v: Value) -> Value fails { JqError } {
+    match v {
+        .Num(n) => .Num(n.clone())
+        .Str(s) => {
+            let t = s.trim()
+            let f = std.num.parse_f64(t) catch { _ => fail err("Invalid numeric literal") }
+            .Num(Num.lit(f, reprint_literal(t)))
+        }
+        _ => fail err("cannot convert ${type_name(v)} to number")
+    }
+}
+
+priv fn ascii_case(s: str, down: bool) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if down && c >= 'A' && c <= 'Z' { buf.push_byte(c + 32) }
+        else if !down && c >= 'a' && c <= 'z' { buf.push_byte(c - 32) }
+        else { buf.push_byte(c) }
+    }
+    buf.into_str_lossy()
+}
+
+priv fn split_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    let s = need_str(input.clone())?
+    let sep = need_str(arg0(args, input, env)?)?
+    .Arr(split_str(s, sep))
+}
+
+priv fn join_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    let sep = need_str(arg0(args, input.clone(), env)?)?
+    match input {
+        .Arr(xs) => {
+            let out = ""
+            for i in 0..xs.len() {
+                if i > 0 { out.push(sep.clone()) }
+                match xs[i] {
+                    .Null => ()
+                    .Str(s) => out.push(s)
+                    other => out.push(to_string_jq(other))
+                }
+            }
+            .Str(out)
+        }
+        _ => fail err("join requires array")
+    }
+}
+
+priv fn ltrimstr(s: str, p: str) -> str {
+    if s.starts_with(p) { s[p.len()..].clone() } else { s }
+}
+
+priv fn rtrimstr(s: str, p: str) -> str {
+    if s.ends_with(p) { s[0..s.len() - p.len()].clone() } else { s }
+}
+
+priv fn indices_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    let needle = arg0(args, input.clone(), env)?
+    match input {
+        .Str(s) => match needle {
+            .Str(n) => {
+                let out: Vec<Value> = []
+                if n.len() == 0 { return .Arr(out) }
+                let i: u64 = 0
+                while i + n.len() <= s.len() {
+                    if s[i..i + n.len()] == n {
+                        out.push(v_f64(utf8_len(s[0..i]).to_f64()))
+                        i += 1
+                    } else { i += 1 }
+                }
+                .Arr(out)
+            }
+            _ => fail err("indices requires strings")
+        }
+        .Arr(xs) => match needle {
+            .Arr(ns) => {
+                let out: Vec<Value> = []
+                if ns.len() == 0 { return .Arr(out) }
+                if ns.len() <= xs.len() {
+                    for i in 0..(xs.len() - ns.len() + 1) {
+                        let ok = true
+                        for j in 0..ns.len() {
+                            if !values_eq(xs[i + j].clone(), ns[j].clone()) { ok = false }
+                        }
+                        if ok { out.push(v_f64(i.to_f64())) }
+                    }
+                }
+                .Arr(out)
+            }
+            other => {
+                let out: Vec<Value> = []
+                for i in 0..xs.len() {
+                    if values_eq(xs[i].clone(), other.clone()) { out.push(v_f64(i.to_f64())) }
+                }
+                .Arr(out)
+            }
+        }
+        _ => fail err("indices requires string or array")
+    }
+}
+
+priv fn any_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 {
+        match input {
+            .Arr(xs) => {
+                for x in xs { if is_truthy(x) { return .Bool(true) } }
+                .Bool(false)
+            }
+            _ => fail err("any requires array")
+        }
+    } else if args.len() == 1 {
+        match input {
+            .Arr(xs) => {
+                for x in xs {
+                    let cs = eval(args[0].clone(), x, env.clone())?
+                    for c in cs { if is_truthy(c) { return .Bool(true) } }
+                }
+                .Bool(false)
+            }
+            _ => fail err("any requires array")
+        }
+    } else {
+        let gen = eval(args[0].clone(), input.clone(), env.clone())?
+        for g in gen {
+            let cs = eval(args[1].clone(), g, env.clone())?
+            for c in cs { if is_truthy(c) { return .Bool(true) } }
+        }
+        .Bool(false)
+    }
+}
+
+priv fn all_of(input: Value, args: Vec<Expr>, env: Env) -> Value fails { JqError } {
+    if args.len() == 0 {
+        match input {
+            .Arr(xs) => {
+                for x in xs { if !is_truthy(x) { return .Bool(false) } }
+                .Bool(true)
+            }
+            _ => fail err("all requires array")
+        }
+    } else if args.len() == 1 {
+        match input {
+            .Arr(xs) => {
+                for x in xs {
+                    let cs = eval(args[0].clone(), x, env.clone())?
+                    let ok = false
+                    for c in cs { if is_truthy(c) { ok = true } }
+                    if !ok { return .Bool(false) }
+                }
+                .Bool(true)
+            }
+            _ => fail err("all requires array")
+        }
+    } else {
+        let gen = eval(args[0].clone(), input.clone(), env.clone())?
+        for g in gen {
+            let cs = eval(args[1].clone(), g, env.clone())?
+            let ok = false
+            for c in cs { if is_truthy(c) { ok = true } }
+            if !ok { return .Bool(false) }
+        }
+        .Bool(true)
+    }
+}

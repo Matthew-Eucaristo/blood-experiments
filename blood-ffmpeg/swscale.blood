@@ -1,0 +1,283 @@
+/// Pixel format conversion and scaling (nearest, bilinear, bicubic).
+namespace swscale
+
+@derive(Copy, Eq, Show)
+pub enum Filter {
+    Nearest
+    Bilinear
+    Bicubic
+}
+
+pub fn convert(frame: avutil.Frame, dst: avutil.PixFmt) -> avutil.Frame fails { avutil.Error } {
+    if frame.media is .Audio { fail avutil.invalid(0, "scale on audio") }
+    if frame.pix_fmt == dst { 
+        let data = frame.data.clone()
+        return avutil.Frame.video(dst, frame.width, frame.height, move data)
+    }
+    let rgb = to_rgb24(frame)?
+    from_rgb24(rgb, dst)?
+}
+
+pub fn scale(frame: avutil.Frame, dw: u64, dh: u64, filter: Filter) -> avutil.Frame fails { avutil.Error } {
+    if dw == 0 || dh == 0 { fail avutil.invalid(0, "scale size") }
+    if frame.width == dw && frame.height == dh {
+        let data = frame.data.clone()
+        return avutil.Frame.video(frame.pix_fmt, dw, dh, move data)
+    }
+    let src_fmt = frame.pix_fmt
+    let rgb = to_rgb24(frame)?
+    let scaled = scale_rgb(rgb, dw, dh, filter)?
+    if src_fmt is .Rgb24 || src_fmt is .Rgba || src_fmt is .Gray8 {
+        if src_fmt is .Rgb24 { return scaled }
+        return from_rgb24(scaled, src_fmt)?
+    }
+    from_rgb24(scaled, src_fmt)?
+}
+
+pub fn crop(frame: avutil.Frame, x: u64, y: u64, w: u64, h: u64) -> avutil.Frame fails { avutil.Error } {
+    if w == 0 || h == 0 || x + w > frame.width || y + h > frame.height { fail avutil.invalid(0, "crop rect") }
+    let rgb = to_rgb24(frame)?
+    let out = Vec.with_capacity<u8>(w * h * 3)
+    for row in 0..h {
+        let src = ((y + row) * frame.width + x) * 3
+        for k in 0..(w * 3) { out.push(rgb.data[src + k]) }
+    }
+    let cropped = avutil.Frame.video(.Rgb24, w, h, move out)
+    if frame.pix_fmt is .Rgb24 { return cropped }
+    from_rgb24(cropped, frame.pix_fmt)?
+}
+
+pub fn to_rgb24(frame: avutil.Frame) -> avutil.Frame fails { avutil.Error } {
+    let w = frame.width
+    let h = frame.height
+    match frame.pix_fmt {
+        .Rgb24 => {
+            let data = frame.data.clone()
+            avutil.Frame.video(.Rgb24, w, h, move data)
+        }
+        .Rgba => {
+            let out = Vec.with_capacity<u8>(w * h * 3)
+            for i in 0..(w * h) {
+                out.push(frame.data[i * 4])
+                out.push(frame.data[i * 4 + 1])
+                out.push(frame.data[i * 4 + 2])
+            }
+            avutil.Frame.video(.Rgb24, w, h, move out)
+        }
+        .Gray8 => {
+            let out = Vec.with_capacity<u8>(w * h * 3)
+            for i in 0..(w * h) {
+                let g = frame.data[i]
+                out.push(g)
+                out.push(g)
+                out.push(g)
+            }
+            avutil.Frame.video(.Rgb24, w, h, move out)
+        }
+        .Yuv444p => yuv444_to_rgb(frame)?,
+        .Yuv420p => yuv420_to_rgb(frame)?,
+        .None => { fail avutil.unsupported("no pixel format") }
+    }
+}
+
+pub fn from_rgb24(frame: avutil.Frame, dst: avutil.PixFmt) -> avutil.Frame fails { avutil.Error } {
+    let w = frame.width
+    let h = frame.height
+    match dst {
+        .Rgb24 => {
+            let data = frame.data.clone()
+            avutil.Frame.video(.Rgb24, w, h, move data)
+        }
+        .Rgba => {
+            let out = Vec.with_capacity<u8>(w * h * 4)
+            for i in 0..(w * h) {
+                out.push(frame.data[i * 3])
+                out.push(frame.data[i * 3 + 1])
+                out.push(frame.data[i * 3 + 2])
+                out.push(255)
+            }
+            avutil.Frame.video(.Rgba, w, h, move out)
+        }
+        .Gray8 => {
+            let out = Vec.with_capacity<u8>(w * h)
+            for i in 0..(w * h) {
+                let r = frame.data[i * 3].to_u64()
+                let g = frame.data[i * 3 + 1].to_u64()
+                let b = frame.data[i * 3 + 2].to_u64()
+                out.push(((77 * r + 150 * g + 29 * b) >> 8).to_u8())
+            }
+            avutil.Frame.video(.Gray8, w, h, move out)
+        }
+        .Yuv444p => rgb_to_yuv444(frame),
+        .Yuv420p => rgb_to_yuv420(frame)?,
+        .None => { fail avutil.unsupported("dst pix_fmt") }
+    }
+}
+
+priv fn yuv420_to_rgb(frame: avutil.Frame) -> avutil.Frame fails { avutil.Error } {
+    let w = frame.width
+    let h = frame.height
+    if w % 2 != 0 || h % 2 != 0 { fail avutil.invalid(0, "yuv420 even") }
+    let ysize = w * h
+    let csize = (w / 2) * (h / 2)
+    if frame.data.len() < ysize + 2 * csize { fail avutil.invalid(0, "yuv420 size") }
+    let out = Vec.with_capacity<u8>(w * h * 3)
+    for y in 0..h {
+        for x in 0..w {
+            let Y = frame.data[y * w + x].to_i64()
+            let U = frame.data[ysize + (y / 2) * (w / 2) + (x / 2)].to_i64() - 128
+            let V = frame.data[ysize + csize + (y / 2) * (w / 2) + (x / 2)].to_i64() - 128
+            let c = Y - 16
+            let r = (298 * c + 409 * V + 128) >> 8
+            let g = (298 * c - 100 * U - 208 * V + 128) >> 8
+            let b = (298 * c + 516 * U + 128) >> 8
+            out.push(avutil.clamp_u8(r))
+            out.push(avutil.clamp_u8(g))
+            out.push(avutil.clamp_u8(b))
+        }
+    }
+    avutil.Frame.video(.Rgb24, w, h, move out)
+}
+
+priv fn yuv444_to_rgb(frame: avutil.Frame) -> avutil.Frame fails { avutil.Error } {
+    let w = frame.width
+    let h = frame.height
+    let n = w * h
+    if frame.data.len() < n * 3 { fail avutil.invalid(0, "yuv444 size") }
+    let out = Vec.with_capacity<u8>(n * 3)
+    for i in 0..n {
+        let Y = frame.data[i].to_i64()
+        let U = frame.data[n + i].to_i64() - 128
+        let V = frame.data[2 * n + i].to_i64() - 128
+        let c = Y - 16
+        let r = (298 * c + 409 * V + 128) >> 8
+        let g = (298 * c - 100 * U - 208 * V + 128) >> 8
+        let b = (298 * c + 516 * U + 128) >> 8
+        out.push(avutil.clamp_u8(r))
+        out.push(avutil.clamp_u8(g))
+        out.push(avutil.clamp_u8(b))
+    }
+    avutil.Frame.video(.Rgb24, w, h, move out)
+}
+
+priv fn rgb_to_yuv420(frame: avutil.Frame) -> avutil.Frame fails { avutil.Error } {
+    let w = frame.width
+    let h = frame.height
+    if w % 2 != 0 || h % 2 != 0 { fail avutil.invalid(0, "yuv420 even") }
+    let n = w * h
+    let out = Vec.filled<u8>(n + n / 2, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 3
+            let r = frame.data[i].to_i64()
+            let g = frame.data[i + 1].to_i64()
+            let b = frame.data[i + 2].to_i64()
+            out[y * w + x] = avutil.clamp_u8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16)
+        }
+    }
+    let cw = w / 2
+    for y in 0..(h / 2) {
+        for x in 0..cw {
+            let mut_u = 0i64
+            let mut_v = 0i64
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let i = ((y * 2 + dy) * w + (x * 2 + dx)) * 3
+                    let r = frame.data[i].to_i64()
+                    let g = frame.data[i + 1].to_i64()
+                    let b = frame.data[i + 2].to_i64()
+                    mut_u += ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128
+                    mut_v += ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128
+                }
+            }
+            out[n + y * cw + x] = avutil.clamp_u8(mut_u / 4)
+            out[n + cw * (h / 2) + y * cw + x] = avutil.clamp_u8(mut_v / 4)
+        }
+    }
+    avutil.Frame.video(.Yuv420p, w, h, move out)
+}
+
+priv fn rgb_to_yuv444(frame: avutil.Frame) -> avutil.Frame {
+    let w = frame.width
+    let h = frame.height
+    let n = w * h
+    let out = Vec.filled<u8>(n * 3, 0)
+    for i in 0..n {
+        let r = frame.data[i * 3].to_i64()
+        let g = frame.data[i * 3 + 1].to_i64()
+        let b = frame.data[i * 3 + 2].to_i64()
+        out[i] = avutil.clamp_u8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16)
+        out[n + i] = avutil.clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128)
+        out[2 * n + i] = avutil.clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128)
+    }
+    avutil.Frame.video(.Yuv444p, w, h, move out)
+}
+
+priv fn scale_rgb(frame: avutil.Frame, dw: u64, dh: u64, filter: Filter) -> avutil.Frame fails { avutil.Error } {
+    let sw = frame.width
+    let sh = frame.height
+    let out = Vec.filled<u8>(dw * dh * 3, 0)
+    for y in 0..dh {
+        for x in 0..dw {
+            let fx = (x.to_f64() + 0.5) * sw.to_f64() / dw.to_f64() - 0.5
+            let fy = (y.to_f64() + 0.5) * sh.to_f64() / dh.to_f64() - 0.5
+            for c in 0..3 {
+                let v = match filter {
+                    .Nearest => sample_nearest(frame.data, sw, sh, fx, fy, c)
+                    .Bilinear => sample_bilinear(frame.data, sw, sh, fx, fy, c)
+                    .Bicubic => sample_bicubic(frame.data, sw, sh, fx, fy, c)
+                }
+                out[(y * dw + x) * 3 + c] = avutil.clamp_u8(v.round().to_i64())
+            }
+        }
+    }
+    avutil.Frame.video(.Rgb24, dw, dh, move out)
+}
+
+priv fn at(data: Vec<u8>, w: u64, h: u64, x: i64, y: i64, c: u64) -> f64 {
+    let xx = std.num.clamp(x, 0, w.to_i64() - 1).to_u64()
+    let yy = std.num.clamp(y, 0, h.to_i64() - 1).to_u64()
+    data[(yy * w + xx) * 3 + c].to_f64()
+}
+
+priv fn sample_nearest(data: Vec<u8>, w: u64, h: u64, fx: f64, fy: f64, c: u64) -> f64 {
+    at(data, w, h, fx.round().to_i64(), fy.round().to_i64(), c)
+}
+
+priv fn sample_bilinear(data: Vec<u8>, w: u64, h: u64, fx: f64, fy: f64, c: u64) -> f64 {
+    let x0 = fx.floor().to_i64()
+    let y0 = fy.floor().to_i64()
+    let tx = fx - x0.to_f64()
+    let ty = fy - y0.to_f64()
+    let a = at(data, w, h, x0, y0, c)
+    let b = at(data, w, h, x0 + 1, y0, c)
+    let c0 = at(data, w, h, x0, y0 + 1, c)
+    let d = at(data, w, h, x0 + 1, y0 + 1, c)
+    (a * (1.0 - tx) + b * tx) * (1.0 - ty) + (c0 * (1.0 - tx) + d * tx) * ty
+}
+
+priv fn cubic(t: f64) -> f64 {
+    let x = t.abs()
+    if x < 1.0 { 1.5 * x * x * x - 2.5 * x * x + 1.0 }
+    else if x < 2.0 { -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0 }
+    else { 0.0 }
+}
+
+priv fn sample_bicubic(data: Vec<u8>, w: u64, h: u64, fx: f64, fy: f64, c: u64) -> f64 {
+    let x0 = fx.floor().to_i64()
+    let y0 = fy.floor().to_i64()
+    let acc = 0.0
+    let wsum = 0.0
+    for jj in 0..4 {
+        let j = jj.to_i64() - 1
+        let wy = cubic(fy - (y0 + j).to_f64())
+        for ii in 0..4 {
+            let i = ii.to_i64() - 1
+            let wx = cubic(fx - (x0 + i).to_f64())
+            let wgt = wx * wy
+            acc += at(data, w, h, x0 + i, y0 + j, c) * wgt
+            wsum += wgt
+        }
+    }
+    if wsum == 0.0 { at(data, w, h, x0, y0, c) } else { acc / wsum }
+}

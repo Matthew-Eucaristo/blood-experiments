@@ -1,0 +1,245 @@
+namespace blood_jq
+
+priv fn jparse(s: str) -> Value fails { JsonError } {
+    parse_one(std.bytes.of_str(s))?
+}
+
+priv fn jeval(filter: str, input: Value) -> Vec<Value> fails { ParseError, JqError } {
+    let e = parse_filter(filter)?
+    eval(e, input, Env.new())?
+}
+
+priv fn jone(filter: str, json: str) -> Value fails { ParseError, JqError, JsonError } {
+    let xs = jeval(filter, jparse(json)?)?
+    if xs.len() == 0 { fail err("no output") }
+    xs[0].clone()
+}
+
+priv fn jprint(v: Value, compact: bool) -> str {
+    value_to_string(v, PrintOpts { compact, raw: false, sort_keys: false, indent: 2, tab: false })
+}
+
+test "lex field and quoted field" {
+    let toks = lex_all(".foo.\"bar baz\"") catch { _ => [] }
+    assert toks.len() >= 3
+    assert toks[0] is .FieldDot(_)
+}
+
+test "lex does not glue spaced dot ident" {
+    let toks = lex_all(". as $$x") catch { _ => [] }
+    assert toks[0] is .Dot
+    assert toks[1] is .Ident(_)
+}
+
+test "parse identity and field" {
+    let e = parse_filter(".") catch { _ => .Recurse }
+    assert e is .Identity
+    let f = parse_filter(".foo") catch { _ => .Identity }
+    assert f is .Field(_)
+}
+
+test "parse pipe comma as reduce def" {
+    let a = parse_filter(".a | .b") catch { _ => .Identity }
+    assert a is .Pipe(_, _)
+    let b = parse_filter("1,2") catch { _ => .Identity }
+    assert b is .Comma(_, _)
+    let c = parse_filter(". as $$x | $$x") catch { _ => .Identity }
+    assert c is .As(_, _, _)
+    let d = parse_filter("reduce .[] as $$x (0; . + $$x)") catch { _ => .Identity }
+    assert d is .Reduce(_, _, _, _)
+    let e = parse_filter("def inc: . + 1; inc") catch { _ => .Identity }
+    assert e is .Def(_, _, _, _)
+}
+
+test "json parse literals and containers" {
+    assert jparse("null")? is .Null
+    assert jparse("true")? is .Bool(true)
+    assert jparse("false")? is .Bool(false)
+    let n = jparse("1.5")?
+    assert n is .Num(_)
+    let s = jparse("\"hi\"")?
+    assert s is .Str(_)
+    let a = jparse("[1,2]")?
+    assert a is .Arr(_)
+    let o = jparse("{\"a\":1}")?
+    assert o is .Obj(_)
+}
+
+test "json escapes and surrogate pair" {
+    let s = jparse("\"\\n\\t\\\"\\\\\"")?
+    match s {
+        .Str(t) => assert t.len() == 4
+        _ => assert false
+    }
+    let u = jparse("\"\\u0041\"")?
+    match u {
+        .Str(t) => assert t == "A"
+        _ => assert false
+    }
+    let e = jparse("\"\\uD83D\\uDE00\"")?
+    match e {
+        .Str(t) => assert utf8_len(t) == 1
+        _ => assert false
+    }
+}
+
+test "json rejects malformed" {
+    let bad = parse_one(std.bytes.of_str("{")) catch { JsonError { msg, at } => .Null }
+    assert bad is .Null
+    let trail = parse_one(std.bytes.of_str("[1,]")) catch { JsonError { msg, at } => .Null }
+    assert trail is .Null
+}
+
+test "json ndjson stream" {
+    let vs = parse_all(std.bytes.of_str("{\"a\":1}\n{\"a\":2}\n"))?
+    assert vs.len() == 2
+}
+
+test "duplicate keys keep last value first position" {
+    let o = jparse("{\"a\":1,\"b\":2,\"a\":3}")?
+    match o {
+        .Obj(obj) => {
+            assert obj.keys.len() == 2
+            assert obj.keys[0] == "a"
+            let v = obj.get("a") ?? .Null
+            match v {
+                .Num(n) => assert n.f == 3.0
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "pretty and compact serializer" {
+    let v = jparse("{\"a\":1,\"b\":[2]}")?
+    let pretty = jprint(v.clone(), false)
+    assert pretty.contains("\n")
+    let compact = jprint(v, true)
+    assert compact == "{\"a\":1,\"b\":[2]}"
+}
+
+test "sort keys serializer" {
+    let v = jparse("{\"b\":1,\"a\":2}")?
+    let s = value_to_string(v, PrintOpts { compact: true, raw: false, sort_keys: true, indent: 2, tab: false })
+    assert s == "{\"a\":2,\"b\":1}"
+}
+
+test "eval field index slice iterate" {
+    let v = jone(".b[1]", "{\"b\":[10,20,30]}")?
+    match v { .Num(n) => assert n.f == 20.0, _ => assert false }
+    let last = jone(".[-1]", "[1,2,3]")?
+    match last { .Num(n) => assert n.f == 3.0, _ => assert false }
+    let sl = jone(".[1:3]", "[0,1,2,3]")?
+    assert jprint(sl, true) == "[1,2]"
+    let xs = jeval(".[]", jparse("[1,2]")?)?
+    assert xs.len() == 2
+}
+
+test "eval optional and recurse" {
+    let xs = jeval(".foo?", jparse("1")?)?
+    assert xs.len() == 0
+    let ys = jeval("..", jparse("{\"a\":1}")?)?
+    assert ys.len() >= 2
+}
+
+test "eval arithmetic and compare" {
+    match jone("1+2", "null")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    match jone("6/2", "null")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    match jone("-5 % 2", "null")? { .Num(n) => assert n.f == -1.0, _ => assert false }
+    assert jone("1==1", "null")? is .Bool(true)
+    assert jone("1<2", "null")? is .Bool(true)
+}
+
+test "eval if try alt and or" {
+    match jone("if . then \"y\" else \"n\" end", "true")? {
+        .Str(s) => assert s == "y"
+        _ => assert false
+    }
+    match jone("try error catch .", "null")? {
+        .Null => assert true
+        _ => assert false
+    }
+    match jone("null // 3", "null")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    assert jone("true and false", "null")? is .Bool(false)
+    assert jone("false or true", "null")? is .Bool(true)
+}
+
+test "eval variables reduce def args" {
+    match jone(". as $$x | $$x + 1", "4")? { .Num(n) => assert n.f == 5.0, _ => assert false }
+    match jone("reduce .[] as $$x (0; . + $$x)", "[1,2,3]")? { .Num(n) => assert n.f == 6.0, _ => assert false }
+    match jone("def inc: . + 1; inc", "5")? { .Num(n) => assert n.f == 6.0, _ => assert false }
+    match jone("def add(a;b): a + b; add(1;2)", "null")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    match jone("def f(g): g | g; f(.+1)", "3")? { .Num(n) => assert n.f == 5.0, _ => assert false }
+}
+
+test "builtins length keys add map select" {
+    match jone("length", "[1,2,3]")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    match jone("length", "-3.2")? { .Num(n) => assert n.f == 3.2, _ => assert false }
+    assert jprint(jone("keys", "{\"b\":1,\"a\":2}")?, true) == "[\"a\",\"b\"]"
+    match jone("add", "[1,2,3]")? { .Num(n) => assert n.f == 6.0, _ => assert false }
+    match jone("add", "{\"a\":1,\"b\":2}")? { .Num(n) => assert n.f == 3.0, _ => assert false }
+    assert jprint(jone("map(.+1)", "[1,2]")?, true) == "[2,3]"
+    let xs = jeval("select(.>1)", jparse("1")?)?
+    assert xs.len() == 0
+}
+
+test "builtins sort group unique flatten" {
+    assert jprint(jone("sort", "[3,1,2]")?, true) == "[1,2,3]"
+    assert jprint(jone("unique", "[2,1,2]")?, true) == "[1,2]"
+    assert jprint(jone("flatten", "[[1],[2]]")?, true) == "[1,2]"
+    assert jprint(jone("reverse", "[1,2,3]")?, true) == "[3,2,1]"
+    let g = jone("group_by(.)", "[1,2,1]")?
+    assert jprint(g, true) == "[[1,1],[2]]"
+}
+
+test "builtins strings and entries" {
+    match jone("split(\",\") | join(\"-\")", "\"a,b\"")? {
+        .Str(s) => assert s == "a-b"
+        _ => assert false
+    }
+    assert jone("startswith(\"he\")", "\"hello\"")? is .Bool(true)
+    assert jone("endswith(\"lo\")", "\"hello\"")? is .Bool(true)
+    match jone("ltrimstr(\"he\")", "\"hello\"")? { .Str(s) => assert s == "llo", _ => assert false }
+    match jone("ascii_upcase", "\"ab\"")? { .Str(s) => assert s == "AB", _ => assert false }
+    let e = jone("to_entries | from_entries", "{\"a\":1}")?
+    assert jprint(e, true) == "{\"a\":1}"
+}
+
+test "builtins type values empty not range" {
+    match jone("type", "[]")? { .Str(s) => assert s == "array", _ => assert false }
+    let vs = jeval("values", jparse("null")?)?
+    assert vs.len() == 0
+    let emp = jeval("empty", jparse("1")?)?
+    assert emp.len() == 0
+    assert jone("not", "false")? is .Bool(true)
+    let rs = jeval("range(3)", jparse("null")?)?
+    assert rs.len() == 3
+}
+
+test "cli flags parse" {
+    let cli = parse_cli(["-cSr", ".", "a.json"]) catch { _ => Cli {
+        compact: false, raw_out: false, raw_in: false, slurp: false, sort_keys: false,
+        null_in: false, exit_status: false, indent: 2, tab: false, filter: "", files: [], show_version: false
+    } }
+    assert cli.compact
+    assert cli.sort_keys
+    assert cli.raw_out
+    assert cli.filter == "."
+    assert cli.files.len() == 1
+    let n = parse_cli(["-n", "1+2"]) catch { _ => cli }
+    assert n.null_in
+    let neg = parse_cli(["-5 % 2"]) catch { _ => cli }
+    assert neg.filter == "-5 % 2"
+    let ver = parse_cli(["--version"]) catch { _ => cli }
+    assert ver.show_version
+}
+
+test "computed integers print without trailing .0" {
+    assert format_computed(2.0) == "2"
+    assert format_computed(0.5) == "0.5"
+    match jone("1+1", "null")? {
+        .Num(n) => assert format_computed(n.f) == "2"
+        _ => assert false
+    }
+}

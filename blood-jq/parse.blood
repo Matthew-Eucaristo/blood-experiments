@@ -1,0 +1,473 @@
+namespace blood_jq
+
+pub enum Expr {
+    Identity
+    Recurse
+    Lit(Value)
+    Field(str)
+    Var(str)
+    Call(str, Vec<Expr>)
+    Pipe(Box<Expr>, Box<Expr>)
+    Comma(Box<Expr>, Box<Expr>)
+    Bin(BinOp, Box<Expr>, Box<Expr>)
+    Neg(Box<Expr>)
+    And(Box<Expr>, Box<Expr>)
+    Or(Box<Expr>, Box<Expr>)
+    Alt(Box<Expr>, Box<Expr>)
+    Optional(Box<Expr>)
+    Index(Box<Expr>)
+    Slice(Option<Box<Expr>>, Option<Box<Expr>>)
+    Iterate
+    Path(Box<Expr>, Box<Expr>)
+    Array(Box<Expr>)
+    Object(Vec<ObjEntry>)
+    If(Box<Expr>, Box<Expr>, Vec<Elif>, Option<Box<Expr>>)
+    Try(Box<Expr>, Option<Box<Expr>>)
+    As(Box<Expr>, str, Box<Expr>)
+    Reduce(Box<Expr>, str, Box<Expr>, Box<Expr>)
+    Def(str, Vec<str>, Box<Expr>, Box<Expr>)
+}
+
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    Mod
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+}
+
+pub struct ObjEntry {
+    key: ObjKey
+    val: Expr
+}
+
+pub enum ObjKey {
+    Name(str)
+    Dyn(Expr)
+}
+
+pub struct Elif {
+    cond: Expr
+    body: Expr
+}
+
+pub struct ParseError {
+    msg: str
+}
+
+pub struct ParserJq {
+    toks: Vec<Tok>
+    i: u64
+}
+
+pub fn ParseError.fmt(e: ParseError) -> str { e.msg.clone() }
+
+priv fn jq_perr(msg: str) -> ParseError { ParseError { msg: msg.clone() } }
+
+priv fn cur(p: ParserJq) -> Tok {
+    if p.i < p.toks.len() { p.toks[p.i].clone() } else { .Eof }
+}
+
+priv fn jq_bump(mut p: ParserJq) {
+    if p.i < p.toks.len() { p.i += 1 }
+}
+
+priv fn eat(mut p: ParserJq, want: Tok) -> bool {
+    if tok_eq(cur(p), want) { jq_bump(mut p); true } else { false }
+}
+
+priv fn tok_eq(a: Tok, b: Tok) -> bool {
+    match a {
+        .Eof => b is .Eof
+        .Ident(_) => b is .Ident(_)
+        .Var(_) => b is .Var(_)
+        .Num(_) => b is .Num(_)
+        .Str(_) => b is .Str(_)
+        .FieldDot(_) => b is .FieldDot(_)
+        .DotQuote(_) => b is .DotQuote(_)
+        .Dot => b is .Dot
+        .DotDot => b is .DotDot
+        .LBrack => b is .LBrack
+        .RBrack => b is .RBrack
+        .LBrace => b is .LBrace
+        .RBrace => b is .RBrace
+        .LParen => b is .LParen
+        .RParen => b is .RParen
+        .Pipe => b is .Pipe
+        .Comma => b is .Comma
+        .Colon => b is .Colon
+        .Semi => b is .Semi
+        .Question => b is .Question
+        .Plus => b is .Plus
+        .Minus => b is .Minus
+        .Star => b is .Star
+        .Slash => b is .Slash
+        .Percent => b is .Percent
+        .EqEq => b is .EqEq
+        .NotEq => b is .NotEq
+        .Lt => b is .Lt
+        .Le => b is .Le
+        .Gt => b is .Gt
+        .Ge => b is .Ge
+        .Alt => b is .Alt
+        .Assign => b is .Assign
+    }
+}
+
+priv fn expect_tok(mut p: ParserJq, want: Tok, msg: str) fails { ParseError } {
+    if !eat(mut p, want) { fail jq_perr(msg) }
+}
+
+pub fn parse_filter(src: str) -> Expr fails { ParseError } {
+    let toks = lex_all(src) catch { LexError { msg, at } => fail jq_perr(LexError.fmt(LexError { msg, at })) }
+    let p = ParserJq { toks, i: 0 }
+    let e = parse_pipe(mut p)?
+    if !(cur(p) is .Eof) { fail jq_perr("unexpected token after filter") }
+    e
+}
+
+priv fn parse_pipe(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_comma(mut p)?
+    if eat(mut p, .Pipe) {
+        let right = parse_pipe(mut p)?
+        return .Pipe(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_comma(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_as(mut p)?
+    if eat(mut p, .Comma) {
+        let right = parse_comma(mut p)?
+        return .Comma(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_as(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_alt(mut p)?
+    if cur(p) is .Ident(s) && s == "as" {
+        jq_bump(mut p)
+        if cur(p) is .Var(name) {
+            jq_bump(mut p)
+            expect_tok(mut p, .Pipe, "expected '|' after 'as $$var'")?
+            let body = parse_pipe(mut p)?
+            return .As(Box.new(left), name, Box.new(body))
+        }
+        fail jq_perr("expected $$variable after 'as'")
+    }
+    left
+}
+
+priv fn parse_alt(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_or(mut p)?
+    if eat(mut p, .Alt) {
+        let right = parse_alt(mut p)?
+        return .Alt(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_or(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_and(mut p)?
+    if cur(p) is .Ident(s) && s == "or" {
+        jq_bump(mut p)
+        let right = parse_or(mut p)?
+        return .Or(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_and(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_cmp(mut p)?
+    if cur(p) is .Ident(s) && s == "and" {
+        jq_bump(mut p)
+        let right = parse_and(mut p)?
+        return .And(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_cmp(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_add(mut p)?
+    let op: Option<BinOp> = .None
+    if eat(mut p, .EqEq) { op = .Some(.Eq) }
+    else if eat(mut p, .NotEq) { op = .Some(.Ne) }
+    else if eat(mut p, .Le) { op = .Some(.Le) }
+    else if eat(mut p, .Ge) { op = .Some(.Ge) }
+    else if eat(mut p, .Lt) { op = .Some(.Lt) }
+    else if eat(mut p, .Gt) { op = .Some(.Gt) }
+    if op is .Some(o) {
+        let right = parse_add(mut p)?
+        return .Bin(o, Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_add(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_mul(mut p)?
+    if eat(mut p, .Plus) {
+        let right = parse_add(mut p)?
+        return .Bin(.Add, Box.new(left), Box.new(right))
+    }
+    if eat(mut p, .Minus) {
+        let right = parse_add(mut p)?
+        return .Bin(.Sub, Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_mul(mut p: ParserJq) -> Expr fails { ParseError } {
+    let left = parse_unary(mut p)?
+    if eat(mut p, .Star) {
+        let right = parse_mul(mut p)?
+        return .Bin(.Mul, Box.new(left), Box.new(right))
+    }
+    if eat(mut p, .Slash) {
+        let right = parse_mul(mut p)?
+        return .Bin(.Div, Box.new(left), Box.new(right))
+    }
+    if eat(mut p, .Percent) {
+        let right = parse_mul(mut p)?
+        return .Bin(.Mod, Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_unary(mut p: ParserJq) -> Expr fails { ParseError } {
+    if eat(mut p, .Minus) {
+        return .Neg(Box.new(parse_unary(mut p)?))
+    }
+    parse_postfix(mut p)?
+}
+
+priv fn parse_postfix(mut p: ParserJq) -> Expr fails { ParseError } {
+    let e = parse_term(mut p)?
+    parse_postfix_rest(mut p, e.clone())?
+}
+
+priv fn parse_postfix_rest(mut p: ParserJq, e: Expr) -> Expr fails { ParseError } {
+    if eat(mut p, .Question) {
+        return parse_postfix_rest(mut p, .Optional(Box.new(e.clone())))?
+    }
+    if cur(p) is .FieldDot(name) {
+        jq_bump(mut p)
+        return parse_postfix_rest(mut p, .Path(Box.new(e.clone()), Box.new(.Field(name.clone()))))?
+    }
+    if cur(p) is .DotQuote(name) {
+        jq_bump(mut p)
+        return parse_postfix_rest(mut p, .Path(Box.new(e.clone()), Box.new(.Field(name.clone()))))?
+    }
+    if eat(mut p, .Dot) {
+        if eat(mut p, .LBrack) {
+            let idx = parse_index_or_slice(mut p)?
+            expect_tok(mut p, .RBrack, "expected ']'")?
+            return parse_postfix_rest(mut p, .Path(Box.new(e.clone()), Box.new(idx.clone())))?
+        }
+        fail jq_perr("expected field name after '.'")
+    }
+    if eat(mut p, .LBrack) {
+        let idx = parse_index_or_slice(mut p)?
+        expect_tok(mut p, .RBrack, "expected ']'")?
+        return parse_postfix_rest(mut p, .Path(Box.new(e.clone()), Box.new(idx.clone())))?
+    }
+    e.clone()
+}
+
+priv fn parse_index_or_slice(mut p: ParserJq) -> Expr fails { ParseError } {
+    if cur(p) is .Colon {
+        jq_bump(mut p)
+        if cur(p) is .RBrack { return .Slice(.None, .None) }
+        let end = parse_pipe(mut p)?
+        return .Slice(.None, .Some(Box.new(end)))
+    }
+    if cur(p) is .RBrack { return .Iterate }
+    let start = parse_pipe(mut p)?
+    if eat(mut p, .Colon) {
+        if cur(p) is .RBrack { return .Slice(.Some(Box.new(start)), .None) }
+        let end = parse_pipe(mut p)?
+        return .Slice(.Some(Box.new(start)), .Some(Box.new(end)))
+    }
+    .Index(Box.new(start))
+}
+
+priv fn parse_term(mut p: ParserJq) -> Expr fails { ParseError } {
+    let t = cur(p)
+    match t {
+        .FieldDot(name) => { jq_bump(mut p); .Field(name) }
+        .DotQuote(name) => { jq_bump(mut p); .Field(name) }
+        .Dot => {
+            jq_bump(mut p)
+            if eat(mut p, .LBrack) {
+                if cur(p) is .RBrack {
+                    jq_bump(mut p)
+                    return .Path(Box.new(.Identity), Box.new(.Iterate))
+                }
+                let idx = parse_index_or_slice(mut p)?
+                expect_tok(mut p, .RBrack, "expected ']'")?
+                return .Path(Box.new(.Identity), Box.new(idx))
+            }
+            .Identity
+        }
+        .DotDot => { jq_bump(mut p); .Recurse }
+        .Num(n) => { jq_bump(mut p); .Lit(.Num(n)) }
+        .Str(s) => { jq_bump(mut p); .Lit(.Str(s)) }
+        .Var(name) => { jq_bump(mut p); .Var(name) }
+        .LParen => {
+            jq_bump(mut p)
+            let e = parse_pipe(mut p)?
+            expect_tok(mut p, .RParen, "expected ')'")?
+            e
+        }
+        .LBrack => {
+            jq_bump(mut p)
+            if eat(mut p, .RBrack) { return .Array(Box.new(.Call("empty", []))) }
+            let inner = parse_pipe(mut p)?
+            expect_tok(mut p, .RBrack, "expected ']'")?
+            .Array(Box.new(inner))
+        }
+        .LBrace => parse_jq_object(mut p)?
+        .Ident(name) => parse_ident(mut p, name)?
+        _ => fail jq_perr("expected expression")
+    }
+}
+
+priv fn parse_ident(mut p: ParserJq, name: str) -> Expr fails { ParseError } {
+    jq_bump(mut p)
+    if name == "null" { return .Lit(.Null) }
+    if name == "true" { return .Lit(.Bool(true)) }
+    if name == "false" { return .Lit(.Bool(false)) }
+    if name == "if" { return parse_if(mut p)? }
+    if name == "try" { return parse_try(mut p)? }
+    if name == "reduce" { return parse_reduce(mut p)? }
+    if name == "def" { return parse_def(mut p)? }
+    if name == "not" { return .Call("not", []) }
+    if eat(mut p, .LParen) {
+        let args: Vec<Expr> = []
+        if !eat(mut p, .RParen) {
+            args.push(parse_pipe(mut p)?)
+            while eat(mut p, .Semi) { args.push(parse_pipe(mut p)?) }
+            expect_tok(mut p, .RParen, "expected ')'")?
+        }
+        return .Call(name.clone(), args)
+    }
+    .Call(name.clone(), [])
+}
+
+priv fn parse_if(mut p: ParserJq) -> Expr fails { ParseError } {
+    let cond = parse_pipe(mut p)?
+    if !(cur(p) is .Ident(s) && s == "then") { fail jq_perr("expected 'then'") }
+    jq_bump(mut p)
+    let then_b = parse_pipe(mut p)?
+    let elifs: Vec<Elif> = []
+    while cur(p) is .Ident(s) && s == "elif" {
+        jq_bump(mut p)
+        let c = parse_pipe(mut p)?
+        if !(cur(p) is .Ident(t) && t == "then") { fail jq_perr("expected 'then'") }
+        jq_bump(mut p)
+        let b = parse_pipe(mut p)?
+        elifs.push(Elif { cond: c, body: b })
+    }
+    let els: Option<Box<Expr>> = .None
+    if cur(p) is .Ident(s) && s == "else" {
+        jq_bump(mut p)
+        els = .Some(Box.new(parse_pipe(mut p)?))
+    }
+    if !(cur(p) is .Ident(s) && s == "end") { fail jq_perr("expected 'end'") }
+    jq_bump(mut p)
+    .If(Box.new(cond), Box.new(then_b), elifs, els)
+}
+
+priv fn parse_try(mut p: ParserJq) -> Expr fails { ParseError } {
+    let body = parse_postfix(mut p)?
+    if cur(p) is .Ident(s) && s == "catch" {
+        jq_bump(mut p)
+        let c = parse_postfix(mut p)?
+        return .Try(Box.new(body), .Some(Box.new(c)))
+    }
+    .Try(Box.new(body), .None)
+}
+
+priv fn parse_reduce(mut p: ParserJq) -> Expr fails { ParseError } {
+    let src = parse_or(mut p)?
+    if !(cur(p) is .Ident(s) && s == "as") { fail jq_perr("expected 'as' in reduce") }
+    jq_bump(mut p)
+    if cur(p) is .Var(name) {
+        jq_bump(mut p)
+        expect_tok(mut p, .LParen, "expected '(' in reduce")?
+        let init = parse_pipe(mut p)?
+        expect_tok(mut p, .Semi, "expected ';' in reduce")?
+        let upd = parse_pipe(mut p)?
+        expect_tok(mut p, .RParen, "expected ')' in reduce")?
+        return .Reduce(Box.new(src), name, Box.new(init), Box.new(upd))
+    }
+    fail jq_perr("expected $$variable in reduce")
+}
+
+priv fn parse_def(mut p: ParserJq) -> Expr fails { ParseError } {
+    if cur(p) is .Ident(name) {
+        jq_bump(mut p)
+        let params: Vec<str> = []
+        if eat(mut p, .LParen) {
+            if cur(p) is .Ident(a) {
+                jq_bump(mut p)
+                params.push(a)
+                while eat(mut p, .Semi) {
+                    if cur(p) is .Ident(b) { jq_bump(mut p); params.push(b) }
+                    else { fail jq_perr("expected parameter name") }
+                }
+            }
+            expect_tok(mut p, .RParen, "expected ')'")?
+        }
+        expect_tok(mut p, .Colon, "expected ':' in def")?
+        let body = parse_pipe(mut p)?
+        expect_tok(mut p, .Semi, "expected ';' after def")?
+        let rest = parse_pipe(mut p)?
+        return .Def(name, params, Box.new(body), Box.new(rest))
+    }
+    fail jq_perr("expected function name after def")
+}
+
+priv fn parse_jq_object(mut p: ParserJq) -> Expr fails { ParseError } {
+    expect_tok(mut p, .LBrace, "expected '{'")?
+    let entries: Vec<ObjEntry> = []
+    if eat(mut p, .RBrace) { return .Object(entries) }
+    while true {
+        let key: ObjKey = .Name("")
+        if cur(p) is .Ident(n) {
+            jq_bump(mut p)
+            key = .Name(n)
+        } else if cur(p) is .Str(s) {
+            jq_bump(mut p)
+            key = .Name(s)
+        } else if eat(mut p, .LParen) {
+            let ke = parse_pipe(mut p)?
+            expect_tok(mut p, .RParen, "expected ')'")?
+            key = .Dyn(ke)
+        } else if cur(p) is .Var(n) {
+            jq_bump(mut p)
+            // {$x} => {x: $x} not required; treat as name without $
+            key = .Name(n)
+        } else { fail jq_perr("expected object key") }
+        if eat(mut p, .Colon) {
+            let val = parse_alt(mut p)?
+            entries.push(ObjEntry { key, val })
+        } else {
+            match key {
+                .Name(n) => entries.push(ObjEntry { key: .Name(n.clone()), val: .Field(n) })
+                _ => fail jq_perr("expected ':' after object key")
+            }
+        }
+        if eat(mut p, .Comma) {
+            if cur(p) is .RBrace { fail jq_perr("trailing comma in object") }
+        } else { break }
+    }
+    expect_tok(mut p, .RBrace, "expected '}'")?
+    .Object(entries)
+}

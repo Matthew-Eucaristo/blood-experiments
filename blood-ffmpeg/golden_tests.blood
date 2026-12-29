@@ -1,0 +1,75 @@
+namespace bffmpeg
+
+priv fn require_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, avutil.Error } {
+    if !std.sys.Fs.exists(path)? { fail avutil.invalid(0, "missing fixture $path; run scripts/gen_fixtures.sh") }
+    std.sys.Fs.read(path)?
+}
+
+test "golden wav demux matches ffmpeg fixture" {
+    provide { std.sys.SystemFs } {
+        let wav_bytes = require_file("testdata/smoke.wav")?
+        let frame = wav.demux_frame(wav_bytes)?
+        let raw = require_file("testdata/smoke.s16")?
+        assert avutil.bytes_eq(frame.data, raw)
+    }
+}
+
+test "golden flac decode matches ffmpeg fixture" {
+    provide { std.sys.SystemFs } {
+        let data = require_file("testdata/smoke.flac")?
+        let frame = flac.decode_to_frame(data)?
+        let raw = require_file("testdata/ref.s16")?
+        assert avutil.bytes_eq(frame.data, raw)
+    }
+}
+
+test "golden png decode matches ffmpeg rgb" {
+    provide { std.sys.SystemFs } {
+        let data = require_file("testdata/smoke.png")?
+        let img = png.decode(data)?
+        let raw = require_file("testdata/ref.rgb")?
+        assert avutil.bytes_eq(img.data, raw)
+    }
+}
+
+test "golden y4m frames match ffmpeg yuv" {
+    provide { std.sys.SystemFs } {
+        let data = require_file("testdata/smoke.y4m")?
+        let yi = y4m.probe(data)?
+        let raw = require_file("testdata/y4m_ref.yuv")?
+        let joined = std.bytes.Bytes.new()
+        for i in 0..yi.frame_count {
+            let fr = y4m.frame_at(data, yi, i)?
+            joined.push_bytes(fr.data)
+        }
+        assert avutil.bytes_eq(joined, raw)
+    }
+}
+
+test "golden mp4 probe finds h264 and aac" {
+    provide { std.sys.SystemFs } {
+        let data = require_file("testdata/smoke.mp4")?
+        let info = isobmff.format_info(data)?
+        assert info.streams.len() >= 2
+        assert info.streams[0].codec is .H264
+        assert info.streams[0].width == 64
+        assert info.streams[0].height == 48
+        assert info.streams[1].codec is .Aac
+        assert info.streams[1].sample_rate == 44100
+        let pkts = isobmff.packets(data, 0)?
+        assert pkts.len() > 0
+        assert pkts[0].data.len() > 0
+    }
+}
+
+test "golden ogg flac probe reads streaminfo" {
+    provide { std.sys.SystemFs } {
+        let data = require_file("testdata/smoke.ogg")?
+        let info = ogg.format_info(data)?
+        assert info.streams.len() == 1
+        assert info.streams[0].codec is .Flac
+        assert info.streams[0].sample_rate == 44100
+        assert info.streams[0].channels == 2
+        assert info.streams[0].duration_ts == 8820
+    }
+}

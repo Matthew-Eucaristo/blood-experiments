@@ -1,0 +1,24 @@
+namespace blood_grep
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let opt = parse_args(args) catch {
+            UsageError { msg } => {
+                if msg == "help" {
+                    std.sys.Stdio.eprintln("usage: blood-grep [-FEivnclowqrhH] [-e PATTERN] [-m NUM] [-A NUM] [-B NUM] [-C NUM] PATTERN [FILE...]")
+                    return 0
+                }
+                std.sys.Stdio.eprintln("blood-grep: $msg")
+                return 2
+            }
+        }
+        let searcher = Searcher.open(move opt) catch {
+            PatternError { msg } => {
+                std.sys.Stdio.eprintln("blood-grep: $msg")
+                return 2
+            }
+        }
+        Searcher.run(mut searcher)
+    }
+}

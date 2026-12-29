@@ -1,0 +1,10 @@
+/// blood-ffmpeg: a from-scratch FFmpeg-style media core in Blood.
+namespace bffmpeg
+
+pub fn version() -> str {
+    "blood-ffmpeg 0.1.0 (Blood 0.0.25)"
+}
+
+test "version string" {
+    assert version().starts_with("blood-ffmpeg")
+}

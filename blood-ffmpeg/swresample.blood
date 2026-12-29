@@ -1,0 +1,79 @@
+/// Audio sample-format, channel and sample-rate conversion.
+namespace swresample
+
+pub fn convert_fmt(frame: avutil.Frame, dst: avutil.SampleFmt) -> avutil.Frame fails { avutil.Error } {
+    if frame.sample_fmt == dst {
+        let data = frame.data.clone()
+        return avutil.Frame.audio(dst, frame.sample_rate, frame.channels, frame.nb_samples, move data)
+    }
+    let s = pcm.decode_s32(frame.sample_fmt, frame.data)?
+    let bytes = pcm.encode_s32(dst, s)?
+    avutil.Frame.audio(dst, frame.sample_rate, frame.channels, frame.nb_samples, move bytes)
+}
+
+pub fn remix(frame: avutil.Frame, dst_ch: u64) -> avutil.Frame fails { avutil.Error } {
+    if dst_ch == 0 { fail avutil.invalid(0, "channels") }
+    if dst_ch == frame.channels {
+        let data = frame.data.clone()
+        return avutil.Frame.audio(frame.sample_fmt, frame.sample_rate, frame.channels, frame.nb_samples, move data)
+    }
+    let s = pcm.decode_s32(frame.sample_fmt, frame.data)?
+    let src_ch = frame.channels
+    let n = frame.nb_samples
+    let out = Vec.with_capacity<i32>(n * dst_ch)
+    for i in 0..n {
+        if dst_ch == 1 {
+            let acc = 0i64
+            for c in 0..src_ch { acc += s[i * src_ch + c].to_i64() }
+            out.push((acc / src_ch.to_i64()).to_i32())
+        } else if src_ch == 1 {
+            for _ in 0..dst_ch { out.push(s[i]) }
+        } else {
+            for c in 0..dst_ch {
+                let src_c = if c < src_ch { c } else { src_ch - 1 }
+                out.push(s[i * src_ch + src_c])
+            }
+        }
+    }
+    let bytes = pcm.encode_s32(frame.sample_fmt, out)?
+    avutil.Frame.audio(frame.sample_fmt, frame.sample_rate, dst_ch, n, move bytes)
+}
+
+/// Linear sample-rate conversion. Adequate for speech/music preview; not a polyphase resampler.
+pub fn resample(frame: avutil.Frame, dst_rate: u64) -> avutil.Frame fails { avutil.Error } {
+    if dst_rate == 0 { fail avutil.invalid(0, "sample rate") }
+    if dst_rate == frame.sample_rate {
+        let data = frame.data.clone()
+        return avutil.Frame.audio(frame.sample_fmt, dst_rate, frame.channels, frame.nb_samples, move data)
+    }
+    let s = pcm.to_f32(frame.sample_fmt, frame.data)?
+    let ch = frame.channels
+    let src_n = frame.nb_samples
+    if src_n == 0 { return avutil.Frame.audio(frame.sample_fmt, dst_rate, ch, 0, []) }
+    let dst_n = (src_n * dst_rate + frame.sample_rate / 2) / frame.sample_rate
+    let out = Vec.with_capacity<f32>(dst_n * ch)
+    for i in 0..dst_n {
+        let src_pos = i.to_f64() * frame.sample_rate.to_f64() / dst_rate.to_f64()
+        let i0 = src_pos.floor().to_u64()
+        let i1 = if i0 + 1 < src_n { i0 + 1 } else { src_n - 1 }
+        let t = (src_pos - i0.to_f64()).to_f32()
+        for c in 0..ch {
+            let a = s[i0 * ch + c]
+            let b = s[i1 * ch + c]
+            out.push(a + (b - a) * t)
+        }
+    }
+    let bytes = pcm.from_f32(frame.sample_fmt, out)?
+    avutil.Frame.audio(frame.sample_fmt, dst_rate, ch, dst_n, move bytes)
+}
+
+pub fn volume(frame: avutil.Frame, gain: f64) -> avutil.Frame fails { avutil.Error } {
+    let s = pcm.to_f32(frame.sample_fmt, frame.data)?
+    let out = Vec.with_capacity<f32>(s.len())
+    for v in s {
+        let x = v.to_f64() * gain
+        out.push(std.f64.max(-1.0, std.f64.min(1.0, x)).to_f32())
+    }
+    let bytes = pcm.from_f32(frame.sample_fmt, out)?
+    avutil.Frame.audio(frame.sample_fmt, frame.sample_rate, frame.channels, frame.nb_samples, move bytes)
+}

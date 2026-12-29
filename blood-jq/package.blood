@@ -1,0 +1,7 @@
+/// blood-jq: a from-scratch jq core in Blood.
+Package {
+    name: "blood_jq"
+    version: "0.1.0"
+    entry: "blood_jq.main"
+    toolchain: "0.0.25"
+}

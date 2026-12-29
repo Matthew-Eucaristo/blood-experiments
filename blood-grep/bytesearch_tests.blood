@@ -1,0 +1,37 @@
+namespace blood_grep
+
+test "SIMD memchr matches scalar find_byte on unaligned and tail cases" {
+    let data = b"abcdefghijklmnopqrstuvwxyz0123456789\nXYZ"
+    assert data.len() > 0
+    let i: u64 = 0
+    while i < data.len() {
+        let a = find_byte_simd(data, i, data.len(), '\n')
+        let b = std.bytes.find_byte(data, i, data.len(), '\n')
+        assert a == b
+        let c = find_byte_simd(data, i, data.len(), 'q')
+        let d = std.bytes.find_byte(data, i, data.len(), 'q')
+        assert c == d
+        i += 1
+    }
+}
+
+test "literal find uses Two-Way std search" {
+    let hay = b"the quick brown fox jumps"
+    assert find_literal(hay, 0, b"quick") == 4
+    assert find_literal(hay, 0, b"missing") == hay.len()
+    assert find_literal(hay, 5, b"fox") == 16
+}
+
+test "case-insensitive literal find" {
+    let hay = b"Hello WORLD hello"
+    assert find_literal_ci(hay, 0, b"hello") == 0
+    assert find_literal_ci(hay, 1, b"hello") == 12
+    assert find_literal_ci(hay, 0, b"world") == 6
+}
+
+test "word boundaries" {
+    let line = b"foo bar"
+    assert word_bounds_ok(line, 0, 3)
+    assert !word_bounds_ok(line, 1, 3)
+    assert word_bounds_ok(line, 4, 7)
+}

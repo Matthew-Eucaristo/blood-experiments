@@ -1,0 +1,167 @@
+/// Format detection, probe, decode-all and mux helpers.
+namespace format
+
+pub struct Opened {
+    pub info: avutil.FormatInfo
+    pub frames: Vec<avutil.Frame>
+}
+
+pub fn detect(path: str, data: [u8]) -> avutil.FormatId {
+    if avutil.starts_with(data, b"RIFF") && data.len() >= 12 && avutil.eq4(data, 8, 'W', 'A', 'V', 'E') { return .Wav }
+    if avutil.starts_with(data, b"RF64") && data.len() >= 12 && avutil.eq4(data, 8, 'W', 'A', 'V', 'E') { return .Wav }
+    if avutil.starts_with(data, b"YUV4MPEG2") { return .Y4m }
+    if avutil.starts_with(data, b"fLaC") { return .Flac }
+    if data.len() >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' { return .Png }
+    if isobmff.looks_like(data) { return .Mp4 }
+    if ogg.looks_like(data) { return .Ogg }
+    let ext = avutil.lower_ascii(avutil.extension(path))
+    match ext {
+        "wav" => .Wav
+        "y4m" => .Y4m
+        "flac" => .Flac
+        "png" => .Png
+        "mp4" => .Mp4
+        "m4a" => .Mp4
+        "mov" => .Mov
+        "ogg" => .Ogg
+        "opus" => .Ogg
+        "rgb" => .RawVideo
+        "yuv" => .RawVideo
+        "gray" => .RawVideo
+        "pcm" => .RawPcm
+        "s16le" => .RawPcm
+        "s16" => .RawPcm
+        "f32le" => .RawPcm
+        "s24le" => .RawPcm
+        _ => .Unknown
+    }
+}
+
+pub fn probe_bytes(path: str, data: [u8], raw_fmt: avutil.SampleFmt, raw_rate: u64, raw_ch: u64, pix: avutil.PixFmt, w: u64, h: u64) -> avutil.FormatInfo fails { avutil.Error } {
+    match detect(path, data) {
+        .Wav => wav.format_info(data)?
+        .Y4m => y4m.format_info(data)?
+        .Flac => flac.format_info(data)?
+        .Png => png.format_info(data)?
+        .Mp4 => isobmff.format_info(data)?
+        .Mov => isobmff.format_info(data)?
+        .Ogg => ogg.format_info(data)?
+        .RawPcm => raw.pcm_info(if raw_fmt is .None { .S16 } else { raw_fmt }, if raw_rate == 0 { 44100 } else { raw_rate }, if raw_ch == 0 { 2 } else { raw_ch }, data)?
+        .RawVideo => raw.video_info(if pix is .None { .Rgb24 } else { pix }, w, h, data)?
+        .Unknown => { fail avutil.unsupported("unknown input format") }
+    }
+}
+
+pub fn decode_all(path: str, data: [u8], raw_fmt: avutil.SampleFmt, raw_rate: u64, raw_ch: u64, pix: avutil.PixFmt, w: u64, h: u64) -> Opened fails { avutil.Error } {
+    let info = probe_bytes(path, data, raw_fmt, raw_rate, raw_ch, pix, w, h)?
+    let frames: Vec<avutil.Frame> = []
+    match info.format {
+        .Wav => frames.push(wav.demux_frame(data)?)
+        .Flac => frames.push(flac.decode_to_frame(data)?)
+        .Png => {
+            let img = png.decode(data)?
+            frames.push(png.to_frame(move img))
+        }
+        .Y4m => {
+            let yi = y4m.probe(data)?
+            for i in 0..yi.frame_count {
+                frames.push(y4m.frame_at(data, yi, i)?)
+            }
+        }
+        .RawPcm => {
+            let fmt = if raw_fmt is .None { avutil.SampleFmt.S16 } else { raw_fmt }
+            frames.push(raw.pcm_frame(fmt, if raw_rate == 0 { 44100 } else { raw_rate }, if raw_ch == 0 { 2 } else { raw_ch }, data)?)
+        }
+        .RawVideo => {
+            let pf = if pix is .None { avutil.PixFmt.Rgb24 } else { pix }
+            let nbytes = avutil.PixFmt.frame_bytes(pf, w, h)?
+            let n = if nbytes == 0 { 0 } else { data.len() / nbytes }
+            for i in 0..n {
+                frames.push(raw.video_frame(pf, w, h, data[i * nbytes..(i + 1) * nbytes])?)
+            }
+        }
+        .Mp4 => { fail avutil.unsupported("mp4 decode: probe/demux only") }
+        .Mov => { fail avutil.unsupported("mov decode: probe/demux only") }
+        .Ogg => { fail avutil.unsupported("ogg decode: probe only") }
+        .Unknown => { fail avutil.unsupported("unknown format") }
+    }
+    Opened { info, frames }
+}
+
+pub fn mux_frames(fmt: avutil.FormatId, frames: Vec<avutil.Frame>, path: str) -> Vec<u8> fails { avutil.Error } {
+    if frames.len() == 0 { fail avutil.invalid(0, "no frames to mux") }
+    let kind = if fmt is .Unknown { detect(path, b"") } else { fmt }
+    match kind {
+        .Wav => {
+            let joined = concat_audio(frames)?
+            wav.mux(joined.sample_fmt, joined.sample_rate, joined.channels, joined.data)?
+        }
+        .Flac => {
+            let joined = concat_audio(frames)?
+            let s32 = pcm.decode_s32(joined.sample_fmt, joined.data)?
+            let bits = match joined.sample_fmt {
+                .S16 => 16
+                .S24 => 24
+                .U8 => 8
+                _ => 16
+            }
+            let native = flac.from_s32(s32, bits)
+            flac.encode(joined.sample_rate, joined.channels, bits, native)?
+        }
+        .Png => {
+            let rgb = swscale.to_rgb24(frames[0].clone())?
+            let img = png.Image { width: rgb.width, height: rgb.height, pix: .Rgb24, data: rgb.data.clone() }
+            // keep original pix if already png-friendly
+            if frames[0].pix_fmt is .Gray8 || frames[0].pix_fmt is .Rgb24 || frames[0].pix_fmt is .Rgba {
+                let img2 = png.Image { width: frames[0].width, height: frames[0].height, pix: frames[0].pix_fmt, data: frames[0].data.clone() }
+                png.encode(img2)?
+            } else {
+                png.encode(img)?
+            }
+        }
+        .Y4m => {
+            let w = frames[0].width
+            let h = frames[0].height
+            let converted = Vec.with_capacity<avutil.Frame>(frames.len())
+            for fr in frames {
+                if fr.pix_fmt is .Yuv420p || fr.pix_fmt is .Yuv444p || fr.pix_fmt is .Gray8 {
+                    converted.push(fr.clone())
+                } else {
+                    converted.push(swscale.convert(fr, .Yuv420p)?)
+                }
+            }
+            let out_pix = converted[0].pix_fmt
+            y4m.mux(w, h, 25, 1, out_pix, converted)?
+        }
+        .RawPcm => {
+            let joined = concat_audio(frames)?
+            joined.data.clone()
+        }
+        .RawVideo => {
+            let out = std.bytes.Bytes.new()
+            for fr in frames { out.push_bytes(fr.data) }
+            std.bytes.Bytes.into_vec(move out)
+        }
+        _ => { fail avutil.unsupported("output format") }
+    }
+}
+
+priv fn concat_audio(frames: Vec<avutil.Frame>) -> avutil.Frame fails { avutil.Error } {
+    if frames.len() == 0 { fail avutil.invalid(0, "no audio") }
+    let fmt = frames[0].sample_fmt
+    let rate = frames[0].sample_rate
+    let ch = frames[0].channels
+    let data = std.bytes.Bytes.new()
+    let samples: u64 = 0
+    for fr in frames {
+        if fr.media is .Video { fail avutil.invalid(0, "audio mux got video") }
+        let cur = if fr.sample_fmt == fmt { fr.clone() } else { swresample.convert_fmt(fr, fmt)? }
+        data.push_bytes(cur.data)
+        samples += cur.nb_samples
+    }
+    avutil.Frame.audio(fmt, rate, ch, samples, std.bytes.Bytes.into_vec(move data))
+}
+
+pub fn format_from_path(path: str) -> avutil.FormatId {
+    detect(path, b"")
+}

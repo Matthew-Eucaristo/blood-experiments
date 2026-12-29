@@ -1,0 +1,48 @@
+namespace png
+
+priv fn rgb_pattern(w: u64, h: u64) -> Image {
+    let data = Vec.with_capacity<u8>(w * h * 3)
+    for y in 0..h {
+        for x in 0..w {
+            data.push((x * 3).to_u8())
+            data.push((y * 5).to_u8())
+            data.push(((x + y) * 7).to_u8())
+        }
+    }
+    Image { width: w, height: h, pix: .Rgb24, data }
+}
+
+test "png encode decode rgb24 roundtrip" {
+    let img = rgb_pattern(17, 9)
+    let file = encode(img)?
+    let back = decode(file)?
+    assert back.width == 17 && back.height == 9
+    assert back.pix is .Rgb24
+    assert avutil.bytes_eq(back.data, img.data)
+}
+
+test "png gray roundtrip" {
+    let data = Vec.with_capacity<u8>(8 * 6)
+    for i in 0..48 { data.push(i.to_u8()) }
+    let img = Image { width: 8, height: 6, pix: .Gray8, data }
+    let back = decode(encode(img)?)?
+    assert back.pix is .Gray8
+    assert avutil.bytes_eq(back.data, img.data)
+}
+
+test "png roundtrip property" (seed: u64, mut random: std.Tape) {
+    let w = random.pick(12) + 1
+    let h = random.pick(12) + 1
+    let data = random.bytes(w * h * 3)
+    let need = w * h * 3
+    let pix = if data.len() >= need { data[..need].to_vec() } else { Vec.filled<u8>(need, 7) }
+    let img = Image { width: w, height: h, pix: .Rgb24, data: pix }
+    let back = decode(encode(img)?)?
+    assert avutil.bytes_eq(back.data, img.data)
+}
+
+test "png malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(100))
+    let d = try decode(junk)
+    assert d.is_ok() || d.is_err()
+}

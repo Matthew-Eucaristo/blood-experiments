@@ -1,0 +1,201 @@
+namespace blood_jq
+
+pub struct PrintOpts {
+    compact: bool
+    raw: bool
+    sort_keys: bool
+    indent: u64
+    tab: bool
+}
+
+pub fn PrintOpts.defaults() -> PrintOpts {
+    PrintOpts { compact: false, raw: false, sort_keys: false, indent: 2, tab: false }
+}
+
+pub fn print_value(v: Value, opts: PrintOpts, mut out: std.bytes.Bytes) {
+    if opts.raw && v is .Str(s) {
+        out.push_str(s)
+        return
+    }
+    emit(v, opts, 0, mut out)
+}
+
+priv fn emit(v: Value, opts: PrintOpts, depth: u64, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(true) => out.push_str("true")
+        .Bool(false) => out.push_str("false")
+        .Num(n) => emit_num(n, mut out)
+        .Str(s) => emit_str(s, mut out)
+        .Arr(xs) => emit_arr(xs, opts, depth, mut out)
+        .Obj(o) => emit_obj(o, opts, depth, mut out)
+    }
+}
+
+priv fn emit_num(n: Num, mut out: std.bytes.Bytes) {
+    if n.lit.len() > 0 {
+        out.push_str(n.lit)
+        return
+    }
+    out.push_str(format_computed(n.f))
+}
+
+pub fn format_computed(f: f64) -> str {
+    if std.f64.is_nan(f) { return "null" }
+    if std.f64.is_infinite(f) {
+        if f < 0.0 { return "-1.7976931348623157e+308" }
+        return "1.7976931348623157e+308"
+    }
+    if f == 0.0 {
+        if is_neg_zero(f) { return "-0" }
+        return "0"
+    }
+    let s = ""
+    s.push_f64_shortest(f)
+    jq_computed_from_shortest(strip_dot_zero(s))
+}
+
+priv fn strip_dot_zero(s: str) -> str {
+    // jq prints computed whole numbers without a trailing `.0`.
+    if s.len() >= 2 && s[s.len() - 2..] == ".0" {
+        let body = s[0..s.len() - 2]
+        let ok = true
+        for i in 0..body.len() {
+            let c = body.byte(i)
+            if i == 0 && c == '-' { }
+            else if c < '0' || c > '9' { ok = false }
+        }
+        if ok && body.len() > 0 && !(body.len() == 1 && body.byte(0) == '-') { return body.clone() }
+    }
+    s.clone()
+}
+
+priv fn is_neg_zero(f: f64) -> bool {
+    f == 0.0 && (1.0 / f) < 0.0
+}
+
+priv fn jq_computed_from_shortest(s: str) -> str {
+    // Blood shortest uses `1e-5` / `1e20`; jq computed uses `1e-05` / `1e+20`.
+    let epos: Option<u64> = .None
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 'e' || c == 'E' { epos = .Some(i) }
+    }
+    if epos is .None { return s.clone() }
+    let p = epos ?? 0
+    let out = s[0..p].clone()
+    out.push("e")
+    let i = p + 1
+    let neg = false
+    if i < s.len() && s.byte(i) == '-' {
+        neg = true
+        out.push("-")
+        i += 1
+    } else if i < s.len() && s.byte(i) == '+' {
+        out.push("+")
+        i += 1
+    } else {
+        out.push("+")
+    }
+    let digits = s[i..]
+    if digits.len() == 1 { out.push("0") }
+    out.push(digits.clone())
+    let _ = neg
+    out
+}
+
+priv fn emit_str(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '"' { out.push_str("\\\"") }
+        else if c == '\\' { out.push_str("\\\\") }
+        else if c == 8 { out.push_str("\\b") }
+        else if c == 12 { out.push_str("\\f") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c < 0x20 {
+            out.push_str("\\u00")
+            push_hex2(mut out, c)
+        } else {
+            out.push_byte(c)
+        }
+        i += 1
+    }
+    out.push_byte('"')
+}
+
+priv fn push_hex2(mut out: std.bytes.Bytes, c: u8) {
+    let hi = c >> 4
+    let lo = c & 15
+    out.push_byte(hex_digit(hi))
+    out.push_byte(hex_digit(lo))
+}
+
+priv fn hex_digit(d: u8) -> u8 {
+    if d < 10 { '0' + d } else { 'a' + (d - 10) }
+}
+
+priv fn emit_arr(xs: Vec<Value>, opts: PrintOpts, depth: u64, mut out: std.bytes.Bytes) {
+    if xs.len() == 0 {
+        out.push_str("[]")
+        return
+    }
+    out.push_byte('[')
+    if !opts.compact { out.push_byte('\n') }
+    for i in 0..xs.len() {
+        if !opts.compact { push_indent(opts, depth + 1, mut out) }
+        emit(xs[i].clone(), opts, depth + 1, mut out)
+        if i + 1 < xs.len() { out.push_byte(',') }
+        if !opts.compact { out.push_byte('\n') }
+    }
+    if !opts.compact { push_indent(opts, depth, mut out) }
+    out.push_byte(']')
+}
+
+priv fn emit_obj(o: Obj, opts: PrintOpts, depth: u64, mut out: std.bytes.Bytes) {
+    if o.keys.len() == 0 {
+        out.push_str("{}")
+        return
+    }
+    let order: Vec<u64> = []
+    if opts.sort_keys {
+        let ks = sorted_keys(o.clone())
+        for k in ks {
+            if o.idx.get_cloned(k) is .Some(i) { order.push(i) }
+        }
+    } else {
+        for i in 0..o.keys.len() { order.push(i) }
+    }
+    out.push_byte('{')
+    if !opts.compact { out.push_byte('\n') }
+    for j in 0..order.len() {
+        let i = order[j]
+        if !opts.compact { push_indent(opts, depth + 1, mut out) }
+        emit_str(o.keys[i].clone(), mut out)
+        out.push_byte(':')
+        if !opts.compact { out.push_byte(' ') }
+        emit(o.vals[i].clone(), opts, depth + 1, mut out)
+        if j + 1 < order.len() { out.push_byte(',') }
+        if !opts.compact { out.push_byte('\n') }
+    }
+    if !opts.compact { push_indent(opts, depth, mut out) }
+    out.push_byte('}')
+}
+
+priv fn push_indent(opts: PrintOpts, depth: u64, mut out: std.bytes.Bytes) {
+    if opts.tab {
+        for _ in 0..depth { out.push_byte('\t') }
+    } else {
+        let n = opts.indent * depth
+        for _ in 0..n { out.push_byte(' ') }
+    }
+}
+
+pub fn value_to_string(v: Value, opts: PrintOpts) -> str {
+    let buf = std.bytes.Bytes.new()
+    print_value(v, opts, mut buf)
+    buf.into_str_lossy()
+}

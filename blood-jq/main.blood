@@ -1,0 +1,230 @@
+namespace blood_jq
+
+pub struct Cli {
+    compact: bool
+    raw_out: bool
+    raw_in: bool
+    slurp: bool
+    sort_keys: bool
+    null_in: bool
+    exit_status: bool
+    indent: u64
+    tab: bool
+    filter: str
+    files: Vec<str>
+    show_version: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let cli = parse_cli(args) catch {
+        ParseError { msg } => {
+            std.sys.Stdio.eprintln(msg)
+            return 2
+        }
+    }
+    if cli.show_version {
+        std.sys.Stdio.write_out("blood-jq-0.1.0\n") catch { _ => return 2 }
+        return 0
+    }
+    if cli.filter.len() == 0 && !cli.show_version {
+        std.sys.Stdio.eprintln("usage: blood-jq [options] <filter> [file...]")
+        return 2
+    }
+    let expr = parse_filter(cli.filter.clone()) catch {
+        ParseError { msg } => {
+            std.sys.Stdio.eprintln(msg)
+            return 3
+        }
+    }
+    run_cli(cli, expr) catch {
+        JqError { msg, val } => {
+            std.sys.Stdio.eprintln("blood-jq: error: ${msg}")
+            return 5
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("blood-jq: ${path}")
+            return 2
+        }
+        JsonError { msg, at } => {
+            std.sys.Stdio.eprintln(JsonError.fmt(JsonError { msg, at }))
+            return 4
+        }
+    }
+}
+
+priv fn parse_cli(args: Vec<str>) -> Cli fails { ParseError } {
+    let cli = Cli {
+        compact: false
+        raw_out: false
+        raw_in: false
+        slurp: false
+        sort_keys: false
+        null_in: false
+        exit_status: false
+        indent: 2
+        tab: false
+        filter: ""
+        files: []
+        show_version: false
+    }
+    let i: u64 = 0
+    let filter_from_file = false
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--version" { cli.show_version = true }
+        else if a == "--tab" { cli.tab = true }
+        else if a == "--indent" {
+            i += 1
+            if i >= args.len() { fail ParseError { msg: "--indent needs a number" } }
+            cli.indent = parse_indent(args[i].clone())?
+        } else if a == "-f" {
+            i += 1
+            if i >= args.len() { fail ParseError { msg: "-f needs a file" } }
+            cli.filter = a.clone()
+            filter_from_file = true
+            // stash path temporarily in filter; loaded later
+            cli.files.push(args[i].clone())
+        } else if a == "--" {
+            i += 1
+            while i < args.len() {
+                let rest = args[i].clone()
+                if cli.filter.len() == 0 && !filter_from_file { cli.filter = rest }
+                else { cli.files.push(rest) }
+                i += 1
+            }
+            break
+        } else if is_option(a.clone()) {
+            parse_shorts(mut cli, a)?
+        } else if cli.filter.len() == 0 && !filter_from_file {
+            cli.filter = a
+        } else {
+            cli.files.push(a)
+        }
+        i += 1
+    }
+    cli
+}
+
+priv fn parse_indent(s: str) -> u64 fails { ParseError } {
+    let n = std.num.parse_u64(s) catch { _ => fail ParseError { msg: "--indent takes a number between -1 and 7" } }
+    if n > 7 { fail ParseError { msg: "--indent takes a number between -1 and 7" } }
+    n
+}
+
+priv fn is_option(a: str) -> bool {
+    if a == "-" { return false }
+    if a.starts_with("--") { return true }
+    if !a.starts_with("-") || a.len() < 2 { return false }
+    // Negative numeric filters such as `-5` or `-1.5` are filters, not flags.
+    let c = a.byte(1)
+    if c >= '0' && c <= '9' { return false }
+    true
+}
+
+priv fn parse_shorts(mut cli: Cli, a: str) fails { ParseError } {
+    if a.len() < 2 { fail ParseError { msg: "invalid flag" } }
+    for i in 1..a.len() {
+        let c = a.byte(i)
+        if c == 'c' { cli.compact = true }
+        else if c == 'r' { cli.raw_out = true }
+        else if c == 'R' { cli.raw_in = true }
+        else if c == 's' { cli.slurp = true }
+        else if c == 'S' { cli.sort_keys = true }
+        else if c == 'n' { cli.null_in = true }
+        else if c == 'e' { cli.exit_status = true }
+        else { fail ParseError { msg: "unknown option" } }
+    }
+}
+
+priv fn run_cli(cli: Cli, expr: Expr) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { JqError, std.sys.IoError, JsonError } {
+    let filter = cli.filter.clone()
+    let files = cli.files.clone()
+    // -f stores path as first "file" if filter looks unused: detect by re-parse
+    // Handled below if filter equals "-f" leftover. We stored path in files[0] when -f used
+    // and left cli.filter as "-f"? Wait, parse_cli set cli.filter = a which is "-f". Fix:
+    let loaded = load_filter(filter.clone(), files.clone())?
+    let expr2 = if loaded.0 { parse_filter(loaded.1) catch { ParseError { msg } => fail err(msg) } } else { expr }
+    let inputs = read_inputs(cli.clone(), loaded.2)? 
+    let opts = PrintOpts {
+        compact: cli.compact || cli.indent == 0
+        raw: cli.raw_out
+        sort_keys: cli.sort_keys
+        indent: cli.indent
+        tab: cli.tab
+    }
+    let last: Option<Value> = .None
+    let produced = false
+    let env = Env.new()
+    for inp in inputs {
+        let outs = eval(expr2.clone(), inp, env.clone())?
+        for v in outs {
+            produced = true
+            last = .Some(v.clone())
+            let buf = std.bytes.Bytes.new()
+            print_value(v, opts, mut buf)
+            buf.push_byte('\n')
+            std.sys.Stdio.write_out(buf.view_of())?
+        }
+    }
+    if cli.exit_status {
+        if !produced { return 4 }
+        if last is .Some(v) {
+            if v is .Null || v is .Bool(false) { return 1 }
+        }
+    }
+    0
+}
+
+priv fn load_filter(filter: str, files: Vec<str>) -> (bool, str, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, JqError } {
+    if filter == "-f" {
+        if files.len() == 0 { fail err("-f needs a file") }
+        let path = files[0].clone()
+        let bytes = std.sys.Fs.read(path)?
+        let text = std.text.from_utf8(bytes) catch { _ => fail err("filter file is not UTF-8") }
+        let rest: Vec<str> = []
+        for i in 1..files.len() { rest.push(files[i].clone()) }
+        (true, text, rest)
+    } else {
+        (false, filter.clone(), files.clone())
+    }
+}
+
+priv fn read_inputs(cli: Cli, files: Vec<str>) -> Vec<Value> needs { std.sys.Stdio, std.sys.Fs } fails { JqError, std.sys.IoError, JsonError } {
+    if cli.null_in { return [.Null] }
+    let chunks: Vec<str> = []
+    if files.len() == 0 {
+        let raw = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        chunks.push(raw.to_str() catch { _ => fail err("stdin is not UTF-8") })
+    } else {
+        for f in files {
+            let bytes = std.sys.Fs.read(f)?
+            chunks.push(std.text.from_utf8(bytes) catch { _ => fail err("input is not UTF-8") })
+        }
+    }
+    if cli.raw_in {
+        return raw_inputs(chunks, cli.slurp)
+    }
+    let vals: Vec<Value> = []
+    for ch in chunks {
+        let parsed = parse_all(std.bytes.of_str(ch))?
+        for v in parsed { vals.push(v.clone()) }
+    }
+    if cli.slurp { return [.Arr(vals)] }
+    vals
+}
+
+priv fn raw_inputs(chunks: Vec<str>, slurp: bool) -> Vec<Value> {
+    let lines: Vec<Value> = []
+    let all = ""
+    for ch in chunks {
+        all.push(ch.clone())
+        let parts = ch.split("\n")
+        // jq -R: each line without the newline; last empty from trailing newline omitted
+        let n = parts.len()
+        for i in 0..n {
+            if i + 1 == n && parts[i].len() == 0 { } else { lines.push(.Str(parts[i].clone())) }
+        }
+    }
+    if slurp { [.Str(all)] } else { lines }
+}

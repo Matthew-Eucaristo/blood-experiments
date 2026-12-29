@@ -1,0 +1,45 @@
+namespace format
+
+test "detect wav flac png y4m magic" {
+    assert detect("a.wav", b"RIFF\0\0\0\0WAVE") is .Wav
+    assert detect("a.flac", b"fLaCxxxx") is .Flac
+    assert detect("a.y4m", b"YUV4MPEG2 W1") is .Y4m
+    let png = std.bytes.Bytes.new()
+    png.push_byte(0x89)
+    png.push_bytes(b"PNG\r\n\x1a\n")
+    assert detect("a.png", png) is .Png
+    assert detect("a.ogg", b"OggSxxxx") is .Ogg
+}
+
+test "y4m mux probe frame count" {
+    let frames: Vec<avutil.Frame> = []
+    let data = Vec.filled<u8>(4 * 4 + 8, 16)
+    frames.push(avutil.Frame.video(.Yuv420p, 4, 4, move data))
+    let file = y4m.mux(4, 4, 25, 1, .Yuv420p, frames)?
+    let info = y4m.probe(file)?
+    assert info.width == 4 && info.frame_count == 1
+}
+
+test "y4m malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(80))
+    let p = try y4m.probe(junk)
+    assert p.is_ok() || p.is_err()
+}
+
+test "mp4 and ogg malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(100))
+    let a = try isobmff.probe(junk)
+    let b = try ogg.probe(junk)
+    assert a.is_ok() || a.is_err()
+    assert b.is_ok() || b.is_err()
+}
+
+test "pipeline wav copy via bytes" {
+    let pcm = Vec.filled<u8>(32, 9)
+    let wav_bytes = wav.mux(.S16, 8000, 1, pcm)?
+    let opt = pipeline.Options.plain()
+    let out = pipeline.transcode_bytes("in.wav", wav_bytes, "out.wav", opt)?
+    let a = wav.demux_frame(wav_bytes)?
+    let b = wav.demux_frame(out)?
+    assert avutil.bytes_eq(a.data, b.data)
+}

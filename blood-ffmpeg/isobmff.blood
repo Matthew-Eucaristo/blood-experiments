@@ -1,0 +1,384 @@
+/// Read-only ISO-BMFF (MP4/MOV) probe and packet demux.
+namespace isobmff
+
+@derive(Copy)
+pub struct Sample {
+    pub offset: u64
+    pub size: u64
+    pub pts: i64
+    pub duration: i64
+}
+
+pub struct Track {
+    pub info: avutil.StreamInfo
+    pub samples: Vec<Sample>
+}
+
+pub struct Movie {
+    pub brand: str
+    pub tracks: Vec<Track>
+    pub duration_us: i64
+}
+
+pub fn probe(data: [u8]) -> Movie fails { avutil.Error } {
+    if data.len() < 8 { fail avutil.invalid(0, "mp4 too small") }
+    let brand = ""
+    let tracks: Vec<Track> = []
+    let off: u64 = 0
+    let saw_moov = false
+    while off + 8 <= data.len() {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > data.len() { fail avutil.invalid(off, "mp4 box size") }
+        if typ == fourcc_of('f', 't', 'y', 'p') {
+            if size >= hdr + 4 {
+                brand = fourcc_str(data, off + hdr)
+            }
+        } else if typ == fourcc_of('m', 'o', 'o', 'v') {
+            tracks = parse_moov(data, off + hdr, off + size)?
+            saw_moov = true
+        }
+        off += size
+    }
+    if !saw_moov { fail avutil.invalid(0, "missing moov") }
+    let dur = 0i64
+    for t in tracks {
+        if t.info.duration_ts > 0 && t.info.time_base.den != 0 {
+            let us = t.info.duration_ts * 1_000_000 * t.info.time_base.num / t.info.time_base.den
+            if us > dur { dur = us }
+        }
+    }
+    Movie { brand, tracks, duration_us: dur }
+}
+
+pub fn format_info(data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let m = probe(data)?
+    let streams = Vec.with_capacity<avutil.StreamInfo>(m.tracks.len())
+    for t in m.tracks {
+        streams.push(t.info.clone())
+    }
+    let fmt = if m.brand.starts_with("qt") { avutil.FormatId.Mov } else { avutil.FormatId.Mp4 }
+    avutil.FormatInfo { format: fmt, duration_us: m.duration_us, bit_rate: 0, streams }
+}
+
+pub fn packets(data: [u8], track: u64) -> Vec<avutil.Packet> fails { avutil.Error } {
+    let m = probe(data)?
+    if track >= m.tracks.len() { fail avutil.invalid(track, "no such track") }
+    let t = m.tracks[track].clone()
+    let out = Vec.with_capacity<avutil.Packet>(t.samples.len())
+    for s in t.samples {
+        if s.offset + s.size > data.len() { fail avutil.error(.Eof, s.offset, "mp4 sample") }
+        out.push(avutil.Packet {
+            data: data[s.offset..s.offset + s.size].to_vec()
+            pts: s.pts
+            duration: s.duration
+            stream: track
+            key: true
+        })
+    }
+    out
+}
+
+priv fn parse_moov(data: [u8], start: u64, end: u64) -> Vec<Track> fails { avutil.Error } {
+    let tracks: Vec<Track> = []
+    let off = start
+    while off + 8 <= end {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > end { fail avutil.invalid(off, "moov child") }
+        if typ == fourcc_of('t', 'r', 'a', 'k') {
+            tracks.push(parse_trak(data, off + hdr, off + size, tracks.len())?)
+        }
+        off += size
+    }
+    tracks
+}
+
+priv fn parse_trak(data: [u8], start: u64, end: u64, index: u64) -> Track fails { avutil.Error } {
+    let timescale: u64 = 1
+    let duration: u64 = 0
+    let handler = 0u32
+    let codec = avutil.CodecId.Unknown
+    let width: u64 = 0
+    let height: u64 = 0
+    let channels: u64 = 0
+    let sample_rate: u64 = 0
+    let extra: Vec<u8> = []
+    let stts_counts: Vec<u64> = []
+    let stts_deltas: Vec<u64> = []
+    let stsc: Vec<(u64, u64, u64)> = []
+    let sizes: Vec<u64> = []
+    let chunks: Vec<u64> = []
+    let off = start
+    while off + 8 <= end {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > end { fail avutil.invalid(off, "trak child") }
+        if typ == fourcc_of('m', 'd', 'i', 'a') {
+            walk_mdia(data, off + hdr, off + size, mut timescale, mut duration, mut handler, mut codec, mut width, mut height, mut channels, mut sample_rate, mut extra, mut stts_counts, mut stts_deltas, mut stsc, mut sizes, mut chunks)?
+        }
+        off += size
+    }
+    let samples = build_samples(sizes, chunks, stsc, stts_counts, stts_deltas)?
+    let media = if handler == fourcc_of('v', 'i', 'd', 'e') { avutil.MediaType.Video } else if handler == fourcc_of('s', 'o', 'u', 'n') { avutil.MediaType.Audio } else { avutil.MediaType.Unknown }
+    let info = avutil.StreamInfo {
+        index
+        media
+        codec
+        sample_fmt: codec.sample_fmt()
+        pix_fmt: if media is .Video { .Yuv420p } else { .None }
+        sample_rate
+        channels
+        width
+        height
+        duration_ts: duration.to_i64()
+        time_base: avutil.Rational.make(1, timescale.to_i64())
+        bit_rate: 0
+        extra
+    }
+    Track { info, samples }
+}
+
+priv fn walk_mdia(
+    data: [u8], start: u64, end: u64,
+    mut timescale: u64, mut duration: u64, mut handler: u32,
+    mut codec: avutil.CodecId, mut width: u64, mut height: u64,
+    mut channels: u64, mut sample_rate: u64, mut extra: Vec<u8>,
+    mut stts_counts: Vec<u64>, mut stts_deltas: Vec<u64>,
+    mut stsc: Vec<(u64, u64, u64)>, mut sizes: Vec<u64>, mut chunks: Vec<u64>,
+) fails { avutil.Error } {
+    let off = start
+    while off + 8 <= end {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > end { fail avutil.invalid(off, "mdia child") }
+        let body = off + hdr
+        if typ == fourcc_of('m', 'd', 'h', 'd') {
+            parse_mdhd(data, body, off + size, mut timescale, mut duration)?
+        } else if typ == fourcc_of('h', 'd', 'l', 'r') {
+            if body + 12 <= off + size { handler = std.bytes.load_u32_be(data, body + 8) }
+        } else if typ == fourcc_of('m', 'i', 'n', 'f') {
+            walk_minf(data, body, off + size, mut codec, mut width, mut height, mut channels, mut sample_rate, mut extra, mut stts_counts, mut stts_deltas, mut stsc, mut sizes, mut chunks)?
+        }
+        off += size
+    }
+}
+
+priv fn walk_minf(
+    data: [u8], start: u64, end: u64,
+    mut codec: avutil.CodecId, mut width: u64, mut height: u64,
+    mut channels: u64, mut sample_rate: u64, mut extra: Vec<u8>,
+    mut stts_counts: Vec<u64>, mut stts_deltas: Vec<u64>,
+    mut stsc: Vec<(u64, u64, u64)>, mut sizes: Vec<u64>, mut chunks: Vec<u64>,
+) fails { avutil.Error } {
+    let off = start
+    while off + 8 <= end {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > end { fail avutil.invalid(off, "minf child") }
+        if typ == fourcc_of('s', 't', 'b', 'l') {
+            walk_stbl(data, off + hdr, off + size, mut codec, mut width, mut height, mut channels, mut sample_rate, mut extra, mut stts_counts, mut stts_deltas, mut stsc, mut sizes, mut chunks)?
+        }
+        off += size
+    }
+}
+
+priv fn walk_stbl(
+    data: [u8], start: u64, end: u64,
+    mut codec: avutil.CodecId, mut width: u64, mut height: u64,
+    mut channels: u64, mut sample_rate: u64, mut extra: Vec<u8>,
+    mut stts_counts: Vec<u64>, mut stts_deltas: Vec<u64>,
+    mut stsc: Vec<(u64, u64, u64)>, mut sizes: Vec<u64>, mut chunks: Vec<u64>,
+) fails { avutil.Error } {
+    let off = start
+    while off + 8 <= end {
+        let (size, hdr, typ) = box_at(data, off)?
+        if size < hdr || off + size > end { fail avutil.invalid(off, "stbl child") }
+        let body = off + hdr
+        let bend = off + size
+        if typ == fourcc_of('s', 't', 's', 'd') {
+            parse_stsd(data, body, bend, mut codec, mut width, mut height, mut channels, mut sample_rate, mut extra)?
+        } else if typ == fourcc_of('s', 't', 't', 's') {
+            parse_stts(data, body, bend, mut stts_counts, mut stts_deltas)?
+        } else if typ == fourcc_of('s', 't', 's', 'c') {
+            parse_stsc(data, body, bend, mut stsc)?
+        } else if typ == fourcc_of('s', 't', 's', 'z') {
+            parse_stsz(data, body, bend, mut sizes)?
+        } else if typ == fourcc_of('s', 't', 'c', 'o') {
+            parse_stco(data, body, bend, mut chunks, false)?
+        } else if typ == fourcc_of('c', 'o', '6', '4') {
+            parse_stco(data, body, bend, mut chunks, true)?
+        }
+        off += size
+    }
+}
+
+priv fn parse_mdhd(data: [u8], body: u64, end: u64, mut timescale: u64, mut duration: u64) fails { avutil.Error } {
+    if body + 4 > end { fail avutil.error(.Eof, body, "mdhd") }
+    let ver = data[body]
+    if ver == 1 {
+        if body + 32 > end { fail avutil.error(.Eof, body, "mdhd v1") }
+        timescale = std.bytes.load_u32_be(data, body + 20).to_u64()
+        duration = std.bytes.load_u64_be(data, body + 24)
+    } else {
+        if body + 24 > end { fail avutil.error(.Eof, body, "mdhd v0") }
+        timescale = std.bytes.load_u32_be(data, body + 12).to_u64()
+        duration = std.bytes.load_u32_be(data, body + 16).to_u64()
+    }
+    if timescale == 0 { timescale = 1 }
+}
+
+priv fn parse_stsd(data: [u8], body: u64, end: u64, mut codec: avutil.CodecId, mut width: u64, mut height: u64, mut channels: u64, mut sample_rate: u64, mut extra: Vec<u8>) fails { avutil.Error } {
+    if body + 8 > end { fail avutil.error(.Eof, body, "stsd") }
+    let count = std.bytes.load_u32_be(data, body + 4)
+    if count == 0 { return }
+    let entry = body + 8
+    if entry + 8 > end { fail avutil.error(.Eof, entry, "stsd entry") }
+    let (size, hdr, typ) = box_at(data, entry)?
+    codec = codec_from_fourcc(typ)
+    if typ == fourcc_of('a', 'v', 'c', '1') || typ == fourcc_of('a', 'v', 'c', '3') || typ == fourcc_of('m', 'p', '4', 'v') || typ == fourcc_of('j', 'p', 'e', 'g') {
+        if entry + 36 <= entry + size {
+            width = std.bytes.load_u16_be(data, entry + 32).to_u64()
+            height = std.bytes.load_u16_be(data, entry + 34).to_u64()
+        }
+        if typ == fourcc_of('j', 'p', 'e', 'g') { codec = .Mjpeg }
+    } else if size >= 36 {
+        // audio sample entry: version/channels/sample size/sample rate at +16
+        if entry + 36 <= end {
+            channels = std.bytes.load_u16_be(data, entry + 24).to_u64()
+            sample_rate = (std.bytes.load_u32_be(data, entry + 32) >> 16).to_u64()
+        }
+    }
+    let _ = hdr
+    if entry + size <= end && size > 8 {
+        extra = data[entry + 8..entry + size].to_vec()
+    }
+}
+
+priv fn parse_stts(data: [u8], body: u64, end: u64, mut counts: Vec<u64>, mut deltas: Vec<u64>) fails { avutil.Error } {
+    if body + 8 > end { fail avutil.error(.Eof, body, "stts") }
+    let n = std.bytes.load_u32_be(data, body + 4).to_u64()
+    let mut_off = body + 8
+    for _ in 0..n {
+        if mut_off + 8 > end { fail avutil.error(.Eof, mut_off, "stts entry") }
+        counts.push(std.bytes.load_u32_be(data, mut_off).to_u64())
+        deltas.push(std.bytes.load_u32_be(data, mut_off + 4).to_u64())
+        mut_off += 8
+    }
+}
+
+priv fn parse_stsc(data: [u8], body: u64, end: u64, mut stsc: Vec<(u64, u64, u64)>) fails { avutil.Error } {
+    if body + 8 > end { fail avutil.error(.Eof, body, "stsc") }
+    let n = std.bytes.load_u32_be(data, body + 4).to_u64()
+    let off = body + 8
+    for _ in 0..n {
+        if off + 12 > end { fail avutil.error(.Eof, off, "stsc entry") }
+        stsc.push((
+            std.bytes.load_u32_be(data, off).to_u64(),
+            std.bytes.load_u32_be(data, off + 4).to_u64(),
+            std.bytes.load_u32_be(data, off + 8).to_u64(),
+        ))
+        off += 12
+    }
+}
+
+priv fn parse_stsz(data: [u8], body: u64, end: u64, mut sizes: Vec<u64>) fails { avutil.Error } {
+    if body + 12 > end { fail avutil.error(.Eof, body, "stsz") }
+    let uniform = std.bytes.load_u32_be(data, body + 4).to_u64()
+    let count = std.bytes.load_u32_be(data, body + 8).to_u64()
+    if uniform != 0 {
+        for _ in 0..count { sizes.push(uniform) }
+        return
+    }
+    let off = body + 12
+    for _ in 0..count {
+        if off + 4 > end { fail avutil.error(.Eof, off, "stsz entry") }
+        sizes.push(std.bytes.load_u32_be(data, off).to_u64())
+        off += 4
+    }
+}
+
+priv fn parse_stco(data: [u8], body: u64, end: u64, mut chunks: Vec<u64>, wide: bool) fails { avutil.Error } {
+    if body + 8 > end { fail avutil.error(.Eof, body, "stco") }
+    let n = std.bytes.load_u32_be(data, body + 4).to_u64()
+    let off = body + 8
+    let step = if wide { 8 } else { 4 }
+    for _ in 0..n {
+        if off + step > end { fail avutil.error(.Eof, off, "stco entry") }
+        if wide { chunks.push(std.bytes.load_u64_be(data, off)) }
+        else { chunks.push(std.bytes.load_u32_be(data, off).to_u64()) }
+        off += step
+    }
+}
+
+priv fn build_samples(sizes: Vec<u64>, chunks: Vec<u64>, stsc: Vec<(u64, u64, u64)>, counts: Vec<u64>, deltas: Vec<u64>) -> Vec<Sample> fails { avutil.Error } {
+    let samples = Vec.with_capacity<Sample>(sizes.len())
+    if sizes.len() == 0 { return samples }
+    let dts = 0i64
+    let sample_i: u64 = 0
+    let stts_i: u64 = 0
+    let stts_left = if counts.len() > 0 { counts[0] } else { sizes.len() }
+    let delta = if deltas.len() > 0 { deltas[0] } else { 1 }
+    for c in 0..chunks.len() {
+        let spc = samples_per_chunk(stsc, c + 1)
+        let mut_off = chunks[c]
+        for _ in 0..spc {
+            if sample_i >= sizes.len() { break }
+            let dur = delta.to_i64()
+            samples.push(Sample { offset: mut_off, size: sizes[sample_i], pts: dts, duration: dur })
+            mut_off += sizes[sample_i]
+            dts += dur
+            sample_i += 1
+            if stts_left > 0 { stts_left -= 1 }
+            if stts_left == 0 && stts_i + 1 < counts.len() {
+                stts_i += 1
+                stts_left = counts[stts_i]
+                delta = deltas[stts_i]
+            }
+        }
+    }
+    samples
+}
+
+priv fn samples_per_chunk(stsc: Vec<(u64, u64, u64)>, chunk_1based: u64) -> u64 {
+    if stsc.len() == 0 { return 1 }
+    let spc = stsc[0].1
+    for e in stsc {
+        if e.0 <= chunk_1based { spc = e.1 } else { break }
+    }
+    if spc == 0 { 1 } else { spc }
+}
+
+priv fn box_at(data: [u8], off: u64) -> (u64, u64, u32) fails { avutil.Error } {
+    if off + 8 > data.len() { fail avutil.error(.Eof, off, "box header") }
+    let size32 = std.bytes.load_u32_be(data, off).to_u64()
+    let typ = std.bytes.load_u32_be(data, off + 4)
+    if size32 == 1 {
+        if off + 16 > data.len() { fail avutil.error(.Eof, off, "largesize") }
+        (std.bytes.load_u64_be(data, off + 8), 16, typ)
+    } else if size32 == 0 {
+        (data.len() - off, 8, typ)
+    } else {
+        (size32, 8, typ)
+    }
+}
+
+priv fn fourcc_of(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a.to_u32() << 24) | (b.to_u32() << 16) | (c.to_u32() << 8) | d.to_u32()
+}
+
+priv fn fourcc_str(data: [u8], at: u64) -> str {
+    if at + 4 > data.len() { return "" }
+    std.text.from_utf8_lossy(data[at..at + 4])
+}
+
+priv fn codec_from_fourcc(typ: u32) -> avutil.CodecId {
+    if typ == fourcc_of('a', 'v', 'c', '1') || typ == fourcc_of('a', 'v', 'c', '3') { .H264 }
+    else if typ == fourcc_of('m', 'p', '4', 'a') { .Aac }
+    else if typ == fourcc_of('f', 'L', 'a', 'C') || typ == fourcc_of('f', 'l', 'a', 'c') { .Flac }
+    else if typ == fourcc_of('j', 'p', 'e', 'g') { .Mjpeg }
+    else if typ == fourcc_of('r', 'a', 'w', ' ') { .Rawvideo }
+    else if typ == fourcc_of('s', 'o', 'w', 't') || typ == fourcc_of('t', 'w', 'o', 's') { .PcmS16le }
+    else if typ == fourcc_of('.', 'm', 'p', '3') || typ == fourcc_of('m', 'p', '3', ' ') { .Mp3 }
+    else { .Unknown }
+}
+
+pub fn looks_like(data: [u8]) -> bool {
+    if data.len() < 8 { return false }
+    avutil.eq4(data, 4, 'f', 't', 'y', 'p') || avutil.eq4(data, 4, 'm', 'o', 'o', 'v') || avutil.eq4(data, 4, 'w', 'i', 'd', 'e') || avutil.eq4(data, 4, 'f', 'r', 'e', 'e') || avutil.eq4(data, 4, 'm', 'd', 'a', 't')
+}

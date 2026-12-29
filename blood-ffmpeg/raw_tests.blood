@@ -1,0 +1,28 @@
+namespace raw
+
+test "raw pcm frame roundtrip length" {
+    let data = Vec.filled<u8>(64, 3)
+    let fr = pcm_frame(.S16, 8000, 2, data)?
+    assert fr.nb_samples == 16
+    assert fr.channels == 2
+    let info = pcm_info(.S16, 8000, 2, data)?
+    assert info.streams[0].sample_rate == 8000
+}
+
+test "raw video frame requires full payload" {
+    let data = Vec.filled<u8>(4 * 2 * 3, 9)
+    let fr = video_frame(.Rgb24, 4, 2, data)?
+    assert fr.width == 4 && fr.height == 2
+    let info = video_info(.Rgb24, 4, 2, data)?
+    assert info.streams[0].duration_ts == 1
+}
+
+test "raw malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(40))
+    let a = try pcm_frame(.S16, 8000, 2, junk)
+    let b = try video_frame(.Rgb24, 4, 4, junk)
+    let c = try pcm_info(.S16, 8000, 2, junk)
+    assert a.is_ok() || a.is_err()
+    assert b.is_ok() || b.is_err()
+    assert c.is_ok() || c.is_err()
+}

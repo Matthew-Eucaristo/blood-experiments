@@ -1,0 +1,54 @@
+namespace flac
+
+priv fn tone(n: u64, ch: u64) -> Vec<i32> {
+    let out = Vec.with_capacity<i32>(n * ch)
+    for i in 0..n {
+        let s = ((i * 300) % 16000).to_i32() - 8000
+        for c in 0..ch {
+            out.push(if c == 0 { s } else { 0 - s })
+        }
+    }
+    out
+}
+
+test "flac encode decode roundtrip stereo 16-bit" {
+    let samples = tone(512, 2)
+    let file = encode(44100, 2, 16, samples)?
+    let d = decode(file)?
+    assert d.info.sample_rate == 44100
+    assert d.info.channels == 2
+    assert d.samples.len() == samples.len()
+    for i in 0..samples.len() {
+        assert d.samples[i] == samples[i]
+    }
+}
+
+test "flac constant and mono frames" {
+    let samples = Vec.filled<i32>(100, 1234)
+    let file = encode(8000, 1, 16, samples)?
+    let d = decode(file)?
+    assert d.samples.len() == 100
+    assert d.samples[0] == 1234
+}
+
+test "flac roundtrip property" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(64) + 8
+    let samples = Vec.with_capacity<i32>(n)
+    for _ in 0..n {
+        samples.push(random.pick(2001).to_i32() - 1000)
+    }
+    let file = encode(16000, 1, 16, samples)?
+    let d = decode(file)?
+    assert d.samples.len() == samples.len()
+    for i in 0..samples.len() {
+        assert d.samples[i] == samples[i]
+    }
+}
+
+test "flac malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(120))
+    let p = try probe(junk)
+    let d = try decode(junk)
+    assert p.is_ok() || p.is_err()
+    assert d.is_ok() || d.is_err()
+}

@@ -1,0 +1,68 @@
+/// End-to-end transcode: demux/decode, filter, encode/mux.
+namespace pipeline
+
+pub struct Options {
+    pub vf: str
+    pub af: str
+    pub out_fmt: avutil.FormatId
+    pub sample_fmt: avutil.SampleFmt
+    pub sample_rate: u64
+    pub channels: u64
+    pub pix_fmt: avutil.PixFmt
+    pub width: u64
+    pub height: u64
+    pub in_sample_fmt: avutil.SampleFmt
+    pub in_sample_rate: u64
+    pub in_channels: u64
+    pub in_pix_fmt: avutil.PixFmt
+    pub in_width: u64
+    pub in_height: u64
+}
+
+pub fn Options.plain() -> Options {
+    Options {
+        vf: ""
+        af: ""
+        out_fmt: .Unknown
+        sample_fmt: .None
+        sample_rate: 0
+        channels: 0
+        pix_fmt: .None
+        width: 0
+        height: 0
+        in_sample_fmt: .None
+        in_sample_rate: 0
+        in_channels: 0
+        in_pix_fmt: .None
+        in_width: 0
+        in_height: 0
+    }
+}
+
+pub fn transcode_bytes(in_path: str, data: [u8], out_path: str, opt: Options) -> Vec<u8> fails { avutil.Error } {
+    let opened = format.decode_all(in_path, data, opt.in_sample_fmt, opt.in_sample_rate, opt.in_channels, opt.in_pix_fmt, opt.in_width, opt.in_height)?
+    let vf = filter.parse_vf(opt.vf)?
+    let af = filter.parse_af(opt.af)?
+    let out_frames = Vec.with_capacity<avutil.Frame>(opened.frames.len())
+    for fr in opened.frames {
+        let cur = fr.clone()
+        if cur.media is .Video {
+            if vf.len() > 0 { cur = filter.apply_video(cur, vf)? }
+            if opt.width != 0 && opt.height != 0 { cur = swscale.scale(cur, opt.width, opt.height, .Bicubic)? }
+            if !(opt.pix_fmt is .None) { cur = swscale.convert(cur, opt.pix_fmt)? }
+        } else {
+            if af.len() > 0 { cur = filter.apply_audio(cur, af)? }
+            if opt.channels != 0 { cur = swresample.remix(cur, opt.channels)? }
+            if opt.sample_rate != 0 { cur = swresample.resample(cur, opt.sample_rate)? }
+            if !(opt.sample_fmt is .None) { cur = swresample.convert_fmt(cur, opt.sample_fmt)? }
+        }
+        out_frames.push(move cur)
+    }
+    format.mux_frames(opt.out_fmt, out_frames, out_path)?
+}
+
+pub fn transcode_file(in_path: str, out_path: str, opt: Options) -> () needs { std.sys.Fs } fails { std.sys.IoError, avutil.Error } {
+    let data = std.sys.Fs.read(in_path)?
+    let out = transcode_bytes(in_path, data, out_path, opt)?
+    std.sys.Fs.write(out_path, out)?
+}
