@@ -1,0 +1,103 @@
+namespace blood_raytracer
+
+pub fn arg_value(args: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+}
+
+pub fn parse_f64_or(text: str, fallback: f64) -> f64 {
+    std.num.parse_f64(text) ?? fallback
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-raytracer: experimental CPU path tracer, not a production renderer")
+    std.sys.Stdio.eprintln("usage: blood-raytracer --scene FILE [--out FILE] [--width N] [--height N] [--spp N]")
+    std.sys.Stdio.eprintln("                     [--threads N] [--seed N] [--max-depth N] [--exposure F] [--dry]")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    provide { std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if has_flag(args, "--help") || has_flag(args, "-h") {
+            print_help()
+            return 0
+        }
+        let scene_path = arg_value(args, "--scene") ?? ""
+        if scene_path.len() == 0 {
+            std.sys.Stdio.eprintln("blood-raytracer: --scene is required")
+            return 2
+        }
+        let sc0 = try {
+            load_scene(scene_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-raytracer: failed to read scene")
+                return 1
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("blood-raytracer: failed to parse scene")
+                return 1
+            },
+        }
+        let sc = sc0
+        let w = arg_value(args, "--width")
+        if w is .Some(s) { sc.width = parse_u64_or(s, sc.width) }
+        let h = arg_value(args, "--height")
+        if h is .Some(s) { sc.height = parse_u64_or(s, sc.height) }
+        let spp = arg_value(args, "--spp")
+        if spp is .Some(s) { sc.spp = parse_u64_or(s, sc.spp) }
+        let md = arg_value(args, "--max-depth")
+        if md is .Some(s) { sc.max_depth = parse_u64_or(s, sc.max_depth) }
+        let seed = arg_value(args, "--seed")
+        if seed is .Some(s) { sc.seed = parse_u64_or(s, sc.seed) }
+        let exp = arg_value(args, "--exposure")
+        if exp is .Some(s) { sc.exposure = parse_f64_or(s, sc.exposure) }
+        let th = arg_value(args, "--threads") ?? "1"
+        let threads0 = parse_u64_or(th, 1)
+        let threads = if threads0 == 0 { 1 } else { threads0 }
+        let t0 = std.perf.now_ns()
+        let (rgb, rays) = render(sc, threads)
+        let t1 = std.perf.now_ns()
+        let render_ns = t1 - t0
+        let out = arg_value(args, "--out") ?? ""
+        if !has_flag(args, "--dry") && out.len() > 0 {
+            if !write_ppm(out, sc.width, sc.height, rgb) {
+                std.sys.Stdio.eprintln("blood-raytracer: failed to write output")
+                return 1
+            }
+        }
+        let msg = "brt render_ns="
+        std.text.push_u64(mut msg, render_ns)
+        msg.push(" rays=")
+        std.text.push_u64(mut msg, rays)
+        msg.push(" width=")
+        std.text.push_u64(mut msg, sc.width)
+        msg.push(" height=")
+        std.text.push_u64(mut msg, sc.height)
+        msg.push(" spp=")
+        std.text.push_u64(mut msg, sc.spp)
+        msg.push(" threads=")
+        std.text.push_u64(mut msg, threads)
+        msg.push(" prims=")
+        std.text.push_u64(mut msg, sc.prims.len())
+        msg.push(" nodes=")
+        std.text.push_u64(mut msg, sc.nodes.len())
+        std.sys.Stdio.eprintln(msg)
+        0
+    }
+}

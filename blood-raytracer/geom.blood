@@ -1,0 +1,295 @@
+namespace blood_raytracer
+
+@derive(Copy, Eq)
+pub enum MatKind {
+    Lambert
+    Metal
+    Glass
+    Light
+    Checker
+}
+
+@derive(Copy)
+pub struct Mat {
+    pub kind: MatKind
+    pub a: Vec3
+    pub b: Vec3
+    pub p: f64
+}
+
+@derive(Copy, Eq)
+pub enum PrimKind {
+    Sphere
+    Quad
+}
+
+@derive(Copy)
+pub struct Prim {
+    pub kind: PrimKind
+    pub a: Vec3
+    pub b: Vec3
+    pub c: Vec3
+    pub mat: Mat
+}
+
+@derive(Copy)
+pub struct Aabb {
+    pub mn: Vec3
+    pub mx: Vec3
+}
+
+pub fn aabb_empty() -> Aabb {
+    Aabb { mn: v3(INF, INF, INF), mx: v3(-INF, -INF, -INF) }
+}
+
+pub fn Aabb.expand_pt(b: Aabb, p: Vec3) -> Aabb {
+    Aabb {
+        mn: v3(std.f64.min(b.mn.x, p.x), std.f64.min(b.mn.y, p.y), std.f64.min(b.mn.z, p.z))
+        mx: v3(std.f64.max(b.mx.x, p.x), std.f64.max(b.mx.y, p.y), std.f64.max(b.mx.z, p.z))
+    }
+}
+
+pub fn Aabb.expand(b: Aabb, o: Aabb) -> Aabb {
+    b.expand_pt(o.mn).expand_pt(o.mx)
+}
+
+pub fn Aabb.centroid(b: Aabb) -> Vec3 { b.mn.add(b.mx).scale(0.5) }
+
+pub fn prim_bounds(p: Prim) -> Aabb {
+    let b0 = aabb_empty()
+    let b = if p.kind is .Sphere {
+        let r = v3(p.b.x, p.b.x, p.b.x)
+        b0.expand_pt(p.a.sub(r)).expand_pt(p.a.add(r))
+    } else {
+        let q = p.a
+        let u = p.b
+        let v = p.c
+        b0.expand_pt(q).expand_pt(q.add(u)).expand_pt(q.add(v)).expand_pt(q.add(u).add(v))
+    }
+    let pad = AABB_PAD
+    let mn = b.mn
+    let mx = b.mx
+    let xpad = mx.x - mn.x < pad
+    let ypad = mx.y - mn.y < pad
+    let zpad = mx.z - mn.z < pad
+    Aabb {
+        mn: v3(
+            if xpad { mn.x - pad } else { mn.x },
+            if ypad { mn.y - pad } else { mn.y },
+            if zpad { mn.z - pad } else { mn.z },
+        )
+        mx: v3(
+            if xpad { mx.x + pad } else { mx.x },
+            if ypad { mx.y + pad } else { mx.y },
+            if zpad { mx.z + pad } else { mx.z },
+        )
+    }
+}
+
+pub fn aabb_hit(b: Aabb, r: Ray, tmin0: f64, tmax0: f64) -> bool {
+    let tmin = tmin0
+    let tmax = tmax0
+    let a: u64 = 0
+    while a < 3 {
+        let orig = if a == 0 { r.o.x } else if a == 1 { r.o.y } else { r.o.z }
+        let dir = if a == 0 { r.d.x } else if a == 1 { r.d.y } else { r.d.z }
+        let mn = if a == 0 { b.mn.x } else if a == 1 { b.mn.y } else { b.mn.z }
+        let mx = if a == 0 { b.mx.x } else if a == 1 { b.mx.y } else { b.mx.z }
+        let inv = 1.0 / dir
+        let t0 = (mn - orig) * inv
+        let t1 = (mx - orig) * inv
+        let lo = if inv < 0.0 { t1 } else { t0 }
+        let hi = if inv < 0.0 { t0 } else { t1 }
+        let ntmin = if lo > tmin { lo } else { tmin }
+        let ntmax = if hi < tmax { hi } else { tmax }
+        if ntmax <= ntmin { return false }
+        tmin = ntmin
+        tmax = ntmax
+        a += 1
+    }
+    true
+}
+
+@derive(Copy)
+pub struct Hit {
+    pub t: f64
+    pub p: Vec3
+    pub n: Vec3
+    pub front: bool
+    pub mat: Mat
+}
+
+pub fn hit0() -> Hit {
+    Hit { t: 0.0, p: v3z(), n: v3z(), front: true, mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 } }
+}
+
+pub fn sphere_hit(p: Prim, r: Ray, tmin: f64, tmax: f64) -> Option<Hit> {
+    let oc = r.o.sub(p.a)
+    let a = r.d.len2()
+    let half_b = oc.dot(r.d)
+    let c = oc.len2() - p.b.x * p.b.x
+    let disc = half_b * half_b - a * c
+    if disc < 0.0 { return .None }
+    let s = std.f64.sqrt(disc)
+    let t0 = (-half_b - s) / a
+    let t = if t0 >= tmin && t0 <= tmax {
+        t0
+    } else {
+        let t1 = (-half_b + s) / a
+        if t1 < tmin || t1 > tmax { return .None }
+        t1
+    }
+    let hp = r.at(t)
+    let outward = hp.sub(p.a).div(p.b.x)
+    let front = r.d.dot(outward) < 0.0
+    .Some(Hit { t, p: hp, n: if front { outward } else { outward.neg() }, front, mat: p.mat })
+}
+
+pub fn quad_hit(p: Prim, r: Ray, tmin: f64, tmax: f64) -> Option<Hit> {
+    let q = p.a
+    let u = p.b
+    let v = p.c
+    let n = u.cross(v)
+    let n2 = n.len2()
+    if n2 == 0.0 { return .None }
+    let denom = n.dot(r.d)
+    if denom == 0.0 { return .None }
+    let t = n.dot(q.sub(r.o)) / denom
+    if t < tmin || t > tmax { return .None }
+    let w = r.at(t).sub(q)
+    let d00 = u.dot(u)
+    let d01 = u.dot(v)
+    let d11 = v.dot(v)
+    let d20 = w.dot(u)
+    let d21 = w.dot(v)
+    let inv = 1.0 / (d00 * d11 - d01 * d01)
+    let aa = (d11 * d20 - d01 * d21) * inv
+    let bb = (d00 * d21 - d01 * d20) * inv
+    if aa < 0.0 || bb < 0.0 || aa > 1.0 || bb > 1.0 { return .None }
+    let outward = n.unit()
+    let front = r.d.dot(outward) < 0.0
+    .Some(Hit { t, p: r.at(t), n: if front { outward } else { outward.neg() }, front, mat: p.mat })
+}
+
+pub fn prim_hit(p: Prim, r: Ray, tmin: f64, tmax: f64) -> Option<Hit> {
+    if p.kind is .Sphere { sphere_hit(p, r, tmin, tmax) } else { quad_hit(p, r, tmin, tmax) }
+}
+
+@derive(Copy)
+pub struct BvhNode {
+    pub box: Aabb
+    pub left: u64
+    pub right: u64
+    pub start: u64
+    pub count: u64
+}
+
+pub fn node0() -> BvhNode {
+    BvhNode { box: aabb_empty(), left: 0, right: 0, start: 0, count: 0 }
+}
+
+pub fn axis_of(c: Vec3, axis: u64) -> f64 {
+    if axis == 0 { c.x } else if axis == 1 { c.y } else { c.z }
+}
+
+pub fn sort_order(mut order: Vec<u64>, prims: [Prim], lo: u64, hi: u64, axis: u64) {
+    let i = lo
+    while i + 1 < hi {
+        let j = i + 1
+        while j < hi {
+            let ia = order[i]
+            let ib = order[j]
+            let ca = prim_bounds(prims[ia]).centroid()
+            let cb = prim_bounds(prims[ib]).centroid()
+            let a = axis_of(ca, axis)
+            let b = axis_of(cb, axis)
+            let less = if a < b { true } else if a > b { false } else { ib < ia }
+            if less {
+                order[i] = ib
+                order[j] = ia
+            }
+            j += 1
+        }
+        i += 1
+    }
+}
+
+pub fn bvh_build(mut nodes: Vec<BvhNode>, mut order: Vec<u64>, prims: [Prim], lo: u64, hi: u64) -> u64 {
+    let mut_box = aabb_empty()
+    let cb = aabb_empty()
+    let i = lo
+    while i < hi {
+        let pb = prim_bounds(prims[order[i]])
+        mut_box = mut_box.expand(pb)
+        cb = cb.expand_pt(pb.centroid())
+        i += 1
+    }
+    let id = nodes.len()
+    nodes.push(BvhNode { box: mut_box, left: 0, right: 0, start: 0, count: 0 })
+    let n = hi - lo
+    if n <= 2 {
+        nodes[id] = BvhNode { box: mut_box, left: 0, right: 0, start: lo, count: n }
+        return id
+    }
+    let ext = cb.mx.sub(cb.mn)
+    let axis = if ext.y > ext.x && ext.y >= ext.z { 1 } else if ext.z > ext.x && ext.z >= ext.y { 2 } else { 0 }
+    sort_order(mut order, prims, lo, hi, axis)
+    let mid = lo + n / 2
+    let left_id = bvh_build(mut nodes, mut order, prims, lo, mid)
+    let right_id = bvh_build(mut nodes, mut order, prims, mid, hi)
+    nodes[id] = BvhNode { box: mut_box, left: left_id, right: right_id, start: 0, count: 0 }
+    id
+}
+
+pub fn bvh_hit(nodes: [BvhNode], order: [u64], prims: [Prim], r: Ray, tmin0: f64, tmax0: f64) -> Option<Hit> {
+    if nodes.len() == 0 { return .None }
+    let hit = false
+    let best = hit0()
+    let tmax = tmax0
+    let stack = Vec.with_capacity<u64>(64)
+    stack.push(0)
+    while stack.len() > 0 {
+        let id = stack.pop() catch { _ => break }
+        let node = nodes[id]
+        if !aabb_hit(node.box, r, tmin0, tmax) { continue }
+        if node.count > 0 {
+            let k: u64 = 0
+            while k < node.count {
+                let ph = prim_hit(prims[order[node.start + k]], r, tmin0, tmax)
+                if ph is .Some(tmp) {
+                    hit = true
+                    tmax = tmp.t
+                    best = tmp
+                }
+                k += 1
+            }
+        } else {
+            stack.push(node.left)
+            stack.push(node.right)
+        }
+    }
+    if hit { .Some(best) } else { .None }
+}
+
+pub fn albedo_at(h: Hit) -> Vec3 {
+    if !(h.mat.kind is .Checker) { return h.mat.a }
+    let s = h.mat.p
+    let ix = std.f64.floor(h.p.x * s).to_i64()
+    let iz = std.f64.floor(h.p.z * s).to_i64()
+    if ((ix + iz) & 1) == 0 { h.mat.a } else { h.mat.b }
+}
+
+pub fn refract(uv: Vec3, n: Vec3, eta: f64) -> Vec3 {
+    let cos_theta = std.f64.min(uv.neg().dot(n), 1.0)
+    let perp = uv.add(n.scale(cos_theta)).scale(eta)
+    let para = n.scale(-std.f64.sqrt(std.f64.abs(1.0 - perp.len2())))
+    perp.add(para)
+}
+
+pub fn schlick(cos_theta: f64, eta: f64) -> f64 {
+    let r0 = (1.0 - eta) / (1.0 + eta)
+    let r02 = r0 * r0
+    let x = 1.0 - cos_theta
+    let x2 = x * x
+    r02 + (1.0 - r02) * x2 * x2 * x
+}

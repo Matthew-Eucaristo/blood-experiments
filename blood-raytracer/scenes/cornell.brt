@@ -1,0 +1,22 @@
+brt 1
+width 500
+height 500
+spp 64
+max_depth 10
+seed 1
+exposure 1.0
+camera 0.5 0.5 1.85  0.5 0.5 0  0 1 0  40 0 0
+sky 0.03 0.03 0.032  0.03 0.03 0.032
+# floor, ceiling, back, left (red), right (green)
+quad  0 0 0  1 0 0  0 0 1  lambert 0.73 0.73 0.73
+quad  0 1 0  1 0 0  0 0 1  lambert 0.73 0.73 0.73
+quad  0 0 0  1 0 0  0 1 0  lambert 0.73 0.73 0.73
+quad  0 0 0  0 0 1  0 1 0  lambert 0.65 0.05 0.05
+quad  1 0 0  0 0 1  0 1 0  lambert 0.12 0.45 0.15
+# large backdrop behind the camera so metal does not reflect a black void
+quad  -6 -3 3.4  14 0 0  0 12 0  lambert 0.50 0.50 0.52
+# ceiling light
+quad  0.32 0.999 0.32  0.36 0 0  0 0 0.36  light 18 17 15
+# glass and metal
+sphere  0.3 0.28 0.32  0.28  glass 1.5
+sphere  0.72 0.22 0.62  0.22  metal 0.95 0.85 0.55  0.0

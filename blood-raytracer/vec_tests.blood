@@ -1,0 +1,39 @@
+namespace blood_raytracer
+
+test "vec3 add dot cross length" {
+    let a = v3(1.0, 2.0, 3.0)
+    let b = v3(4.0, 5.0, 6.0)
+    let s = a.add(b)
+    assert s.x == 5.0 && s.y == 7.0 && s.z == 9.0
+    assert a.dot(b) == 32.0
+    let c = a.cross(b)
+    assert c.x == -3.0 && c.y == 6.0 && c.z == -3.0
+    assert a.len2() == 14.0
+    let u = v3(0.0, 3.0, 0.0).unit()
+    assert u.x == 0.0 && u.y == 1.0 && u.z == 0.0
+}
+
+test "vec3 reflect" {
+    let v = v3(1.0, -1.0, 0.0)
+    let n = v3(0.0, 1.0, 0.0)
+    let r = v.reflect(n)
+    assert r.x == 1.0 && r.y == 1.0 && r.z == 0.0
+}
+
+test "rng first values are deterministic" {
+    let rng = seed_pixel(1, 0, 0, 0)
+    let (a, r1) = rng.next()
+    let (b, r2) = r1.next()
+    let (c, _) = r2.next()
+    assert a >= 0.0 && a < 1.0
+    assert b >= 0.0 && b < 1.0
+    assert c >= 0.0 && c < 1.0
+    let again = seed_pixel(1, 0, 0, 0)
+    let (a2, _) = again.next()
+    assert a == a2
+}
+
+test "splitmix never returns the pixel seed zero path only" {
+    let r = seed_pixel(0, 0, 0, 0)
+    assert r.s != 0
+}
