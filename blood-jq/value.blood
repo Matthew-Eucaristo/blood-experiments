@@ -1,0 +1,307 @@
+namespace blood_jq
+
+/// JSON / jq runtime value. Numbers keep an optional literal so identity
+/// reprint can match jq 1.7 decimal formatting.
+pub enum Value {
+    Null
+    Bool(bool)
+    Num(Num)
+    Str(str)
+    Arr(Vec<Value>)
+    Obj(Obj)
+}
+
+pub struct Num {
+    f: f64
+    lit: str
+}
+
+pub struct Obj {
+    keys: Vec<str>
+    vals: Vec<Value>
+    idx: Map<str, u64>
+}
+
+pub struct JqError {
+    msg: str
+    val: Value
+}
+
+pub fn err(msg: str) -> JqError { JqError { msg: msg.clone(), val: .Str(msg.clone()) } }
+
+pub fn err_val(msg: str, v: Value) -> JqError { JqError { msg: msg.clone(), val: v.clone() } }
+
+pub fn Num.lit(f: f64, lit: str) -> Num { Num { f, lit: lit.clone() } }
+pub fn Num.computed(f: f64) -> Num { Num { f, lit: "" } }
+
+pub fn Obj.new() -> Obj {
+    Obj { keys: [], vals: [], idx: Map.new() }
+}
+
+pub fn Obj.len(o: Obj) -> u64 { o.keys.len() }
+
+pub fn Obj.get(o: Obj, key: str) -> Option<Value> {
+    if o.idx.get_cloned(key) is .Some(i) { o.vals.get_cloned(i) } else { .None }
+}
+
+pub fn Obj.has(o: Obj, key: str) -> bool { o.idx.contains(key) }
+
+pub fn Obj.set(mut o: Obj, key: str, move v: Value) {
+    if o.idx.get_cloned(key) is .Some(i) {
+        o.vals[i] = move v
+    } else {
+        o.idx.insert(key.clone(), o.keys.len())
+        o.keys.push(key.clone())
+        o.vals.push(move v)
+    }
+}
+
+pub fn Obj.remove(mut o: Obj, key: str) {
+    if o.idx.get_cloned(key) is .Some(i) {
+        let _ = o.idx.remove(key)
+        let n = o.keys.len()
+        let j = i
+        while j + 1 < n {
+            o.keys[j] = o.keys[j + 1].clone()
+            o.vals[j] = o.vals[j + 1].clone()
+            o.idx.insert(o.keys[j].clone(), j)
+            j += 1
+        }
+        let _ = o.keys.pop() ?? ""
+        let _ = o.vals.pop() ?? .Null
+    }
+}
+
+pub fn v_null() -> Value { .Null }
+pub fn v_bool(b: bool) -> Value { .Bool(b) }
+pub fn v_num(n: Num) -> Value { .Num(n.clone()) }
+pub fn v_f64(f: f64) -> Value { .Num(Num.computed(f)) }
+pub fn v_i64(n: i64) -> Value { .Num(Num.computed(n.to_f64())) }
+pub fn v_str(s: str) -> Value { .Str(s.clone()) }
+pub fn v_arr(xs: Vec<Value>) -> Value { .Arr(xs.clone()) }
+pub fn v_obj(o: Obj) -> Value { .Obj(o.clone()) }
+
+pub fn type_name(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool(_) => "boolean"
+        .Num(_) => "number"
+        .Str(_) => "string"
+        .Arr(_) => "array"
+        .Obj(_) => "object"
+    }
+}
+
+pub fn is_truthy(v: Value) -> bool {
+    match v {
+        .Null => false
+        .Bool(b) => b
+        _ => true
+    }
+}
+
+pub fn as_f64(v: Value) -> f64 fails { JqError } {
+    match v {
+        .Num(n) => n.f
+        _ => fail err("number required")
+    }
+}
+
+pub fn num_of(v: Value) -> Num fails { JqError } {
+    match v {
+        .Num(n) => n.clone()
+        _ => fail err("number required")
+    }
+}
+
+/// jq total order: null < false < true < numbers < strings < arrays < objects.
+pub fn type_rank(v: Value) -> u8 {
+    match v {
+        .Null => 0
+        .Bool(false) => 1
+        .Bool(true) => 2
+        .Num(_) => 3
+        .Str(_) => 4
+        .Arr(_) => 5
+        .Obj(_) => 6
+    }
+}
+
+pub fn values_eq(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b is .Null
+        .Bool(x) => b is .Bool(y) && x == y
+        .Num(x) => b is .Num(y) && x.f == y.f
+        .Str(x) => b is .Str(y) && x == y
+        .Arr(xs) => {
+            if b is .Arr(ys) {
+                if xs.len() != ys.len() { return false }
+                for i in 0..xs.len() {
+                    if !values_eq(xs[i].clone(), ys[i].clone()) { return false }
+                }
+                true
+            } else { false }
+        }
+        .Obj(xo) => {
+            if b is .Obj(yo) {
+                if xo.keys.len() != yo.keys.len() { return false }
+                for i in 0..xo.keys.len() {
+                    let k = xo.keys[i].clone()
+                    if yo.get(k.clone()) is .Some(yv) {
+                        if !values_eq(xo.vals[i].clone(), yv) { return false }
+                    } else { return false }
+                }
+                true
+            } else { false }
+        }
+    }
+}
+
+pub fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+pub fn cmp_str(a: str, b: str) -> Ordering { a.cmp(b) }
+
+pub fn values_cmp(a: Value, b: Value) -> Ordering {
+    let ra = type_rank(a.clone())
+    let rb = type_rank(b.clone())
+    if ra < rb { return .Less }
+    if ra > rb { return .Greater }
+    match a {
+        .Null => .Equal
+        .Bool(_) => .Equal
+        .Num(x) => match b { .Num(y) => cmp_f64(x.f, y.f), _ => .Equal }
+        .Str(x) => match b { .Str(y) => cmp_str(x, y), _ => .Equal }
+        .Arr(xs) => match b {
+            .Arr(ys) => {
+                let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+                for i in 0..n {
+                    let c = values_cmp(xs[i].clone(), ys[i].clone())
+                    if c is .Equal { } else { return c }
+                }
+                if xs.len() < ys.len() { .Less } else if xs.len() > ys.len() { .Greater } else { .Equal }
+            }
+            _ => .Equal
+        }
+        .Obj(xo) => match b {
+            .Obj(yo) => obj_cmp(xo, yo)
+            _ => .Equal
+        }
+    }
+}
+
+priv fn obj_cmp(a: Obj, b: Obj) -> Ordering {
+    let ka = sorted_keys(a.clone())
+    let kb = sorted_keys(b.clone())
+    let n = if ka.len() < kb.len() { ka.len() } else { kb.len() }
+    for i in 0..n {
+        let c = cmp_str(ka[i].clone(), kb[i].clone())
+        if c is .Equal { } else { return c }
+    }
+    if ka.len() < kb.len() { return .Less }
+    if ka.len() > kb.len() { return .Greater }
+    for i in 0..ka.len() {
+        let va = a.get(ka[i].clone()) ?? .Null
+        let vb = b.get(ka[i].clone()) ?? .Null
+        let c = values_cmp(va, vb)
+        if c is .Equal { } else { return c }
+    }
+    .Equal
+}
+
+pub fn sorted_keys(o: Obj) -> Vec<str> {
+    let ks = o.keys.clone()
+    ks.sort()
+    ks
+}
+
+pub fn utf8_len(s: str) -> u64 {
+    let n = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+pub fn utf8_chars(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    while i < s.len() {
+        let start = i
+        i += 1
+        while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+        out.push(s[start..i].clone())
+    }
+    let _ = bytes
+    out
+}
+
+pub fn utf8_slice(s: str, start: i64, end: i64) -> str {
+    let chars = utf8_chars(s)
+    let n = chars.len().to_i64()
+    let a = clamp_slice_bound(start, n, true)
+    let b = clamp_slice_bound(end, n, false)
+    if a >= b { return "" }
+    let out = ""
+    for i in a.to_u64()..b.to_u64() { out.push(chars[i].clone()) }
+    out
+}
+
+pub fn clamp_slice_bound(i: i64, n: i64, is_start: bool) -> i64 {
+    let x = if i < 0 { n + i } else { i }
+    if x < 0 { 0 } else if x > n { n } else { x }
+    let _ = is_start
+    if x < 0 { 0 } else if x > n { n } else { x }
+}
+
+pub fn array_slice(xs: Vec<Value>, start: i64, end: i64) -> Vec<Value> {
+    let n = xs.len().to_i64()
+    let a = if start < 0 { n + start } else { start }
+    let b = if end < 0 { n + end } else { end }
+    let lo = if a < 0 { 0 } else if a > n { n } else { a }
+    let hi = if b < 0 { 0 } else if b > n { n } else { b }
+    if lo >= hi { return [] }
+    xs.slice(lo.to_u64(), hi.to_u64())
+}
+
+pub fn index_array(xs: Vec<Value>, i: i64) -> Value {
+    let n = xs.len().to_i64()
+    let k = if i < 0 { n + i } else { i }
+    if k < 0 || k >= n { .Null } else { xs[k.to_u64()].clone() }
+}
+
+/// jq `contains` (recursive).
+pub fn contains(hay: Value, needle: Value) -> bool fails { JqError } {
+    match hay {
+        .Str(h) => match needle {
+            .Str(n) => h.contains(n)
+            _ => fail err("string and string required for contains")
+        }
+        .Arr(hs) => match needle {
+            .Arr(ns) => {
+                for n in ns {
+                    let found = false
+                    for h in hs {
+                        if contains(h.clone(), n.clone())? { found = true }
+                    }
+                    if !found { return false }
+                }
+                true
+            }
+            _ => fail err("array and array required for contains")
+        }
+        .Obj(ho) => match needle {
+            .Obj(no) => {
+                for i in 0..no.keys.len() {
+                    let k = no.keys[i].clone()
+                    if ho.get(k) is .Some(hv) {
+                        if !contains(hv, no.vals[i].clone())? { return false }
+                    } else { return false }
+                }
+                true
+            }
+            _ => fail err("object and object required for contains")
+        }
+        _ => values_eq(hay, needle)
+    }
+}

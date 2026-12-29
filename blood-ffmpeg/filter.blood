@@ -1,0 +1,216 @@
+/// Simple comma-separated filter chains, e.g. `scale=320:240,format=rgb24`.
+namespace filter
+
+@derive(Copy, Eq)
+pub enum VKind {
+    Scale
+    Crop
+    Format
+}
+
+@derive(Copy, Eq)
+pub enum AKind {
+    Volume
+    Aresample
+    Aformat
+}
+
+@derive(Copy)
+pub struct VFilter {
+    pub kind: VKind
+    pub w: u64
+    pub h: u64
+    pub x: u64
+    pub y: u64
+    pub pix: avutil.PixFmt
+    pub scale_filter: swscale.Filter
+}
+
+@derive(Copy)
+pub struct AFilter {
+    pub kind: AKind
+    pub gain: f64
+    pub rate: u64
+    pub channels: u64
+    pub fmt: avutil.SampleFmt
+}
+
+pub fn parse_vf(spec: str) -> Vec<VFilter> fails { avutil.Error } {
+    let out: Vec<VFilter> = []
+    if spec.is_empty() { return out }
+    for part in spec.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        out.push(parse_one_vf(p)?)
+    }
+    out
+}
+
+pub fn parse_af(spec: str) -> Vec<AFilter> fails { avutil.Error } {
+    let out: Vec<AFilter> = []
+    if spec.is_empty() { return out }
+    for part in spec.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        out.push(parse_one_af(p)?)
+    }
+    out
+}
+
+priv fn split_name(p: str) -> (str, str) {
+    let b: [u8] = p
+    for i in 0..b.len() {
+        if b[i] == '=' {
+            return (std.text.from_utf8_lossy(b[..i]), std.text.from_utf8_lossy(b[i + 1..]))
+        }
+    }
+    (p.clone(), "")
+}
+
+priv fn parse_one_vf(p: str) -> VFilter fails { avutil.Error } {
+    let (name, args) = split_name(p)
+    let n = avutil.lower_ascii(name)
+    if n == "scale" {
+        let (w, h) = parse_wh(args)?
+        VFilter { kind: .Scale, w, h, x: 0, y: 0, pix: .None, scale_filter: parse_scale_flags(args) }
+    } else if n == "crop" {
+        let nums = parse_nums(args)
+        if nums.len() < 2 { fail avutil.invalid(0, "crop args") }
+        let w = nums[0]
+        let h = nums[1]
+        let x = if nums.len() > 2 { nums[2] } else { 0 }
+        let y = if nums.len() > 3 { nums[3] } else { 0 }
+        VFilter { kind: .Crop, w, h, x, y, pix: .None, scale_filter: .Bilinear }
+    } else if n == "format" || n == "pix_fmt" {
+        let pix = avutil.PixFmt.from_name(avutil.lower_ascii(args))
+        if pix is .None { fail avutil.unsupported("format pix_fmt") }
+        VFilter { kind: .Format, w: 0, h: 0, x: 0, y: 0, pix, scale_filter: .Bilinear }
+    } else {
+        fail avutil.unsupported("video filter")
+    }
+}
+
+priv fn parse_one_af(p: str) -> AFilter fails { avutil.Error } {
+    let (name, args) = split_name(p)
+    let n = avutil.lower_ascii(name)
+    if n == "volume" {
+        let g = parse_gain(args)?
+        AFilter { kind: .Volume, gain: g, rate: 0, channels: 0, fmt: .None }
+    } else if n == "aresample" || n == "resample" {
+        let rate = parse_first_u64(args)?
+        AFilter { kind: .Aresample, gain: 1.0, rate, channels: 0, fmt: .None }
+    } else if n == "aformat" || n == "channelmix" || n == "pan" {
+        let ch = parse_channels(args)
+        let fmt = parse_sample_fmt(args)
+        AFilter { kind: .Aformat, gain: 1.0, rate: 0, channels: ch, fmt }
+    } else {
+        fail avutil.unsupported("audio filter")
+    }
+}
+
+priv fn parse_scale_flags(args: str) -> swscale.Filter {
+    let a = avutil.lower_ascii(args)
+    if a.contains("flags=bilinear") || a.contains("bilinear") { return .Bilinear }
+    if a.contains("flags=neighbor") || a.contains("flags=nearest") || a.contains("neighbor") { return .Nearest }
+    .Bicubic
+}
+
+priv fn parse_wh(args: str) -> (u64, u64) fails { avutil.Error } {
+    let nums = parse_nums(args)
+    if nums.len() >= 2 { return (nums[0], nums[1]) }
+    // scale=320x240
+    let b: [u8] = args
+    let xat: Option<u64> = .None
+    for i in 0..b.len() {
+        if b[i] == 'x' || b[i] == 'X' { xat = .Some(i) }
+    }
+    if xat is .Some(i) {
+        let w = std.num.parse_u64(std.text.from_utf8_lossy(b[..i])) ?? { fail avutil.invalid(0, "scale w") }
+        let h = std.num.parse_u64(std.text.from_utf8_lossy(b[i + 1..])) ?? { fail avutil.invalid(0, "scale h") }
+        return (w, h)
+    }
+    fail avutil.invalid(0, "scale args")
+}
+
+priv fn parse_nums(args: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let b: [u8] = args
+    let i = 0
+    while i < b.len() {
+        if b[i] >= '0' && b[i] <= '9' {
+            let v: u64 = 0
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+                v = v * 10 + (b[i] - '0').to_u64()
+                i += 1
+            }
+            out.push(v)
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn parse_first_u64(args: str) -> u64 fails { avutil.Error } {
+    let nums = parse_nums(args)
+    if nums.len() == 0 { fail avutil.invalid(0, "expected number") }
+    nums[0]
+}
+
+priv fn parse_gain(args: str) -> f64 fails { avutil.Error } {
+    let a = args.trim()
+    if a.ends_with("dB") || a.ends_with("db") {
+        let n = a.len()
+        let ab: [u8] = a
+        let body = std.text.from_utf8_lossy(ab[..n - 2])
+        let db = std.num.parse_f64(body) ?? { fail avutil.invalid(0, "volume dB") }
+        return std.f64.pow(10.0, db / 20.0)
+    }
+    std.num.parse_f64(a) ?? { fail avutil.invalid(0, "volume") }
+}
+
+priv fn parse_channels(args: str) -> u64 {
+    let a = avutil.lower_ascii(args)
+    if a.contains("mono") { return 1 }
+    if a.contains("stereo") { return 2 }
+    let nums = parse_nums(args)
+    if nums.len() > 0 && nums[0] <= 8 { return nums[0] }
+    0
+}
+
+priv fn parse_sample_fmt(args: str) -> avutil.SampleFmt {
+    let a = avutil.lower_ascii(args)
+    if a.contains("s16") { return .S16 }
+    if a.contains("s24") { return .S24 }
+    if a.contains("s32") { return .S32 }
+    if a.contains("flt") || a.contains("f32") { return .F32 }
+    if a.contains("u8") { return .U8 }
+    .None
+}
+
+pub fn apply_video(frame: avutil.Frame, chain: Vec<VFilter>) -> avutil.Frame fails { avutil.Error } {
+    let cur = frame.clone()
+    for f in chain {
+        cur = match f.kind {
+            .Scale => swscale.scale(cur, f.w, f.h, f.scale_filter)?
+            .Crop => swscale.crop(cur, f.x, f.y, f.w, f.h)?
+            .Format => swscale.convert(cur, f.pix)?
+        }
+    }
+    move cur
+}
+
+pub fn apply_audio(frame: avutil.Frame, chain: Vec<AFilter>) -> avutil.Frame fails { avutil.Error } {
+    let cur = frame.clone()
+    for f in chain {
+        cur = match f.kind {
+            .Volume => swresample.volume(cur, f.gain)?
+            .Aresample => swresample.resample(cur, f.rate)?
+            .Aformat => {
+                let tmp = if f.channels != 0 { swresample.remix(cur, f.channels)? } else { cur.clone() }
+                if f.fmt is .None { tmp } else { swresample.convert_fmt(tmp, f.fmt)? }
+            }
+        }
+    }
+    move cur
+}

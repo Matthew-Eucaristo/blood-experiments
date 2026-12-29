@@ -1,0 +1,206 @@
+/// RIFF/WAVE and RF64 demuxer, plus PCM muxer for u8/s16le/s24le/s32le/f32le.
+/// Mux writes RF64 automatically when the payload cannot fit in 32-bit RIFF sizes.
+namespace wav
+
+@derive(Copy)
+pub struct Info {
+    pub fmt: avutil.SampleFmt
+    pub codec: avutil.CodecId
+    pub sample_rate: u64
+    pub channels: u64
+    pub bits: u64
+    pub data_off: u64
+    pub data_len: u64
+    pub byte_rate: u64
+    pub rf64: bool
+}
+
+pub fn probe(data: [u8]) -> Info fails { avutil.Error } {
+    if data.len() < 12 { fail avutil.invalid(0, "wav too small") }
+    let rf64 = avutil.eq4(data, 0, 'R', 'F', '6', '4')
+    if !rf64 && !avutil.eq4(data, 0, 'R', 'I', 'F', 'F') { fail avutil.invalid(0, "not RIFF/RF64") }
+    if !avutil.eq4(data, 8, 'W', 'A', 'V', 'E') { fail avutil.invalid(8, "not WAVE") }
+    let r = std.bytes.Reader.new(data)
+    let _ = r.skip(12)
+    let fmt_found = false
+    let data_found = false
+    let audio_format: u16 = 0
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let byte_rate: u32 = 0
+    let bits: u16 = 0
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+    let ds64_data: u64 = 0
+    let saw_ds64 = false
+    while r.remaining() >= 8 {
+        let id = r.take(4) ?? { fail avutil.error(.Eof, r.pos(), "chunk id") }
+        let size32 = (r.u32_le() ?? { fail avutil.error(.Eof, r.pos(), "chunk size") }).to_u64()
+        let payload = r.pos()
+        let size = size32
+        if id[0] == 'd' && id[1] == 's' && id[2] == '6' && id[3] == '4' {
+            if size < 28 { fail avutil.invalid(payload, "ds64 too small") }
+            let _ = r.u64_le() ?? { fail avutil.error(.Eof, payload, "ds64 riff") }
+            ds64_data = r.u64_le() ?? { fail avutil.error(.Eof, payload, "ds64 data") }
+            let _ = r.u64_le() ?? { fail avutil.error(.Eof, payload, "ds64 samples") }
+            let table = (r.u32_le() ?? { fail avutil.error(.Eof, payload, "ds64 table") }).to_u64()
+            saw_ds64 = true
+            let consumed = r.pos() - payload
+            let skip = size - consumed + table * 12
+            if skip > 0 {
+                let _ = r.skip(skip) ?? { fail avutil.error(.Eof, r.pos(), "ds64 table") }
+            }
+        } else if id[0] == 'f' && id[1] == 'm' && id[2] == 't' && id[3] == ' ' {
+            if size < 16 { fail avutil.invalid(payload, "fmt too small") }
+            audio_format = r.u16_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            channels = r.u16_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            sample_rate = r.u32_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            byte_rate = r.u32_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            let _ = r.u16_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            bits = r.u16_le() ?? { fail avutil.error(.Eof, payload, "fmt") }
+            if audio_format == 0xfffe {
+                if size < 40 { fail avutil.invalid(payload, "extensible fmt too small") }
+                let _ = r.u16_le() ?? { fail avutil.error(.Eof, payload, "cbSize") }
+                let _ = r.u16_le() ?? { fail avutil.error(.Eof, payload, "valid bits") }
+                let _ = r.u32_le() ?? { fail avutil.error(.Eof, payload, "channel mask") }
+                audio_format = r.u16_le() ?? { fail avutil.error(.Eof, payload, "subformat") }
+            }
+            fmt_found = true
+            let consumed = r.pos() - payload
+            if size > consumed {
+                let _ = r.skip(size - consumed) ?? { fail avutil.error(.Eof, r.pos(), "fmt extra") }
+            }
+        } else if id[0] == 'd' && id[1] == 'a' && id[2] == 't' && id[3] == 'a' {
+            data_off = payload
+            data_len = if size32 == 0xffffffff && saw_ds64 { ds64_data } else { size32 }
+            data_found = true
+            if payload + data_len > data.len() {
+                data_len = data.len() - payload
+            }
+            let _ = r.skip(std.num.min(data_len, r.remaining()))
+        } else {
+            let _ = r.skip(std.num.min(size, r.remaining())) ?? { fail avutil.error(.Eof, r.pos(), "skip") }
+        }
+        let padded = if id[0] == 'd' && id[1] == 'a' && id[2] == 't' && id[3] == 'a' { data_len } else { size32 }
+        if padded % 2 == 1 && r.remaining() > 0 {
+            let _ = r.skip(1)
+        }
+    }
+    if rf64 && !saw_ds64 { fail avutil.invalid(0, "RF64 missing ds64") }
+    if !fmt_found { fail avutil.invalid(0, "missing fmt") }
+    if !data_found { fail avutil.invalid(0, "missing data") }
+    if channels == 0 || sample_rate == 0 { fail avutil.invalid(0, "bad wav fmt") }
+    let fmt = sample_fmt(audio_format, bits)?
+    Info {
+        fmt
+        codec: pcm.codec_of(fmt)
+        sample_rate: sample_rate.to_u64()
+        channels: channels.to_u64()
+        bits: bits.to_u64()
+        data_off
+        data_len
+        byte_rate: byte_rate.to_u64()
+        rf64
+    }
+}
+
+priv fn sample_fmt(audio_format: u16, bits: u16) -> avutil.SampleFmt fails { avutil.Error } {
+    if audio_format == 1 {
+        match bits {
+            8 => .U8
+            16 => .S16
+            24 => .S24
+            32 => .S32
+            _ => { fail avutil.unsupported("wav bits") }
+        }
+    } else if audio_format == 3 {
+        if bits == 32 { .F32 } else { fail avutil.unsupported("wav float bits") }
+    } else if audio_format == 0xfffe {
+        fail avutil.unsupported("wav extensible subformat missing")
+    } else {
+        fail avutil.unsupported("wav codec")
+    }
+}
+
+pub fn payload(data: [u8], info: Info) -> [u8] fails { avutil.Error } {
+    if info.data_off + info.data_len > data.len() { fail avutil.error(.Eof, info.data_off, "wav data") }
+    data[info.data_off..info.data_off + info.data_len]
+}
+
+pub fn demux_frame(data: [u8]) -> avutil.Frame fails { avutil.Error } {
+    let info = probe(data)?
+    let body = payload(data, info)?
+    pcm.decode_frame(info.fmt, info.sample_rate, info.channels, body, 0)?
+}
+
+pub fn mux(fmt: avutil.SampleFmt, sample_rate: u64, channels: u64, pcm_bytes: [u8]) -> Vec<u8> fails { avutil.Error } {
+    if channels == 0 || sample_rate == 0 { fail avutil.invalid(0, "bad wav params") }
+    let bits = fmt.bytes() * 8
+    if bits == 0 { fail avutil.unsupported("wav sample format") }
+    let audio_format: u16 = if fmt is .F32 { 3 } else { 1 }
+    let block_align = (channels * fmt.bytes()).to_u16()
+    let byte_rate = (sample_rate * channels * fmt.bytes()).to_u32()
+    let data_len = pcm_bytes.len()
+    let pad = data_len % 2
+    let riff_payload = 36 + data_len + pad
+    let use_rf64 = riff_payload > 0xffffffff || data_len > 0xffffffff
+    let out = std.bytes.Bytes.new()
+    if use_rf64 {
+        out.push_bytes(b"RF64")
+        out.push_u32_le(0xffffffff)
+        out.push_bytes(b"WAVE")
+        out.push_bytes(b"ds64")
+        out.push_u32_le(28)
+        let ds64_riff = 72 + data_len + pad
+        out.push_u64_le(ds64_riff)
+        out.push_u64_le(data_len)
+        let samples = if channels == 0 || fmt.bytes() == 0 { 0 } else { data_len / (channels * fmt.bytes()) }
+        out.push_u64_le(samples)
+        out.push_u32_le(0)
+    } else {
+        out.push_bytes(b"RIFF")
+        out.push_u32_le(riff_payload.to_u32())
+        out.push_bytes(b"WAVE")
+    }
+    out.push_bytes(b"fmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(audio_format)
+    out.push_u16_le(channels.to_u16())
+    out.push_u32_le(sample_rate.to_u32())
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(block_align)
+    out.push_u16_le(bits.to_u16())
+    out.push_bytes(b"data")
+    if use_rf64 { out.push_u32_le(0xffffffff) } else { out.push_u32_le(data_len.to_u32()) }
+    out.push_bytes(pcm_bytes)
+    if pad == 1 { out.push_byte(0) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn format_info(data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let info = probe(data)?
+    let bps = info.fmt.bytes()
+    let samples = if info.channels == 0 || bps == 0 { 0 } else { info.data_len / (bps * info.channels) }
+    let dur = if info.sample_rate == 0 { 0 } else { (samples * 1_000_000 / info.sample_rate).to_i64() }
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Audio
+        codec: info.codec
+        sample_fmt: info.fmt
+        pix_fmt: .None
+        sample_rate: info.sample_rate
+        channels: info.channels
+        width: 0
+        height: 0
+        duration_ts: samples.to_i64()
+        time_base: avutil.Rational.make(1, info.sample_rate.to_i64())
+        bit_rate: info.byte_rate * 8
+        extra: []
+    }
+    avutil.FormatInfo {
+        format: .Wav
+        duration_us: dur
+        bit_rate: info.byte_rate * 8
+        streams: [stream]
+    }
+}

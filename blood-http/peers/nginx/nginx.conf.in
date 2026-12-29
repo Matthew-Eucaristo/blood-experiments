@@ -1,0 +1,61 @@
+worker_processes @WORKERS@;
+daemon off;
+master_process on;
+pid @PID@;
+error_log @ERRORLOG@ crit;
+worker_rlimit_nofile 65535;
+
+events {
+    worker_connections 8192;
+    multi_accept on;
+}
+
+http {
+    js_path "@JSPATH@";
+    js_import handlers from handlers.js;
+    access_log off;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 75s;
+    keepalive_requests 100000;
+    client_max_body_size 1m;
+    client_header_timeout 10s;
+    client_body_timeout 10s;
+    reset_timedout_connection on;
+    server_tokens off;
+    default_type application/octet-stream;
+
+    server {
+        listen 127.0.0.1:@PORT@ reuseport;
+        server_name localhost;
+
+        location = /plaintext {
+            default_type "text/plain; charset=utf-8";
+            return 200 "Hello, World!";
+        }
+        location = /json {
+            js_content handlers.json;
+        }
+        location = /echo {
+            js_content handlers.echo;
+        }
+        location = /cpu {
+            js_content handlers.cpu;
+        }
+        location = /healthz {
+            js_content handlers.healthz;
+        }
+        location /static/ {
+            alias @ROOT@/static/;
+            types {
+                text/plain txt;
+                application/octet-stream bin;
+            }
+            default_type application/octet-stream;
+        }
+        location / {
+            default_type text/plain;
+            return 404 "not found\n";
+        }
+    }
+}

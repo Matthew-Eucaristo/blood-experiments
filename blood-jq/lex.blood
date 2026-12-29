@@ -1,0 +1,291 @@
+namespace blood_jq
+
+pub enum Tok {
+    Eof
+    Ident(str)
+    Var(str)
+    Num(Num)
+    Str(str)
+    FieldDot(str)
+    DotQuote(str)
+    Dot
+    DotDot
+    LBrack
+    RBrack
+    LBrace
+    RBrace
+    LParen
+    RParen
+    Pipe
+    Comma
+    Colon
+    Semi
+    Question
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    EqEq
+    NotEq
+    Lt
+    Le
+    Gt
+    Ge
+    Alt
+    Assign
+}
+
+pub struct LexError {
+    msg: str
+    at: u64
+}
+
+pub struct Lexer {
+    src: str
+    pos: u64
+}
+
+pub fn LexError.fmt(e: LexError) -> str {
+    "filter lex error at ${e.at}: ${e.msg}"
+}
+
+priv fn lerr(lx: Lexer, msg: str) -> LexError { LexError { msg: msg.clone(), at: lx.pos } }
+
+priv fn lpeek(lx: Lexer) -> u8 {
+    if lx.pos < lx.src.len() { lx.src.byte(lx.pos) } else { 0 }
+}
+
+priv fn lpeek2(lx: Lexer) -> u8 {
+    if lx.pos + 1 < lx.src.len() { lx.src.byte(lx.pos + 1) } else { 0 }
+}
+
+priv fn lbump(mut lx: Lexer) {
+    if lx.pos < lx.src.len() { lx.pos += 1 }
+}
+
+priv fn lskip(mut lx: Lexer) {
+    while lx.pos < lx.src.len() {
+        let c = lpeek(lx)
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { lx.pos += 1 }
+        else if c == '#' {
+            while lx.pos < lx.src.len() && lpeek(lx) != '\n' { lx.pos += 1 }
+        } else { break }
+    }
+}
+
+priv fn is_ident_start(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+priv fn is_ident(c: u8) -> bool {
+    is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+pub fn lex_all(src: str) -> Vec<Tok> fails { LexError } {
+    let lx = Lexer { src: src.clone(), pos: 0 }
+    let out: Vec<Tok> = []
+    while true {
+        lskip(mut lx)
+        if lx.pos >= lx.src.len() {
+            out.push(.Eof)
+            return out
+        }
+        out.push(lex_one(mut lx)?)
+    }
+    out
+}
+
+priv fn lex_one(mut lx: Lexer) -> Tok fails { LexError } {
+    let c = lpeek(lx)
+    if c == '.' {
+        lbump(mut lx)
+        if lpeek(lx) == '.' {
+            lbump(mut lx)
+            return .DotDot
+        }
+        // `.foo` / `."foo"` only when the next byte is adjacent (no whitespace).
+        if is_ident_start(lpeek(lx)) {
+            let start = lx.pos
+            while is_ident(lpeek(lx)) { lbump(mut lx) }
+            return .FieldDot(lx.src[start..lx.pos].clone())
+        }
+        if lpeek(lx) == '"' {
+            return .DotQuote(lex_string(mut lx)?)
+        }
+        return .Dot
+    }
+    if c == '[' { lbump(mut lx); return .LBrack }
+    if c == ']' { lbump(mut lx); return .RBrack }
+    if c == '{' { lbump(mut lx); return .LBrace }
+    if c == '}' { lbump(mut lx); return .RBrace }
+    if c == '(' { lbump(mut lx); return .LParen }
+    if c == ')' { lbump(mut lx); return .RParen }
+    if c == '|' { lbump(mut lx); return .Pipe }
+    if c == ',' { lbump(mut lx); return .Comma }
+    if c == ':' { lbump(mut lx); return .Colon }
+    if c == ';' { lbump(mut lx); return .Semi }
+    if c == '?' { lbump(mut lx); return .Question }
+    if c == '+' { lbump(mut lx); return .Plus }
+    if c == '-' { lbump(mut lx); return .Minus }
+    if c == '*' { lbump(mut lx); return .Star }
+    if c == '%' { lbump(mut lx); return .Percent }
+    if c == '/' {
+        lbump(mut lx)
+        if lpeek(lx) == '/' {
+            lbump(mut lx)
+            return .Alt
+        }
+        return .Slash
+    }
+    if c == '=' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .EqEq }
+        return .Assign
+    }
+    if c == '!' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .NotEq }
+        fail lerr(lx, "unexpected '!'")
+    }
+    if c == '<' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .Le }
+        return .Lt
+    }
+    if c == '>' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .Ge }
+        return .Gt
+    }
+    if c == '$' {
+        lbump(mut lx)
+        if !is_ident_start(lpeek(lx)) { fail lerr(lx, "expected variable name") }
+        let start = lx.pos
+        while is_ident(lpeek(lx)) { lbump(mut lx) }
+        return .Var(lx.src[start..lx.pos].clone())
+    }
+    if c == '"' { return .Str(lex_string(mut lx)?) }
+    if c >= '0' && c <= '9' { return lex_number(mut lx) }
+    if is_ident_start(c) {
+        let start = lx.pos
+        while is_ident(lpeek(lx)) { lbump(mut lx) }
+        return .Ident(lx.src[start..lx.pos].clone())
+    }
+    fail lerr(lx, "unexpected character")
+}
+
+priv fn lex_number(mut lx: Lexer) -> Tok {
+    let start = lx.pos
+    while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    if lpeek(lx) == '.' && lpeek2(lx) >= '0' && lpeek2(lx) <= '9' {
+        lbump(mut lx)
+        while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    }
+    if lpeek(lx) == 'e' || lpeek(lx) == 'E' {
+        lbump(mut lx)
+        if lpeek(lx) == '+' || lpeek(lx) == '-' { lbump(mut lx) }
+        while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    }
+    let lit = lx.src[start..lx.pos].clone()
+    let f = std.num.parse_f64(lit) catch { _ => 0.0 }
+    .Num(Num.lit(f, reprint_literal(lit)))
+}
+
+priv fn lex_hex4(mut lx: Lexer) -> u32 fails { LexError } {
+    let v: u32 = 0
+    for _ in 0..4 {
+        let c = lpeek(lx)
+        let d: u32 = 0
+        if c >= '0' && c <= '9' { d = (c - '0').to_u32() }
+        else if c >= 'a' && c <= 'f' { d = (c - 'a').to_u32() + 10 }
+        else if c >= 'A' && c <= 'F' { d = (c - 'A').to_u32() + 10 }
+        else { fail lerr(lx, "invalid \\u escape") }
+        v = (v << 4) | d
+        lbump(mut lx)
+    }
+    v
+}
+
+priv fn lex_string(mut lx: Lexer) -> str fails { LexError } {
+    lbump(mut lx)
+    let buf = std.bytes.Bytes.new()
+    while true {
+        if lx.pos >= lx.src.len() { fail lerr(lx, "unterminated string") }
+        let c = lpeek(lx)
+        if c == '"' {
+            lbump(mut lx)
+            return buf.to_str() catch { _ => fail lerr(lx, "invalid UTF-8") }
+        }
+        if c == '\\' {
+            lbump(mut lx)
+            if lx.pos >= lx.src.len() { fail lerr(lx, "unterminated escape") }
+            let e = lpeek(lx)
+            lbump(mut lx)
+            if e == '"' { buf.push_byte('"') }
+            else if e == '\\' { buf.push_byte('\\') }
+            else if e == '/' { buf.push_byte('/') }
+            else if e == 'b' { buf.push_byte(8) }
+            else if e == 'f' { buf.push_byte(12) }
+            else if e == 'n' { buf.push_byte('\n') }
+            else if e == 'r' { buf.push_byte('\r') }
+            else if e == 't' { buf.push_byte('\t') }
+            else if e == 'u' {
+                let u = lex_hex4(mut lx)?
+                if u >= 0xD800 && u <= 0xDBFF {
+                    if lpeek(lx) != '\\' { fail lerr(lx, "unpaired surrogate") }
+                    lbump(mut lx)
+                    if lpeek(lx) != 'u' { fail lerr(lx, "unpaired surrogate") }
+                    lbump(mut lx)
+                    let lo = lex_hex4(mut lx)?
+                    if lo < 0xDC00 || lo > 0xDFFF { fail lerr(lx, "invalid low surrogate") }
+                    buf.push_scalar(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00))
+                } else if u >= 0xDC00 && u <= 0xDFFF {
+                    fail lerr(lx, "unpaired low surrogate")
+                } else { buf.push_scalar(u) }
+            } else { fail lerr(lx, "invalid escape") }
+        } else {
+            buf.push_byte(c)
+            lbump(mut lx)
+        }
+    }
+    ""
+}
+
+pub fn tok_name(t: Tok) -> str {
+    match t {
+        .Eof => "eof"
+        .Ident(s) => s.clone()
+        .Var(_) => "$"
+        .Num(_) => "number"
+        .Str(_) => "string"
+        .FieldDot(s) => ".${s}"
+        .DotQuote(_) => ".\""
+        .Dot => "."
+        .DotDot => ".."
+        .LBrack => "["
+        .RBrack => "]"
+        .LBrace => "{"
+        .RBrace => "}"
+        .LParen => "("
+        .RParen => ")"
+        .Pipe => "|"
+        .Comma => ","
+        .Colon => ":"
+        .Semi => ";"
+        .Question => "?"
+        .Plus => "+"
+        .Minus => "-"
+        .Star => "*"
+        .Slash => "/"
+        .Percent => "%"
+        .EqEq => "=="
+        .NotEq => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        .Alt => "//"
+        .Assign => "="
+    }
+}

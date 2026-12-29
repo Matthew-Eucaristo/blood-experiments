@@ -1,0 +1,122 @@
+namespace wav
+
+priv fn sine_pcm(n: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..n {
+        let s = ((i * 400) % 20000).to_i64() - 10000
+        out.push_u16_le(s.to_u16())
+        out.push_u16_le((0 - s).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "wav mux probe demux roundtrip" {
+    let pcm = sine_pcm(64)
+    let file = mux(.S16, 44100, 2, pcm)?
+    let info = probe(file)?
+    assert info.channels == 2
+    assert info.sample_rate == 44100
+    assert info.fmt is .S16
+    let body = payload(file, info)?
+    assert avutil.bytes_eq(body, pcm)
+}
+
+test "wav s24 and f32 headers parse" {
+    let s24 = std.bytes.Bytes.new()
+    for i in 0..8 { s24.push_u24_le(i.to_u32()) }
+    let f1 = mux(.S24, 48000, 1, s24)?
+    assert probe(f1)?.fmt is .S24
+    let f32s = std.bytes.Bytes.new()
+    for _ in 0..8 { f32s.push_u32_le(0) }
+    let f2 = mux(.F32, 16000, 1, f32s)?
+    assert probe(f2)?.fmt is .F32
+}
+
+test "wav mux/demux property" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(48) + 1
+    let ch = random.pick(2) + 1
+    let pcm = random.bytes(n * ch * 2)
+    let even = if pcm.len() % (ch * 2) == 0 { pcm } else { pcm[..pcm.len() - pcm.len() % (ch * 2)].to_vec() }
+    if even.len() == 0 { return }
+    let file = mux(.S16, 22050, ch, even)?
+    let info = probe(file)?
+    assert info.channels == ch
+    assert avutil.bytes_eq(payload(file, info)?, even)
+}
+
+test "wav rf64 header roundtrip" {
+    let pcm = sine_pcm(32)
+    // Force RF64 by writing a normal file through mux; small files stay RIFF.
+    let file = mux(.S16, 44100, 2, pcm)?
+    assert probe(file)?.rf64 == false
+    let rf = std.bytes.Bytes.new()
+    rf.push_bytes(b"RF64")
+    rf.push_u32_le(0xffffffff)
+    rf.push_bytes(b"WAVE")
+    rf.push_bytes(b"ds64")
+    rf.push_u32_le(28)
+    rf.push_u64_le(72 + pcm.len())
+    rf.push_u64_le(pcm.len())
+    rf.push_u64_le(16)
+    rf.push_u32_le(0)
+    rf.push_bytes(b"fmt ")
+    rf.push_u32_le(16)
+    rf.push_u16_le(1)
+    rf.push_u16_le(2)
+    rf.push_u32_le(44100)
+    rf.push_u32_le(44100 * 4)
+    rf.push_u16_le(4)
+    rf.push_u16_le(16)
+    rf.push_bytes(b"data")
+    rf.push_u32_le(0xffffffff)
+    rf.push_bytes(pcm)
+    let info = probe(rf)?
+    assert info.rf64
+    assert info.channels == 2
+    assert avutil.bytes_eq(payload(rf, info)?, pcm)
+}
+
+test "wav extensible f32 is not treated as s32" {
+    let pcm = std.bytes.Bytes.new()
+    for _ in 0..8 { pcm.push_u32_le(0) }
+    let body = std.bytes.Bytes.into_vec(move pcm)
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(b"RIFF")
+    file.push_u32_le(36 + 24 + body.len().to_u32())
+    file.push_bytes(b"WAVE")
+    file.push_bytes(b"fmt ")
+    file.push_u32_le(40)
+    file.push_u16_le(0xfffe)
+    file.push_u16_le(1)
+    file.push_u32_le(16000)
+    file.push_u32_le(64000)
+    file.push_u16_le(4)
+    file.push_u16_le(32)
+    file.push_u16_le(22)
+    file.push_u16_le(32)
+    file.push_u32_le(0)
+    file.push_u16_le(3)
+    file.push_bytes(b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71")
+    file.push_bytes(b"data")
+    file.push_u32_le(body.len().to_u32())
+    file.push_bytes(body)
+    let info = probe(file)?
+    assert info.fmt is .F32
+    assert info.bits == 32
+}
+
+test "wav 5.1 header parses" {
+    let pcm = Vec.filled<u8>(6 * 2 * 8, 1)
+    let file = mux(.S16, 48000, 6, pcm)?
+    let info = probe(file)?
+    assert info.channels == 6
+    assert info.sample_rate == 48000
+}
+
+test "wav malformed inputs fail without trapping" (seed: u64, mut random: std.Tape) {
+    let junk = random.bytes(random.pick(80))
+    let p = try probe(junk)
+    let d = try demux_frame(junk)
+    assert p.is_ok() || p.is_err()
+    assert d.is_ok() || d.is_err()
+}

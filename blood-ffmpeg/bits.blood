@@ -1,0 +1,97 @@
+/// MSB-first bit reader used by FLAC and similar codecs.
+namespace bits
+
+@derive(Copy)
+pub struct Reader {
+    pub at: u64
+}
+
+pub fn Reader.new() -> Reader { Reader { at: 0 } }
+
+pub fn Reader.remaining_bits(r: Reader, data: [u8]) -> u64 {
+    let total = data.len() * 8
+    if r.at >= total { 0 } else { total - r.at }
+}
+
+pub fn read(data: [u8], mut r: Reader, n: u64) -> u64 fails { avutil.Error } {
+    if n > 64 { fail avutil.invalid(r.at, "bit read too wide") }
+    if r.at + n > data.len() * 8 { fail avutil.error(.Eof, r.at, "truncated bits") }
+    let v: u64 = 0
+    for _ in 0..n {
+        let byte = data[r.at / 8]
+        let shift = 7 - (r.at % 8)
+        v = (v << 1) | ((byte.to_u64() >> shift) & 1)
+        r.at += 1
+    }
+    v
+}
+
+pub fn read_signed(data: [u8], mut r: Reader, n: u64) -> i64 fails { avutil.Error } {
+    if n == 0 { return 0 }
+    let u = read(data, mut r, n)?
+    let sign = 1u64 << (n - 1)
+    if u & sign != 0 {
+        (u | (~0u64 << n)).to_i64()
+    } else {
+        u.to_i64()
+    }
+}
+
+pub fn read_unary(data: [u8], mut r: Reader) -> u64 fails { avutil.Error } {
+    let n: u64 = 0
+    loop {
+        if r.at >= data.len() * 8 { fail avutil.error(.Eof, r.at, "truncated unary") }
+        let bit = read(data, mut r, 1)?
+        if bit == 1 { break n }
+        n += 1
+        if n > 1_000_000 { fail avutil.invalid(r.at, "unary overflow") }
+        continue
+    }
+}
+
+pub fn align(mut r: Reader) {
+    let rem = r.at % 8
+    if rem != 0 { r.at += 8 - rem }
+}
+
+pub fn skip(data: [u8], mut r: Reader, n: u64) fails { avutil.Error } {
+    if r.at + n > data.len() * 8 { fail avutil.error(.Eof, r.at, "truncated skip") }
+    r.at += n
+}
+
+/// Growable MSB-first bit writer.
+pub struct Writer {
+    pub bytes: std.bytes.Bytes
+    pub acc: u64
+    pub n: u64
+}
+
+pub fn Writer.new() -> Writer {
+    Writer { bytes: std.bytes.Bytes.new(), acc: 0, n: 0 }
+}
+
+pub fn Writer.write(mut w: Writer, value: u64, nbits: u64) {
+    if nbits == 0 { return }
+    w.acc = (w.acc << nbits) | (value & ((1u64 << nbits) - 1))
+    w.n += nbits
+    while w.n >= 8 {
+        w.n -= 8
+        w.bytes.push_byte(((w.acc >> w.n) & 0xff).to_u8())
+    }
+}
+
+pub fn Writer.write_unary(mut w: Writer, q: u64) {
+    for _ in 0..q { w.write(0, 1) }
+    w.write(1, 1)
+}
+
+pub fn Writer.align(mut w: Writer) {
+    if w.n != 0 {
+        w.write(0, 8 - w.n)
+    }
+}
+
+pub fn Writer.finish(move w: Writer) -> Vec<u8> {
+    w.align()
+    std.bytes.Bytes.into_vec(move w.bytes)
+}

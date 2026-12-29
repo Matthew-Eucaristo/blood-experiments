@@ -1,0 +1,133 @@
+namespace blood_http
+
+pub const MAX_STATIC_BYTES: u64 = 8388608
+
+pub fn percent_decode(path: str) -> Option<str> {
+    let b: [u8] = path
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '%' {
+            if i + 2 >= b.len() {
+                return .None
+            }
+            let hi = hex_val(b[i + 1])
+            let lo = hex_val(b[i + 2])
+            if hi > 15 || lo > 15 {
+                return .None
+            }
+            let v = hi * 16 + lo
+            if v == 0 {
+                return .None
+            }
+            out.push_byte(v)
+            i += 3
+        } else {
+            if c == 0 {
+                return .None
+            }
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    try {
+        .Some(out.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' {
+        b - '0'
+    } else if b >= 'a' && b <= 'f' {
+        b - 'a' + 10
+    } else if b >= 'A' && b <= 'F' {
+        b - 'A' + 10
+    } else {
+        255
+    }
+}
+
+/// Resolve a URL path under `root`. Rejects traversal, absolute escapes, and empty roots.
+pub fn safe_join(root: str, url_path: str) -> Option<str> {
+    let decoded = match percent_decode(url_path) {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    if decoded.contains("\\") {
+        return .None
+    }
+    let rel = if decoded.starts_with("/") { decoded[1..].clone() } else { decoded.clone() }
+    let parts = rel.split("/")
+    let clean: Vec<str> = []
+    for p in parts {
+        if p.is_empty() || p == "." {
+            continue
+        }
+        if p == ".." {
+            return .None
+        }
+        clean.push(p.clone())
+    }
+    if clean.is_empty() {
+        return .None
+    }
+    let joined = std.path.join(root, std.text.join(clean, "/"))
+    let norm_root = std.path.normalize(root)
+    let norm = std.path.normalize(joined)
+    if norm == norm_root {
+        return .None
+    }
+    let prefix = if norm_root.ends_with("/") { norm_root.clone() } else { "$norm_root/" }
+    if !norm.starts_with(prefix) {
+        return .None
+    }
+    .Some(norm)
+}
+
+pub fn mime_of(path: str) -> str {
+    if path.ends_with(".html") || path.ends_with(".htm") {
+        "text/html; charset=utf-8"
+    } else if path.ends_with(".txt") {
+        "text/plain; charset=utf-8"
+    } else if path.ends_with(".json") {
+        "application/json"
+    } else if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if path.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if path.ends_with(".bin") {
+        "application/octet-stream"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+pub fn read_static(root: str, url_path: str) -> Option<(Vec<u8>, str)> needs { std.sys.Fs } {
+    let path = match safe_join(root, url_path) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let present = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !present {
+        return .None
+    }
+    let data = try {
+        std.sys.Fs.read_regular_bounded(path, MAX_STATIC_BYTES)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some((data.into_vec(), mime_of(path)))
+}

@@ -1,0 +1,48 @@
+namespace blood_http
+
+test "cpu mix is deterministic" {
+    assert cpu_mix(0) == 1
+    assert cpu_mix(1) == 270369
+    assert cpu_mix(25000) == 1014504796
+    let a = cpu_mix(25000)
+    let b = cpu_mix(25000)
+    assert a == b
+}
+
+test "plaintext handler returns the benchmark body" {
+    provide { std.sys.MemFs } {
+        let req = Request {
+            method: .Get,
+            target: "/plaintext",
+            path: "/plaintext",
+            query: "",
+            minor: 1,
+            headers: [],
+            body: [],
+            keep_alive: true,
+            head_only: false,
+        }
+        let r = handle(req, "public")
+        assert r.status == 200
+        assert (std.bytes.to_str(r.body) ?? "") == "Hello, World!"
+    }
+}
+
+test "json handler serializes the message field" {
+    provide { std.sys.MemFs } {
+        let req = Request {
+            method: .Get,
+            target: "/json",
+            path: "/json",
+            query: "",
+            minor: 1,
+            headers: [],
+            body: [],
+            keep_alive: true,
+            head_only: false,
+        }
+        let r = handle(req, "public")
+        assert r.status == 200
+        assert (std.bytes.to_str(r.body) ?? "") == "{\"message\":\"Hello, World!\"}"
+    }
+}

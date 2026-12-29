@@ -1,0 +1,22 @@
+namespace avutil
+
+test "crc32 of 123456789 matches PNG/gzip vector" {
+    assert crc32(b"123456789") == 0xcbf43926
+}
+
+test "sample and pixel format names roundtrip" {
+    assert SampleFmt.from_name("s16le") is .S16
+    assert PixFmt.from_name("yuv420p") is .Yuv420p
+    assert PixFmt.frame_bytes(.Rgb24, 4, 2)? == 24
+    assert PixFmt.frame_bytes(.Yuv420p, 4, 2)? == 12
+}
+
+test "psnr of identical buffers is high" {
+    let a: Vec<u8> = [1, 2, 3, 4]
+    assert psnr_u8(a, a) == 99.0
+}
+
+test "extension and lowercase helpers" {
+    assert extension("dir/file.WAV") == "WAV"
+    assert lower_ascii("AbC") == "abc"
+}

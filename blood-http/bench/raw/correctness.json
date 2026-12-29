@@ -1,0 +1,152 @@
+[
+  {
+    "server": "blood",
+    "case": "plaintext",
+    "ok": true
+  },
+  {
+    "server": "blood",
+    "case": "json",
+    "ok": true
+  },
+  {
+    "server": "blood",
+    "case": "echo",
+    "ok": true
+  },
+  {
+    "server": "blood",
+    "case": "cpu",
+    "ok": true
+  },
+  {
+    "server": "blood",
+    "case": "small",
+    "ok": true
+  },
+  {
+    "server": "blood",
+    "case": "large",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "plaintext",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "json",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "echo",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "cpu",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "small",
+    "ok": true
+  },
+  {
+    "server": "nginx",
+    "case": "large",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "plaintext",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "json",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "echo",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "cpu",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "small",
+    "ok": true
+  },
+  {
+    "server": "go",
+    "case": "large",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "plaintext",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "json",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "echo",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "cpu",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "small",
+    "ok": true
+  },
+  {
+    "server": "node",
+    "case": "large",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "plaintext",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "json",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "echo",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "cpu",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "small",
+    "ok": true
+  },
+  {
+    "server": "rust",
+    "case": "large",
+    "ok": true
+  }
+]

@@ -1,0 +1,172 @@
+/// YUV4MPEG2 raw video demuxer and muxer.
+namespace y4m
+
+@derive(Copy)
+pub struct Info {
+    pub width: u64
+    pub height: u64
+    pub fps_num: u64
+    pub fps_den: u64
+    pub pix: avutil.PixFmt
+    pub header_len: u64
+    pub frame_bytes: u64
+    pub frame_count: u64
+}
+
+pub fn probe(data: [u8]) -> Info fails { avutil.Error } {
+    if data.len() < 10 { fail avutil.invalid(0, "y4m too small") }
+    if !avutil.starts_with(data, b"YUV4MPEG2") { fail avutil.invalid(0, "not y4m") }
+    let nl = find_nl(data, 0)?
+    let header = data[9..nl]
+    let width = parse_tag_u64(header, 'W') ?? { fail avutil.invalid(0, "y4m W") }
+    let height = parse_tag_u64(header, 'H') ?? { fail avutil.invalid(0, "y4m H") }
+    let (fps_num, fps_den) = parse_ratio(header, 'F') ?? (25, 1)
+    let pix = parse_c(header)
+    let frame_bytes = avutil.PixFmt.frame_bytes(pix, width, height)?
+    let off = nl + 1
+    let frames: u64 = 0
+    while off < data.len() {
+        if off + 5 > data.len() { break }
+        if !(data[off] == 'F' && data[off + 1] == 'R' && data[off + 2] == 'A' && data[off + 3] == 'M' && data[off + 4] == 'E') {
+            fail avutil.invalid(off, "expected FRAME")
+        }
+        let fnl = find_nl(data, off)?
+        off = fnl + 1
+        if off + frame_bytes > data.len() { fail avutil.error(.Eof, off, "truncated y4m frame") }
+        off += frame_bytes
+        frames += 1
+    }
+    Info { width, height, fps_num, fps_den, pix, header_len: nl + 1, frame_bytes, frame_count: frames }
+}
+
+priv fn find_nl(data: [u8], from: u64) -> u64 fails { avutil.Error } {
+    let i = from
+    while i < data.len() {
+        if data[i] == '\n' { return i }
+        i += 1
+    }
+    fail avutil.error(.Eof, from, "missing newline")
+}
+
+priv fn parse_tag_u64(header: [u8], tag: u8) -> Option<u64> {
+    let i = 0
+    while i < header.len() {
+        if header[i] == tag {
+            let j = i + 1
+            let v: u64 = 0
+            let any = false
+            while j < header.len() && header[j] >= '0' && header[j] <= '9' {
+                v = v * 10 + (header[j] - '0').to_u64()
+                j += 1
+                any = true
+            }
+            if any { return .Some(v) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_ratio(header: [u8], tag: u8) -> Option<(u64, u64)> {
+    let i = 0
+    while i < header.len() {
+        if header[i] == tag {
+            let j = i + 1
+            let a: u64 = 0
+            let b: u64 = 0
+            while j < header.len() && header[j] >= '0' && header[j] <= '9' {
+                a = a * 10 + (header[j] - '0').to_u64()
+                j += 1
+            }
+            if j < header.len() && header[j] == ':' {
+                j += 1
+                while j < header.len() && header[j] >= '0' && header[j] <= '9' {
+                    b = b * 10 + (header[j] - '0').to_u64()
+                    j += 1
+                }
+                if b == 0 { b = 1 }
+                return .Some((a, b))
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_c(header: [u8]) -> avutil.PixFmt {
+    let i = 0
+    while i < header.len() {
+        if header[i] == 'C' {
+            let rest = header[i + 1..]
+            if starts(rest, b"mono") { return .Gray8 }
+            if starts(rest, b"444") { return .Yuv444p }
+            return .Yuv420p
+        }
+        i += 1
+    }
+    .Yuv420p
+}
+
+priv fn starts(data: [u8], p: [u8]) -> bool {
+    if data.len() < p.len() { return false }
+    for i in 0..p.len() {
+        if data[i] != p[i] { return false }
+    }
+    true
+}
+
+pub fn frame_at(data: [u8], info: Info, index: u64) -> avutil.Frame fails { avutil.Error } {
+    if index >= info.frame_count { fail avutil.error(.Eof, index, "no such frame") }
+    let off = info.header_len
+    for _ in 0..index {
+        let fnl = find_nl(data, off)?
+        off = fnl + 1 + info.frame_bytes
+    }
+    let fnl = find_nl(data, off)?
+    off = fnl + 1
+    let payload = data[off..off + info.frame_bytes].to_vec()
+    let f = avutil.Frame.video(info.pix, info.width, info.height, move payload)
+    f.pts = index.to_i64()
+    f
+}
+
+pub fn mux(width: u64, height: u64, fps_num: u64, fps_den: u64, pix: avutil.PixFmt, frames: Vec<avutil.Frame>) -> Vec<u8> fails { avutil.Error } {
+    let c = match pix {
+        .Gray8 => "mono"
+        .Yuv444p => "444"
+        .Yuv420p => "420jpeg"
+        _ => { fail avutil.unsupported("y4m pixel format") }
+    }
+    let den = if fps_den == 0 { 1 } else { fps_den }
+    let num = if fps_num == 0 { 25 } else { fps_num }
+    let out = std.bytes.Bytes.new()
+    out.push_str("YUV4MPEG2 W${width} H${height} F${num}:${den} Ip A1:1 C$c\n")
+    let expect = avutil.PixFmt.frame_bytes(pix, width, height)?
+    for fr in frames {
+        if fr.data.len() != expect { fail avutil.invalid(0, "y4m frame size") }
+        out.push_str("FRAME\n")
+        out.push_bytes(fr.data)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn format_info(data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let info = probe(data)?
+    let dur = if info.fps_num == 0 { 0 } else { (info.frame_count * info.fps_den * 1_000_000 / info.fps_num).to_i64() }
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Video
+        codec: .Rawvideo
+        sample_fmt: .None
+        pix_fmt: info.pix
+        sample_rate: 0
+        channels: 0
+        width: info.width
+        height: info.height
+        duration_ts: info.frame_count.to_i64()
+        time_base: avutil.Rational.make(info.fps_den.to_i64(), info.fps_num.to_i64())
+        bit_rate: 0
+        extra: []
+    }
+    avutil.FormatInfo { format: .Y4m, duration_us: dur, bit_rate: 0, streams: [stream] }
+}

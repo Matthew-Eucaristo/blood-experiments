@@ -1,0 +1,416 @@
+/// Shared media types, errors, checksums and rational arithmetic.
+namespace avutil
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    InvalidData
+    Unsupported
+    Eof
+    Overflow
+    Filter
+    Io
+}
+
+@derive(Show)
+pub struct Error {
+    pub kind: Kind
+    pub at: u64
+    pub msg: str
+}
+
+pub fn error(kind: Kind, at: u64, move msg: str) -> Error {
+    Error { kind, at, msg }
+}
+
+pub fn invalid(at: u64, msg: str) -> Error {
+    error(.InvalidData, at, msg.clone())
+}
+
+pub fn unsupported(msg: str) -> Error {
+    error(.Unsupported, 0, msg.clone())
+}
+
+@derive(Copy, Eq, Show)
+pub enum MediaType {
+    Audio
+    Video
+    Image
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum SampleFmt {
+    U8
+    S16
+    S24
+    S32
+    F32
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum PixFmt {
+    Gray8
+    Rgb24
+    Rgba
+    Yuv420p
+    Yuv444p
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum CodecId {
+    PcmU8
+    PcmS16le
+    PcmS24le
+    PcmS32le
+    PcmF32le
+    Flac
+    Png
+    Rawvideo
+    Mjpeg
+    H264
+    Aac
+    Mp3
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum FormatId {
+    Wav
+    Y4m
+    Flac
+    Png
+    RawPcm
+    RawVideo
+    Mp4
+    Mov
+    Ogg
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rational {
+    pub num: i64
+    pub den: i64
+}
+
+pub fn Rational.zero() -> Rational { Rational { num: 0, den: 1 } }
+
+pub fn Rational.make(num: i64, den: i64) -> Rational {
+    if den == 0 { Rational { num, den: 1 } } else { Rational { num, den } }
+}
+
+pub fn SampleFmt.bytes(f: SampleFmt) -> u64 {
+    match f {
+        .U8 => 1
+        .S16 => 2
+        .S24 => 3
+        .S32 => 4
+        .F32 => 4
+        .None => 0
+    }
+}
+
+pub fn SampleFmt.name(f: SampleFmt) -> str {
+    match f {
+        .U8 => "u8"
+        .S16 => "s16"
+        .S24 => "s24"
+        .S32 => "s32"
+        .F32 => "flt"
+        .None => "none"
+    }
+}
+
+pub fn SampleFmt.from_name(name: str) -> SampleFmt {
+    match name {
+        "u8" => .U8
+        "s16" => .S16
+        "s16le" => .S16
+        "s24" => .S24
+        "s24le" => .S24
+        "s32" => .S32
+        "s32le" => .S32
+        "flt" => .F32
+        "f32" => .F32
+        "f32le" => .F32
+        _ => .None
+    }
+}
+
+pub fn PixFmt.name(f: PixFmt) -> str {
+    match f {
+        .Gray8 => "gray"
+        .Rgb24 => "rgb24"
+        .Rgba => "rgba"
+        .Yuv420p => "yuv420p"
+        .Yuv444p => "yuv444p"
+        .None => "none"
+    }
+}
+
+pub fn PixFmt.from_name(name: str) -> PixFmt {
+    match name {
+        "gray" => .Gray8
+        "gray8" => .Gray8
+        "rgb24" => .Rgb24
+        "rgba" => .Rgba
+        "yuv420p" => .Yuv420p
+        "yuv444p" => .Yuv444p
+        _ => .None
+    }
+}
+
+pub fn PixFmt.frame_bytes(f: PixFmt, w: u64, h: u64) -> u64 fails { Error } {
+    if w == 0 || h == 0 { fail invalid(0, "empty frame") }
+    match f {
+        .Gray8 => w * h
+        .Rgb24 => w * h * 3
+        .Rgba => w * h * 4
+        .Yuv420p => {
+            if w % 2 != 0 || h % 2 != 0 { fail invalid(0, "yuv420p needs even size") }
+            w * h + 2 * ((w / 2) * (h / 2))
+        }
+        .Yuv444p => w * h * 3
+        .None => { fail unsupported("unknown pixel format") }
+    }
+}
+
+pub fn CodecId.name(c: CodecId) -> str {
+    match c {
+        .PcmU8 => "pcm_u8"
+        .PcmS16le => "pcm_s16le"
+        .PcmS24le => "pcm_s24le"
+        .PcmS32le => "pcm_s32le"
+        .PcmF32le => "pcm_f32le"
+        .Flac => "flac"
+        .Png => "png"
+        .Rawvideo => "rawvideo"
+        .Mjpeg => "mjpeg"
+        .H264 => "h264"
+        .Aac => "aac"
+        .Mp3 => "mp3"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn FormatId.name(f: FormatId) -> str {
+    match f {
+        .Wav => "wav"
+        .Y4m => "yuv4mpegpipe"
+        .Flac => "flac"
+        .Png => "png_pipe"
+        .RawPcm => "s16le"
+        .RawVideo => "rawvideo"
+        .Mp4 => "mov,mp4,m4a,3gp,3g2,mj2"
+        .Mov => "mov,mp4,m4a,3gp,3g2,mj2"
+        .Ogg => "ogg"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn CodecId.is_pcm(c: CodecId) -> bool {
+    c is .PcmU8 | .PcmS16le | .PcmS24le | .PcmS32le | .PcmF32le
+}
+
+pub fn CodecId.sample_fmt(c: CodecId) -> SampleFmt {
+    match c {
+        .PcmU8 => .U8
+        .PcmS16le => .S16
+        .PcmS24le => .S24
+        .PcmS32le => .S32
+        .PcmF32le => .F32
+        .Flac => .S32
+        _ => .None
+    }
+}
+
+/// One compressed packet, or one uncompressed frame payload.
+pub struct Packet {
+    pub data: Vec<u8>
+    pub pts: i64
+    pub duration: i64
+    pub stream: u64
+    pub key: bool
+}
+
+/// Decoded audio or video frame. Audio is interleaved samples in `data`.
+pub struct Frame {
+    pub media: MediaType
+    pub sample_fmt: SampleFmt
+    pub pix_fmt: PixFmt
+    pub sample_rate: u64
+    pub channels: u64
+    pub width: u64
+    pub height: u64
+    pub nb_samples: u64
+    pub pts: i64
+    pub data: Vec<u8>
+}
+
+pub fn Frame.audio(fmt: SampleFmt, rate: u64, ch: u64, samples: u64, move data: Vec<u8>) -> Frame {
+    Frame {
+        media: .Audio
+        sample_fmt: fmt
+        pix_fmt: .None
+        sample_rate: rate
+        channels: ch
+        width: 0
+        height: 0
+        nb_samples: samples
+        pts: 0
+        data
+    }
+}
+
+pub fn Frame.video(fmt: PixFmt, w: u64, h: u64, move data: Vec<u8>) -> Frame {
+    Frame {
+        media: .Video
+        sample_fmt: .None
+        pix_fmt: fmt
+        sample_rate: 0
+        channels: 0
+        width: w
+        height: h
+        nb_samples: 0
+        pts: 0
+        data
+    }
+}
+
+pub struct StreamInfo {
+    pub index: u64
+    pub media: MediaType
+    pub codec: CodecId
+    pub sample_fmt: SampleFmt
+    pub pix_fmt: PixFmt
+    pub sample_rate: u64
+    pub channels: u64
+    pub width: u64
+    pub height: u64
+    pub duration_ts: i64
+    pub time_base: Rational
+    pub bit_rate: u64
+    pub extra: Vec<u8>
+}
+
+pub struct FormatInfo {
+    pub format: FormatId
+    pub duration_us: i64
+    pub bit_rate: u64
+    pub streams: Vec<StreamInfo>
+}
+
+pub fn clamp_u8(x: i64) -> u8 {
+    std.num.clamp(x, 0, 255).to_u8()
+}
+
+pub fn clamp_i32(x: i64, lo: i64, hi: i64) -> i32 {
+    std.num.clamp(x, lo, hi).to_i32()
+}
+
+/// IEEE CRC-32 as used by PNG (init 0xFFFFFFFF, final xor).
+pub fn crc32(data: [u8]) -> u32 {
+    std.hash.crc32(data)
+}
+
+pub fn crc8_flac(data: [u8]) -> u8 {
+    let crc: u32 = 0
+    for b in data {
+        crc ^= b.to_u32()
+        for _ in 0..8 {
+            if crc & 0x80 != 0 {
+                crc = ((crc << 1) ^ 0x07) & 0xff
+            } else {
+                crc = (crc << 1) & 0xff
+            }
+        }
+    }
+    crc.to_u8()
+}
+
+pub fn crc16_flac(data: [u8]) -> u16 {
+    let crc: u16 = 0
+    for b in data {
+        crc ^= b.to_u16() << 8
+        for _ in 0..8 {
+            if crc & 0x8000 != 0 {
+                crc = (crc << 1) ^ 0x8005
+            } else {
+                crc = crc << 1
+            }
+        }
+    }
+    crc
+}
+
+pub fn starts_with(data: [u8], magic: [u8]) -> bool {
+    if data.len() < magic.len() { return false }
+    for i in 0..magic.len() {
+        if data[i] != magic[i] { return false }
+    }
+    true
+}
+
+pub fn fourcc(data: [u8], at: u64) -> u32 fails { Error } {
+    if at + 4 > data.len() { fail error(.Eof, at, "truncated fourcc") }
+    std.bytes.load_u32_be(data, at)
+}
+
+pub fn eq4(data: [u8], at: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    at + 4 <= data.len() && data[at] == a && data[at + 1] == b && data[at + 2] == c && data[at + 3] == d
+}
+
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn checksum64(data: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in data {
+        h = (h ^ b.to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+pub fn psnr_u8(a: [u8], b: [u8]) -> f64 {
+    if a.len() != b.len() || a.len() == 0 { return 0.0 }
+    let sse = 0.0
+    for i in 0..a.len() {
+        let d = a[i].to_i64() - b[i].to_i64()
+        sse += (d * d).to_f64()
+    }
+    if sse == 0.0 { return 99.0 }
+    let mse = sse / a.len().to_f64()
+    10.0 * std.f64.log10(255.0 * 255.0 / mse)
+}
+
+pub fn extension(path: str) -> str {
+    let b: [u8] = path
+    let last_dot: Option<u64> = .None
+    let last_slash: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '/' { last_slash = i + 1 }
+        if b[i] == '.' { last_dot = .Some(i) }
+    }
+    if last_dot is .Some(d) && d >= last_slash && d + 1 < b.len() {
+        std.text.from_utf8_lossy(b[d + 1..])
+    } else {
+        ""
+    }
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c = b[i]
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out.to_str() ?? s.clone()
+}

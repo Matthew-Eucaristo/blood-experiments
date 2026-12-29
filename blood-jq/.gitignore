@@ -1,0 +1,16 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/blood-jq
+/blood_jq
+artifacts/
+bench/data/
+bench/hyperfine/
+__pycache__/
+*.pyc
+.pytest_cache/

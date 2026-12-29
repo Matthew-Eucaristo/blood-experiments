@@ -1,0 +1,505 @@
+namespace blood_jq
+
+pub struct Binding {
+    name: str
+    val: Value
+}
+
+pub struct ArgBind {
+    name: str
+    expr: Expr
+    input: Value
+}
+
+pub struct Func {
+    name: str
+    params: Vec<str>
+    body: Expr
+}
+
+pub struct Env {
+    vars: Vec<Binding>
+    args: Vec<ArgBind>
+    funcs: Vec<Func>
+}
+
+pub fn Env.new() -> Env {
+    Env { vars: [], args: [], funcs: [] }
+}
+
+priv fn env_var(env: Env, name: str) -> Option<Value> {
+    let i = env.vars.len()
+    while i > 0 {
+        i -= 1
+        if env.vars[i].name == name { return .Some(env.vars[i].val.clone()) }
+    }
+    .None
+}
+
+priv fn env_arg(env: Env, name: str) -> Option<ArgBind> {
+    let i = env.args.len()
+    while i > 0 {
+        i -= 1
+        if env.args[i].name == name { return .Some(env.args[i].clone()) }
+    }
+    .None
+}
+
+priv fn env_func(env: Env, name: str, arity: u64) -> Option<Func> {
+    let i = env.funcs.len()
+    while i > 0 {
+        i -= 1
+        if env.funcs[i].name == name && env.funcs[i].params.len() == arity {
+            return .Some(env.funcs[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn eval(e: Expr, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    match e {
+        .Identity => [input.clone()]
+        .Recurse => recurse_all(input)
+        .Lit(v) => [v.clone()]
+        .Field(name) => [field_get(input, name)?]
+        .Var(name) => {
+            if env_arg(env.clone(), name.clone()) is .Some(a) {
+                return eval(a.expr, input.clone(), env)?
+            }
+            if env_var(env, name.clone()) is .Some(v) { return [v.clone()] }
+            fail err("undefined variable $$${name}")
+        }
+        .Call(name, args) => eval_call(name, args, input, env)?
+        .Pipe(a, b) => {
+            let left = eval(a.get(), input, env.clone())?
+            let out: Vec<Value> = []
+            for v in left { out = concat(move out, eval(b.get(), v.clone(), env.clone())?) }
+            out
+        }
+        .Comma(a, b) => concat(move eval(a.get(), input.clone(), env.clone())?, eval(b.get(), input, env)?)
+        .Bin(op, a, b) => eval_bin(op, a.get(), b.get(), input, env)?
+        .Neg(a) => {
+            let xs = eval(a.get(), input, env)?
+            let out: Vec<Value> = []
+            for v in xs { out.push(neg_val(v)?) }
+            out
+        }
+        .And(a, b) => {
+            let xs = eval(a.get(), input.clone(), env.clone())?
+            let out: Vec<Value> = []
+            for v in xs {
+                if is_truthy(v.clone()) {
+                    out = concat(move out, eval(b.get(), input.clone(), env.clone())?)
+                } else { out.push(v.clone()) }
+            }
+            out
+        }
+        .Or(a, b) => {
+            let xs = eval(a.get(), input.clone(), env.clone())?
+            let out: Vec<Value> = []
+            for v in xs {
+                if is_truthy(v.clone()) { out.push(v.clone()) }
+                else { out = concat(move out, eval(b.get(), input.clone(), env.clone())?) }
+            }
+            out
+        }
+        .Alt(a, b) => {
+            let xs = eval(a.get(), input.clone(), env.clone())? catch { JqError { msg, val } => [] }
+            let kept: Vec<Value> = []
+            for v in xs { if is_truthy(v.clone()) { kept.push(v.clone()) } }
+            if kept.len() > 0 { kept } else { eval(b.get(), input, env)? }
+        }
+        .Optional(a) => eval(a.get(), input, env) catch { JqError { msg, val } => [] }
+        .Index(ix) => {
+            let ixs = eval(ix.get(), input.clone(), env)?
+            let out: Vec<Value> = []
+            for i in ixs { out.push(index_get(input.clone(), i)?) }
+            out
+        }
+        .Slice(a, b) => [slice_get(input, a, b, env)?]
+        .Iterate => iterate(input)?
+        .Path(a, b) => {
+            let left = eval(a.get(), input, env.clone())?
+            let out: Vec<Value> = []
+            for v in left { out = concat(move out, eval(b.get(), v.clone(), env.clone())?) }
+            out
+        }
+        .Array(inner) => [.Arr(eval(inner.get(), input, env)?)]
+        .Object(entries) => eval_object(entries, input, env)?
+        .If(c, t, elifs, els) => eval_if(c.get(), t.get(), elifs, els, input, env)?
+        .Try(body, catcher) => {
+            try { eval(body.get(), input.clone(), env.clone())? } catch {
+                JqError { msg, val } => {
+                    if catcher is .Some(c) { eval(c.get(), val.clone(), env)? }
+                    else { [] }
+                }
+            }
+        }
+        .As(src, name, body) => {
+            let xs = eval(src.get(), input.clone(), env.clone())?
+            let out: Vec<Value> = []
+            for v in xs {
+                let env2 = env.clone()
+                env2.vars.push(Binding { name: name.clone(), val: v.clone() })
+                out = concat(move out, eval(body.get(), input.clone(), env2)?)
+            }
+            out
+        }
+        .Reduce(src, name, init, upd) => eval_reduce(src.get(), name, init.get(), upd.get(), input, env)?
+        .Def(name, params, body, rest) => {
+            let env2 = env.clone()
+            env2.funcs.push(Func { name: name.clone(), params: params.clone(), body: body.get().clone() })
+            eval(rest.get(), input, env2)?
+        }
+    }
+}
+
+priv fn concat(move a: Vec<Value>, b: Vec<Value>) -> Vec<Value> {
+    for v in b { a.push(v.clone()) }
+    a
+}
+
+priv fn recurse_all(v: Value) -> Vec<Value> {
+    let out: Vec<Value> = [v.clone()]
+    match v {
+        .Arr(xs) => { for x in xs { out = concat(move out, recurse_all(x.clone())) } }
+        .Obj(o) => { for x in o.vals { out = concat(move out, recurse_all(x.clone())) } }
+        _ => ()
+    }
+    out
+}
+
+pub fn field_get(input: Value, name: str) -> Value fails { JqError } {
+    match input {
+        .Null => .Null
+        .Obj(o) => o.get(name) ?? .Null
+        _ => fail err("Cannot index ${type_name(input)} with string \"${name}\"")
+    }
+}
+
+priv fn index_get(input: Value, ix: Value) -> Value fails { JqError } {
+    match input {
+        .Null => .Null
+        .Arr(xs) => match ix {
+            .Num(n) => index_array(xs, n.f.to_i64())
+            _ => fail err("array index must be a number")
+        }
+        .Obj(o) => match ix {
+            .Str(k) => o.get(k) ?? .Null
+            _ => fail err("object index must be a string")
+        }
+        _ => fail err("Cannot index ${type_name(input)}")
+    }
+}
+
+priv fn slice_bound(opt: Option<Box<Expr>>, input: Value, env: Env, fallback: i64) -> i64 fails { JqError } {
+    if opt is .Some(e) {
+        let xs = eval(e.get(), input, env)?
+        if xs.len() == 0 { return fallback }
+        match xs[0] {
+            .Null => fallback
+            .Num(n) => n.f.to_i64()
+            _ => fail err("slice bound must be a number")
+        }
+    } else { fallback }
+}
+
+priv fn slice_get(input: Value, a: Option<Box<Expr>>, b: Option<Box<Expr>>, env: Env) -> Value fails { JqError } {
+    match input {
+        .Null => .Null
+        .Arr(xs) => {
+            let n = xs.len().to_i64()
+            let start = slice_bound(a, .Arr(xs.clone()), env.clone(), 0)?
+            let end = slice_bound(b, .Arr(xs.clone()), env, n)?
+            .Arr(array_slice(xs, start, end))
+        }
+        .Str(s) => {
+            let n = utf8_len(s.clone()).to_i64()
+            let start = slice_bound(a, .Str(s.clone()), env.clone(), 0)?
+            let end = slice_bound(b, .Str(s.clone()), env, n)?
+            .Str(utf8_slice(s, start, end))
+        }
+        _ => fail err("Cannot slice ${type_name(input)}")
+    }
+}
+
+priv fn iterate(input: Value) -> Vec<Value> fails { JqError } {
+    match input {
+        .Arr(xs) => xs.clone()
+        .Obj(o) => o.vals.clone()
+        .Null => fail err("Cannot iterate over null")
+        _ => fail err("Cannot iterate over ${type_name(input)}")
+    }
+}
+
+priv fn eval_object(entries: Vec<ObjEntry>, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    // Cartesian over entry streams.
+    let objs: Vec<Obj> = [Obj.new()]
+    for ent in entries {
+        let keys = eval_key(ent.key.clone(), input.clone(), env.clone())?
+        let vals = eval(ent.val.clone(), input.clone(), env.clone())?
+        let next: Vec<Obj> = []
+        for o in objs {
+            for k in keys {
+                for v in vals {
+                    let o2 = o.clone()
+                    o2.set(k.clone(), v.clone())
+                    next.push(o2)
+                }
+            }
+        }
+        objs = next
+    }
+    let out: Vec<Value> = []
+    for o in objs { out.push(Value.Obj(o.clone())) }
+    out
+}
+
+priv fn eval_key(k: ObjKey, input: Value, env: Env) -> Vec<str> fails { JqError } {
+    match k {
+        .Name(n) => [n.clone()]
+        .Dyn(e) => {
+            let xs = eval(e, input, env)?
+            let out: Vec<str> = []
+            for v in xs {
+                match v {
+                    .Str(s) => out.push(s.clone())
+                    _ => fail err("object key must be a string")
+                }
+            }
+            out
+        }
+    }
+}
+
+priv fn eval_if(c: Expr, t: Expr, elifs: Vec<Elif>, els: Option<Box<Expr>>, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    let cs = eval(c, input.clone(), env.clone())?
+    let out: Vec<Value> = []
+    for cv in cs {
+        if is_truthy(cv) {
+            out = concat(move out, eval(t.clone(), input.clone(), env.clone())?)
+        } else {
+            let taken = false
+            for el in elifs {
+                let ecs = eval(el.cond.clone(), input.clone(), env.clone())?
+                for ec in ecs {
+                    if is_truthy(ec) {
+                        out = concat(move out, eval(el.body.clone(), input.clone(), env.clone())?)
+                        taken = true
+                    }
+                }
+                if taken { break }
+            }
+            if !taken {
+                if els is .Some(e) { out = concat(move out, eval(e.get(), input.clone(), env.clone())?) }
+                else { out.push(input.clone()) }
+            }
+        }
+    }
+    out
+}
+
+priv fn eval_reduce(src: Expr, name: str, init: Expr, upd: Expr, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    let inits = eval(init, input.clone(), env.clone())?
+    let items = eval(src, input, env.clone())?
+    let out: Vec<Value> = []
+    for acc0 in inits {
+        let acc = acc0.clone()
+        for it in items {
+            let env2 = env.clone()
+            env2.vars.push(Binding { name: name.clone(), val: it.clone() })
+            let us = eval(upd.clone(), acc.clone(), env2)?
+            if us.len() == 0 { acc = .Null }
+            else { acc = us[us.len() - 1].clone() }
+        }
+        out.push(acc.clone())
+    }
+    out
+}
+
+priv fn eval_bin(op: BinOp, a: Expr, b: Expr, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    let xs = eval(a, input.clone(), env.clone())?
+    let ys = eval(b, input, env)?
+    let out: Vec<Value> = []
+    for x in xs {
+        for y in ys { out.push(apply_bin(op, x.clone(), y.clone())?) }
+    }
+    out
+}
+
+priv fn neg_val(v: Value) -> Value fails { JqError } {
+    match v {
+        .Num(n) => v_f64(-n.f)
+        _ => fail err("cannot negate ${type_name(v)}")
+    }
+}
+
+pub fn apply_bin(op: BinOp, a: Value, b: Value) -> Value fails { JqError } {
+    match op {
+        .Add => add_val(a, b)?
+        .Sub => sub_val(a, b)?
+        .Mul => mul_val(a, b)?
+        .Div => div_val(a, b)?
+        .Mod => mod_val(a, b)?
+        .Eq => .Bool(values_eq(a, b))
+        .Ne => .Bool(!values_eq(a, b))
+        .Lt => .Bool(values_cmp(a, b) is .Less)
+        .Le => .Bool(!(values_cmp(a, b) is .Greater))
+        .Gt => .Bool(values_cmp(a, b) is .Greater)
+        .Ge => .Bool(!(values_cmp(a, b) is .Less))
+    }
+}
+
+priv fn add_val(a: Value, b: Value) -> Value fails { JqError } {
+    match a {
+        .Null => b.clone()
+        .Num(x) => match b {
+            .Null => .Num(x.clone())
+            .Num(y) => v_f64(x.f + y.f)
+            _ => fail err("number and ${type_name(b)} cannot be added")
+        }
+        .Str(x) => match b {
+            .Null => .Str(x.clone())
+            .Str(y) => { let s = x.clone(); s.push(y.clone()); .Str(s) }
+            _ => fail err("string and ${type_name(b)} cannot be added")
+        }
+        .Arr(x) => match b {
+            .Null => .Arr(x.clone())
+            .Arr(y) => { let z = x.clone(); for v in y { z.push(v.clone()) }; .Arr(z) }
+            _ => fail err("array and ${type_name(b)} cannot be added")
+        }
+        .Obj(x) => match b {
+            .Null => .Obj(x.clone())
+            .Obj(y) => {
+                let o = x.clone()
+                for i in 0..y.keys.len() { o.set(y.keys[i].clone(), y.vals[i].clone()) }
+                .Obj(o)
+            }
+            _ => fail err("object and ${type_name(b)} cannot be added")
+        }
+        .Bool(_) => match b { .Null => a.clone(), _ => fail err("boolean cannot be added") }
+    }
+}
+
+priv fn sub_val(a: Value, b: Value) -> Value fails { JqError } {
+    match a {
+        .Num(x) => match b {
+            .Num(y) => v_f64(x.f - y.f)
+            _ => fail err("number and ${type_name(b)} cannot be subtracted")
+        }
+        .Arr(x) => match b {
+            .Arr(y) => {
+                let out: Vec<Value> = []
+                for v in x {
+                    let drop = false
+                    for w in y { if values_eq(v.clone(), w.clone()) { drop = true } }
+                    if !drop { out.push(v.clone()) }
+                }
+                .Arr(out)
+            }
+            _ => fail err("array and ${type_name(b)} cannot be subtracted")
+        }
+        _ => fail err("${type_name(a)} cannot be subtracted")
+    }
+}
+
+priv fn mul_val(a: Value, b: Value) -> Value fails { JqError } {
+    match a {
+        .Num(x) => match b {
+            .Num(y) => v_f64(x.f * y.f)
+            .Str(s) => .Str(repeat_str(s, x.f.to_i64()))
+            _ => fail err("number and ${type_name(b)} cannot be multiplied")
+        }
+        .Str(s) => match b {
+            .Num(y) => .Str(repeat_str(s, y.f.to_i64()))
+            _ => fail err("string and ${type_name(b)} cannot be multiplied")
+        }
+        .Obj(x) => match b {
+            .Obj(y) => .Obj(merge_obj(x.clone(), y.clone()))
+            _ => fail err("object and ${type_name(b)} cannot be multiplied")
+        }
+        _ => fail err("${type_name(a)} and ${type_name(b)} cannot be multiplied")
+    }
+}
+
+priv fn merge_obj(a: Obj, b: Obj) -> Obj {
+    let o = a.clone()
+    for i in 0..b.keys.len() {
+        let k = b.keys[i].clone()
+        let bv = b.vals[i].clone()
+        if o.get(k.clone()) is .Some(av) {
+            if av is .Obj(ao) && bv is .Obj(bo) { o.set(k.clone(), Value.Obj(merge_obj(ao.clone(), bo.clone()))) }
+            else { o.set(k, bv) }
+        } else { o.set(k, bv) }
+    }
+    o
+}
+
+priv fn repeat_str(s: str, n: i64) -> str {
+    if n <= 0 { return "" }
+    let out = ""
+    for _ in 0..n.to_u64() { out.push(s.clone()) }
+    out
+}
+
+priv fn div_val(a: Value, b: Value) -> Value fails { JqError } {
+    match a {
+        .Num(x) => match b {
+            .Num(y) => {
+                if y.f == 0.0 { fail err("number (${x.f}) and number (0) cannot be divided because the divisor is zero") }
+                v_f64(x.f / y.f)
+            }
+            _ => fail err("number and ${type_name(b)} cannot be divided")
+        }
+        .Str(s) => match b {
+            .Str(sep) => .Arr(split_str(s, sep))
+            _ => fail err("string and ${type_name(b)} cannot be divided")
+        }
+        _ => fail err("${type_name(a)} and ${type_name(b)} cannot be divided")
+    }
+}
+
+priv fn mod_val(a: Value, b: Value) -> Value fails { JqError } {
+    match a {
+        .Num(x) => match b {
+            .Num(y) => {
+                if y.f == 0.0 { fail err("divisor is zero") }
+                let q = std.f64.floor(x.f / y.f)
+                // jq remainder: x - y * trunc? observed -5 % 2 == -1 so toward zero like C
+                let qi = (x.f / y.f).to_i64()
+                v_f64(x.f - y.f * qi.to_f64())
+            }
+            _ => fail err("modulo requires numbers")
+        }
+        _ => fail err("modulo requires numbers")
+    }
+}
+
+pub fn split_str(s: str, sep: str) -> Vec<Value> {
+    if sep.len() == 0 {
+        let out: Vec<Value> = []
+        for ch in utf8_chars(s) { out.push(Value.Str(ch.clone())) }
+        return out
+    }
+    let parts = s.split(sep)
+    let out: Vec<Value> = []
+    for p in parts { out.push(Value.Str(p.clone())) }
+    out
+}
+
+priv fn eval_call(name: str, args: Vec<Expr>, input: Value, env: Env) -> Vec<Value> fails { JqError } {
+    if args.len() == 0 {
+        if env_arg(env.clone(), name.clone()) is .Some(a) {
+            return eval(a.expr, input.clone(), env)?
+        }
+    }
+    if env_func(env.clone(), name.clone(), args.len()) is .Some(f) {
+        let env2 = env.clone()
+        // drop previous args with same names by just pushing new frame
+        for i in 0..f.params.len() {
+            env2.args.push(ArgBind { name: f.params[i].clone(), expr: args[i].clone(), input: input.clone() })
+        }
+        return eval(f.body, input, env2)?
+    }
+    builtin(name, args, input, env)?
+}

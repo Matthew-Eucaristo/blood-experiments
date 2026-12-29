@@ -1,0 +1,249 @@
+/// PNG decoder and encoder for 8-bit gray, RGB, palette, gray+alpha and RGBA.
+/// IDAT payloads use zlib; inflate/deflate come from `std.compress.deflate`.
+namespace png
+
+pub const SIG: [u8; 8] = b"\x89PNG\r\n\x1a\n"
+
+pub struct Image {
+    pub width: u64
+    pub height: u64
+    pub pix: avutil.PixFmt
+    pub data: Vec<u8>
+}
+
+pub fn probe(data: [u8]) -> Image fails { avutil.Error } {
+    decode(data)?
+}
+
+pub fn decode(data: [u8]) -> Image fails { avutil.Error } {
+    if data.len() < 8 || !sig_ok(data) { fail avutil.invalid(0, "not png") }
+    let r = std.bytes.Reader.new(data)
+    let _ = r.skip(8)
+    let width: u64 = 0
+    let height: u64 = 0
+    let bit_depth: u8 = 0
+    let color: u8 = 0
+    let interlace: u8 = 0
+    let seen_ihdr = false
+    let idat = std.bytes.Bytes.new()
+    let palette: Vec<u8> = []
+    let trns: Vec<u8> = []
+    while r.remaining() >= 12 {
+        let len = (r.u32_be() ?? { fail avutil.error(.Eof, r.pos(), "chunk len") }).to_u64()
+        if r.remaining() < len + 8 { fail avutil.error(.Eof, r.pos(), "truncated chunk") }
+        let typ = r.take(4) ?? { fail avutil.error(.Eof, r.pos(), "chunk type") }
+        let body = r.take(len) ?? { fail avutil.error(.Eof, r.pos(), "chunk body") }
+        let crc = r.u32_be() ?? { fail avutil.error(.Eof, r.pos(), "chunk crc") }
+        let crc_src = std.bytes.Bytes.with_capacity(4 + len)
+        crc_src.push_bytes(typ)
+        crc_src.push_bytes(body)
+        if avutil.crc32(crc_src) != crc { fail avutil.invalid(r.pos(), "png crc") }
+        if typ[0] == 'I' && typ[1] == 'H' && typ[2] == 'D' && typ[3] == 'R' {
+            if len != 13 { fail avutil.invalid(r.pos(), "ihdr size") }
+            width = std.bytes.load_u32_be(body, 0).to_u64()
+            height = std.bytes.load_u32_be(body, 4).to_u64()
+            bit_depth = body[8]
+            color = body[9]
+            if body[10] != 0 || body[11] != 0 { fail avutil.unsupported("png compression/filter method") }
+            interlace = body[12]
+            seen_ihdr = true
+        } else if typ[0] == 'P' && typ[1] == 'L' && typ[2] == 'T' && typ[3] == 'E' {
+            palette = body.to_vec()
+        } else if typ[0] == 't' && typ[1] == 'R' && typ[2] == 'N' && typ[3] == 'S' {
+            trns = body.to_vec()
+        } else if typ[0] == 'I' && typ[1] == 'D' && typ[2] == 'A' && typ[3] == 'T' {
+            idat.push_bytes(body)
+        } else if typ[0] == 'I' && typ[1] == 'E' && typ[2] == 'N' && typ[3] == 'D' {
+            break
+        }
+    }
+    if !seen_ihdr { fail avutil.invalid(0, "missing IHDR") }
+    if width == 0 || height == 0 || width > 16384 || height > 16384 { fail avutil.invalid(0, "png size") }
+    if bit_depth != 8 { fail avutil.unsupported("png bit depth") }
+    if interlace != 0 { fail avutil.unsupported("png interlace") }
+    let bpp = channels_of(color)?
+    let inflated = inflate_idat(idat, height * (1 + width * bpp))?
+    let raw = unfilter(inflated, width, height, bpp)?
+    expand(move raw, width, height, color, palette, trns)?
+}
+
+priv fn sig_ok(data: [u8]) -> bool {
+    for i in 0..8 {
+        if data[i] != SIG[i] { return false }
+    }
+    true
+}
+
+priv fn channels_of(color: u8) -> u64 fails { avutil.Error } {
+    match color {
+        0 => 1
+        2 => 3
+        3 => 1
+        4 => 2
+        6 => 4
+        _ => { fail avutil.unsupported("png color type") }
+    }
+}
+
+priv fn inflate_idat(idat: std.bytes.Bytes, expect_min: u64) -> Vec<u8> fails { avutil.Error } {
+    let opts = std.compress.deflate.Options { max_out: std.num.max(expect_min * 2, 1024), max_blocks: 1_000_000, size_hint: expect_min }
+    try {
+        std.compress.deflate.inflate_zlib(idat, opts)?
+    } catch {
+        _ => { fail avutil.invalid(0, "png zlib") }
+    }
+}
+
+priv fn unfilter(src: Vec<u8>, width: u64, height: u64, bpp: u64) -> Vec<u8> fails { avutil.Error } {
+    let stride = width * bpp
+    let need = height * (1 + stride)
+    if src.len() < need { fail avutil.invalid(0, "png scanlines") }
+    let out = Vec.filled<u8>(height * stride, 0)
+    for y in 0..height {
+        let row = y * (1 + stride)
+        let filter = src[row]
+        let dest = y * stride
+        for x in 0..stride {
+            let raw = src[row + 1 + x]
+            let a = if x >= bpp { out[dest + x - bpp] } else { 0 }
+            let b = if y > 0 { out[dest - stride + x] } else { 0 }
+            let c = if y > 0 && x >= bpp { out[dest - stride + x - bpp] } else { 0 }
+            let recon = match filter {
+                0 => raw
+                1 => raw.wrapping_add(a)
+                2 => raw.wrapping_add(b)
+                3 => raw.wrapping_add(((a.to_u16() + b.to_u16()) / 2).to_u8())
+                4 => raw.wrapping_add(paeth(a, b, c))
+                _ => { fail avutil.invalid(row, "png filter") }
+            }
+            out[dest + x] = recon
+        }
+    }
+    out
+}
+
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let ia = a.to_i64()
+    let ib = b.to_i64()
+    let ic = c.to_i64()
+    let p = ia + ib - ic
+    let pa = (p - ia).abs()
+    let pb = (p - ib).abs()
+    let pc = (p - ic).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+priv fn expand(move raw: Vec<u8>, width: u64, height: u64, color: u8, palette: Vec<u8>, trns: Vec<u8>) -> Image fails { avutil.Error } {
+    match color {
+        0 => Image { width, height, pix: .Gray8, data: raw }
+        2 => Image { width, height, pix: .Rgb24, data: raw }
+        6 => Image { width, height, pix: .Rgba, data: raw }
+        4 => {
+            let out = Vec.with_capacity<u8>(width * height * 4)
+            for i in 0..(width * height) {
+                let g = raw[i * 2]
+                out.push(g)
+                out.push(g)
+                out.push(g)
+                out.push(raw[i * 2 + 1])
+            }
+            Image { width, height, pix: .Rgba, data: out }
+        }
+        3 => {
+            if palette.len() < 3 || palette.len() % 3 != 0 { fail avutil.invalid(0, "png palette") }
+            let entries = palette.len() / 3
+            let has_alpha = trns.len() > 0
+            let out = Vec.with_capacity<u8>(width * height * (if has_alpha { 4 } else { 3 }))
+            for i in 0..(width * height) {
+                let idx = raw[i].to_u64()
+                if idx >= entries { fail avutil.invalid(i, "png palette index") }
+                out.push(palette[idx * 3])
+                out.push(palette[idx * 3 + 1])
+                out.push(palette[idx * 3 + 2])
+                if has_alpha {
+                    out.push(if idx < trns.len() { trns[idx] } else { 255 })
+                }
+            }
+            Image { width, height, pix: if has_alpha { .Rgba } else { .Rgb24 }, data: out }
+        }
+        _ => { fail avutil.unsupported("png color type") }
+    }
+}
+
+pub fn encode(img: Image) -> Vec<u8> fails { avutil.Error } {
+    if img.width == 0 || img.height == 0 { fail avutil.invalid(0, "empty png") }
+    let (color, bpp) = match img.pix {
+        .Gray8 => (0u8, 1u64)
+        .Rgb24 => (2u8, 3u64)
+        .Rgba => (6u8, 4u64)
+        _ => { fail avutil.unsupported("png encode pix_fmt") }
+    }
+    let expect = img.width * img.height * bpp
+    if img.data.len() != expect { fail avutil.invalid(0, "png encode size") }
+    let filtered = filter_paeth(img.data, img.width, img.height, bpp)
+    let z = std.compress.deflate.deflate_zlib_level(filtered, 6)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(SIG)
+    let ihdr = std.bytes.Bytes.new()
+    ihdr.push_u32_be(img.width.to_u32())
+    ihdr.push_u32_be(img.height.to_u32())
+    ihdr.push_byte(8)
+    ihdr.push_byte(color)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    write_chunk(mut out, b"IHDR", ihdr)
+    write_chunk(mut out, b"IDAT", z)
+    write_chunk(mut out, b"IEND", b"")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn filter_paeth(data: Vec<u8>, width: u64, height: u64, bpp: u64) -> Vec<u8> {
+    let stride = width * bpp
+    let out = Vec.with_capacity<u8>(height * (1 + stride))
+    for y in 0..height {
+        out.push(4)
+        for x in 0..stride {
+            let raw = data[y * stride + x]
+            let a = if x >= bpp { data[y * stride + x - bpp] } else { 0 }
+            let b = if y > 0 { data[(y - 1) * stride + x] } else { 0 }
+            let c = if y > 0 && x >= bpp { data[(y - 1) * stride + x - bpp] } else { 0 }
+            out.push(raw.wrapping_sub(paeth(a, b, c)))
+        }
+    }
+    out
+}
+
+priv fn write_chunk(mut out: std.bytes.Bytes, typ: [u8], body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(typ)
+    out.push_bytes(body)
+    let crc_src = std.bytes.Bytes.with_capacity(typ.len() + body.len())
+    crc_src.push_bytes(typ)
+    crc_src.push_bytes(body)
+    out.push_u32_be(avutil.crc32(crc_src))
+}
+
+pub fn to_frame(move img: Image) -> avutil.Frame {
+    avutil.Frame.video(img.pix, img.width, img.height, move img.data)
+}
+
+pub fn format_info(data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let img = decode(data)?
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Video
+        codec: .Png
+        sample_fmt: .None
+        pix_fmt: img.pix
+        sample_rate: 0
+        channels: 0
+        width: img.width
+        height: img.height
+        duration_ts: 1
+        time_base: avutil.Rational.make(1, 25)
+        bit_rate: 0
+        extra: []
+    }
+    avutil.FormatInfo { format: .Png, duration_us: 40_000, bit_rate: 0, streams: [stream] }
+}

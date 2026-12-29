@@ -1,0 +1,714 @@
+/// FLAC native decoder and encoder, written from RFC 9639.
+namespace flac
+
+@derive(Copy)
+pub struct StreamInfo {
+    pub min_block: u64
+    pub max_block: u64
+    pub sample_rate: u64
+    pub channels: u64
+    pub bits: u64
+    pub total_samples: u64
+    pub audio_off: u64
+}
+
+pub struct Decoded {
+    pub info: StreamInfo
+    pub samples: Vec<i32>
+}
+
+pub fn probe(data: [u8]) -> StreamInfo fails { avutil.Error } {
+    parse_headers(data)?
+}
+
+priv fn parse_headers(data: [u8]) -> StreamInfo fails { avutil.Error } {
+    if data.len() < 8 || !avutil.starts_with(data, b"fLaC") { fail avutil.invalid(0, "not flac") }
+    let off: u64 = 4
+    let saw_streaminfo = false
+    let info = StreamInfo { min_block: 0, max_block: 0, sample_rate: 0, channels: 0, bits: 0, total_samples: 0, audio_off: 0 }
+    while off + 4 <= data.len() {
+        let hdr = data[off]
+        let last = hdr & 0x80 != 0
+        let kind = hdr & 0x7f
+        let len = ((data[off + 1].to_u64()) << 16) | ((data[off + 2].to_u64()) << 8) | data[off + 3].to_u64()
+        off += 4
+        if off + len > data.len() { fail avutil.error(.Eof, off, "flac metadata") }
+        if kind == 0 {
+            if len < 34 { fail avutil.invalid(off, "streaminfo") }
+            info.min_block = std.bytes.load_u16_be(data, off).to_u64()
+            info.max_block = std.bytes.load_u16_be(data, off + 2).to_u64()
+            let packed_hi = std.bytes.load_u32_be(data, off + 10)
+            let packed_lo = std.bytes.load_u32_be(data, off + 14)
+            info.sample_rate = (packed_hi >> 12).to_u64()
+            info.channels = (((packed_hi >> 9) & 7) + 1).to_u64()
+            info.bits = (((packed_hi >> 4) & 31) + 1).to_u64()
+            info.total_samples = (((packed_hi & 0xf).to_u64()) << 32) | packed_lo.to_u64()
+            saw_streaminfo = true
+        }
+        off += len
+        if last { break }
+    }
+    if !saw_streaminfo { fail avutil.invalid(0, "missing STREAMINFO") }
+    if info.sample_rate == 0 || info.channels == 0 || info.bits == 0 { fail avutil.invalid(0, "bad STREAMINFO") }
+    info.audio_off = off
+    info
+}
+
+pub fn decode(data: [u8]) -> Decoded fails { avutil.Error } {
+    let info = parse_headers(data)?
+    let samples = Vec.with_capacity<i32>(info.total_samples * info.channels)
+    let off = info.audio_off
+    while off < data.len() {
+        if off + 2 > data.len() { break }
+        if data[off] != 0xff || (data[off + 1] & 0xfc) != 0xf8 {
+            // Skip padding zeros some muxers leave.
+            if data[off] == 0 { off += 1; continue }
+            fail avutil.invalid(off, "flac frame sync")
+        }
+        let (consumed, frame) = decode_frame(data, off, info)?
+        for s in frame { samples.push(s) }
+        off += consumed
+        if consumed == 0 { fail avutil.invalid(off, "flac empty frame") }
+    }
+    Decoded { info, samples }
+}
+
+priv fn decode_frame(data: [u8], start: u64, info: StreamInfo) -> (u64, Vec<i32>) fails { avutil.Error } {
+    let r = bits.Reader { at: start * 8 }
+    let sync = bits.read(data, mut r, 14)?
+    if sync != 0x3ffe { fail avutil.invalid(start, "flac sync") }
+    let _reserved = bits.read(data, mut r, 1)?
+    let variable = bits.read(data, mut r, 1)?
+    let bs_code = bits.read(data, mut r, 4)?
+    let sr_code = bits.read(data, mut r, 4)?
+    let ch_code = bits.read(data, mut r, 4)?
+    let bps_code = bits.read(data, mut r, 3)?
+    let reserved2 = bits.read(data, mut r, 1)?
+    if reserved2 != 0 { fail avutil.invalid(start, "flac reserved") }
+    let _ = read_utf8_u64(data, mut r)?
+    let block = block_size(data, mut r, bs_code)?
+    let _rate = sample_rate(data, mut r, sr_code, info.sample_rate)?
+    let crc8 = bits.read(data, mut r, 8)?
+    if r.at % 8 != 0 { fail avutil.invalid(start, "flac header align") }
+    let header_bytes_end = r.at / 8
+    if header_bytes_end > data.len() { fail avutil.error(.Eof, start, "flac header") }
+    if avutil.crc8_flac(data[start..header_bytes_end - 1]).to_u64() != crc8 { fail avutil.invalid(start, "flac crc8") }
+    let _ = variable
+    if ch_code > 10 { fail avutil.invalid(start, "flac channels") }
+    let channels = if ch_code <= 7 { ch_code + 1 } else { 2 }
+    let bps = bit_depth(bps_code, info.bits)?
+    let sub = Vec.with_capacity<Vec<i32>>(channels)
+    for c in 0..channels {
+        let extra = if (ch_code == 8 && c == 1) || (ch_code == 9 && c == 0) || (ch_code == 10 && c == 1) { 1 } else { 0 }
+        sub.push(decode_subframe(data, mut r, block, bps + extra)?)
+    }
+    bits.align(mut r)
+    let footer_at = r.at / 8
+    if footer_at + 2 > data.len() { fail avutil.error(.Eof, start, "flac footer") }
+    let crc16 = std.bytes.load_u16_be(data, footer_at)
+    if avutil.crc16_flac(data[start..footer_at]) != crc16 { fail avutil.invalid(start, "flac crc16") }
+    let consumed = footer_at + 2 - start
+    let interleaved = restore_channels(move sub, ch_code, block)?
+    (consumed, interleaved)
+}
+
+priv fn restore_channels(move sub: Vec<Vec<i32>>, ch_code: u64, block: u64) -> Vec<i32> fails { avutil.Error } {
+    if sub.len() == 0 { fail avutil.invalid(0, "flac no channels") }
+    let out = Vec.with_capacity<i32>(block * (if ch_code <= 7 { sub.len() } else { 2 }))
+    if ch_code <= 7 {
+        let ch = sub.len()
+        for i in 0..block {
+            for c in 0..ch {
+                if i >= sub[c].len() { fail avutil.invalid(i, "flac subframe length") }
+                out.push(sub[c][i])
+            }
+        }
+        return out
+    }
+    if sub.len() != 2 { fail avutil.invalid(0, "flac stereo") }
+    for i in 0..block {
+        let a = sub[0][i]
+        let b = sub[1][i]
+        match ch_code {
+            8 => {
+                // left, side=left-right
+                out.push(a)
+                out.push(a - b)
+            }
+            9 => {
+                // side=left-right, right
+                out.push(a + b)
+                out.push(b)
+            }
+            10 => {
+                // mid, side. mid = (left+right)>>1 with side = left-right
+                // mid/side: mid = (left+right)>>1, side = left-right.
+                // The lost LSB is recovered as (mid << 1) | (side & 1).
+                let side = b
+                let mid = a
+                let mid2 = (mid << 1) | (side & 1)
+                out.push((mid2 + side) >> 1)
+                out.push((mid2 - side) >> 1)
+            }
+            _ => { fail avutil.invalid(0, "flac channel assignment") }
+        }
+    }
+    out
+}
+
+priv fn block_size(data: [u8], mut r: bits.Reader, code: u64) -> u64 fails { avutil.Error } {
+    match code {
+        0 => { fail avutil.invalid(r.at, "flac block size 0") }
+        1 => 192
+        2 => 576
+        3 => 1152
+        4 => 2304
+        5 => 4608
+        6 => bits.read(data, mut r, 8)? + 1
+        7 => bits.read(data, mut r, 16)? + 1
+        _ => 1u64 << code
+    }
+}
+
+priv fn sample_rate(data: [u8], mut r: bits.Reader, code: u64, from_info: u64) -> u64 fails { avutil.Error } {
+    match code {
+        0 => from_info
+        1 => 88200
+        2 => 176400
+        3 => 192000
+        4 => 8000
+        5 => 16000
+        6 => 22050
+        7 => 24000
+        8 => 32000
+        9 => 44100
+        10 => 48000
+        11 => 96000
+        12 => bits.read(data, mut r, 8)? * 1000
+        13 => bits.read(data, mut r, 16)?
+        14 => bits.read(data, mut r, 16)? * 10
+        _ => { fail avutil.invalid(r.at, "flac sample rate") }
+    }
+}
+
+priv fn bit_depth(code: u64, from_info: u64) -> u64 fails { avutil.Error } {
+    match code {
+        0 => from_info
+        1 => 8
+        2 => 12
+        4 => 16
+        5 => 20
+        6 => 24
+        7 => 32
+        _ => { fail avutil.invalid(0, "flac bit depth") }
+    }
+}
+
+priv fn read_utf8_u64(data: [u8], mut r: bits.Reader) -> u64 fails { avutil.Error } {
+    bits.align(mut r)
+    let b0 = bits.read(data, mut r, 8)?
+    if b0 & 0x80 == 0 { return b0 }
+    let n: u64 = 0
+    let mask: u64 = 0
+    if b0 & 0xe0 == 0xc0 { n = 1; mask = 0x1f }
+    else if b0 & 0xf0 == 0xe0 { n = 2; mask = 0x0f }
+    else if b0 & 0xf8 == 0xf0 { n = 3; mask = 0x07 }
+    else if b0 & 0xfc == 0xf8 { n = 4; mask = 0x03 }
+    else if b0 & 0xfe == 0xfc { n = 5; mask = 0x01 }
+    else if b0 == 0xfe { n = 6; mask = 0 }
+    else { fail avutil.invalid(r.at, "flac utf8") }
+    let v = b0 & mask
+    for _ in 0..n {
+        let bx = bits.read(data, mut r, 8)?
+        if bx & 0xc0 != 0x80 { fail avutil.invalid(r.at, "flac utf8 cont") }
+        v = (v << 6) | (bx & 0x3f)
+    }
+    v
+}
+
+priv fn decode_subframe(data: [u8], mut r: bits.Reader, block: u64, bps: u64) -> Vec<i32> fails { avutil.Error } {
+    let zero = bits.read(data, mut r, 1)?
+    if zero != 0 { fail avutil.invalid(r.at, "flac subframe pad") }
+    let typ = bits.read(data, mut r, 6)?
+    let wasted_flag = bits.read(data, mut r, 1)?
+    let wasted: u64 = 0
+    if wasted_flag == 1 {
+        wasted = bits.read_unary(data, mut r)? + 1
+    }
+    if wasted >= bps { fail avutil.invalid(r.at, "flac wasted") }
+    let sbps = bps - wasted
+    let samples = Vec.with_capacity<i32>(block)
+    if typ == 0 {
+        let v = bits.read_signed(data, mut r, sbps)?
+        for _ in 0..block { samples.push(v.to_i32()) }
+    } else if typ == 1 {
+        for _ in 0..block {
+            samples.push(bits.read_signed(data, mut r, sbps)?.to_i32())
+        }
+    } else if typ >= 8 && typ <= 12 {
+        let order = typ - 8
+        decode_fixed(data, mut r, mut samples, block, sbps, order)?
+    } else if typ >= 32 {
+        let order = typ - 31
+        decode_lpc(data, mut r, mut samples, block, sbps, order)?
+    } else {
+        fail avutil.invalid(r.at, "flac subframe type")
+    }
+    if wasted > 0 {
+        for i in 0..samples.len() {
+            samples[i] = samples[i] << wasted.to_i32()
+        }
+    }
+    samples
+}
+
+priv fn decode_fixed(data: [u8], mut r: bits.Reader, mut samples: Vec<i32>, block: u64, bps: u64, order: u64) fails { avutil.Error } {
+    if order > block { fail avutil.invalid(r.at, "flac fixed order") }
+    for _ in 0..order {
+        samples.push(bits.read_signed(data, mut r, bps)?.to_i32())
+    }
+    let residual = decode_residual(data, mut r, block, order)?
+    for i in 0..residual.len() {
+        let n = samples.len()
+        let pred = fixed_predict(samples, n, order)
+        samples.push((pred + residual[i].to_i64()).to_i32())
+    }
+}
+
+priv fn decode_lpc(data: [u8], mut r: bits.Reader, mut samples: Vec<i32>, block: u64, bps: u64, order: u64) fails { avutil.Error } {
+    if order == 0 || order > 32 || order > block { fail avutil.invalid(r.at, "flac lpc order") }
+    for _ in 0..order {
+        samples.push(bits.read_signed(data, mut r, bps)?.to_i32())
+    }
+    let prec = bits.read(data, mut r, 4)? + 1
+    if prec == 16 { fail avutil.invalid(r.at, "flac lpc precision") }
+    let shift = bits.read_signed(data, mut r, 5)?
+    if shift < 0 { fail avutil.invalid(r.at, "flac lpc shift") }
+    let coef = Vec.with_capacity<i64>(order)
+    for _ in 0..order {
+        coef.push(bits.read_signed(data, mut r, prec)?)
+    }
+    let residual = decode_residual(data, mut r, block, order)?
+    for i in 0..residual.len() {
+        let n = samples.len()
+        let sum: i64 = 0
+        for j in 0..order {
+            sum += coef[j] * samples[n - 1 - j].to_i64()
+        }
+        let pred = sum >> shift
+        samples.push((pred + residual[i].to_i64()).to_i32())
+    }
+}
+
+priv fn fixed_predict(samples: Vec<i32>, n: u64, order: u64) -> i64 {
+    match order {
+        0 => 0
+        1 => samples[n - 1].to_i64()
+        2 => 2 * samples[n - 1].to_i64() - samples[n - 2].to_i64()
+        3 => 3 * samples[n - 1].to_i64() - 3 * samples[n - 2].to_i64() + samples[n - 3].to_i64()
+        _ => 4 * samples[n - 1].to_i64() - 6 * samples[n - 2].to_i64() + 4 * samples[n - 3].to_i64() - samples[n - 4].to_i64()
+    }
+}
+
+priv fn decode_residual(data: [u8], mut r: bits.Reader, block: u64, order: u64) -> Vec<i32> fails { avutil.Error } {
+    let method = bits.read(data, mut r, 2)?
+    if method > 1 { fail avutil.invalid(r.at, "flac rice method") }
+    let part_order = bits.read(data, mut r, 4)?
+    let parts = 1u64 << part_order
+    if block % parts != 0 { fail avutil.invalid(r.at, "flac partition") }
+    let part_len = block >> part_order
+    if part_len <= order && parts > 0 && part_order > 0 { fail avutil.invalid(r.at, "flac partition order") }
+    if part_len < order { fail avutil.invalid(r.at, "flac partition vs order") }
+    let out = Vec.with_capacity<i32>(block - order)
+    let param_bits = if method == 0 { 4 } else { 5 }
+    let escape = if method == 0 { 15 } else { 31 }
+    for p in 0..parts {
+        let n = if p == 0 { part_len - order } else { part_len }
+        let param = bits.read(data, mut r, param_bits)?
+        if param == escape {
+            let raw_bits = bits.read(data, mut r, 5)?
+            for _ in 0..n {
+                if raw_bits == 0 { out.push(0) }
+                else { out.push(bits.read_signed(data, mut r, raw_bits)?.to_i32()) }
+            }
+        } else {
+            for _ in 0..n {
+                let q = bits.read_unary(data, mut r)?
+                let rem = if param == 0 { 0 } else { bits.read(data, mut r, param)? }
+                let folded = (q << param) | rem
+                out.push(zigzag(folded))
+            }
+        }
+    }
+    out
+}
+
+priv fn zigzag(u: u64) -> i32 {
+    if u & 1 == 0 { (u >> 1).to_i32() } else { (-((u >> 1).to_i64() + 1)).to_i32() }
+}
+
+pub fn to_s32(samples: [i32], bits_per: u64) -> Vec<i32> {
+    let shift = if bits_per >= 32 { 0 } else { 32 - bits_per }
+    let out = Vec.with_capacity<i32>(samples.len())
+    for s in samples {
+        out.push(s << shift.to_i32())
+    }
+    out
+}
+
+pub fn from_s32(samples: [i32], bits_per: u64) -> Vec<i32> {
+    let shift = if bits_per >= 32 { 0 } else { 32 - bits_per }
+    let out = Vec.with_capacity<i32>(samples.len())
+    for s in samples {
+        out.push(s >> shift.to_i32())
+    }
+    out
+}
+
+pub fn decode_to_frame(data: [u8]) -> avutil.Frame fails { avutil.Error } {
+    let d = decode(data)?
+    let fmt = match d.info.bits {
+        8 => avutil.SampleFmt.S16
+        16 => avutil.SampleFmt.S16
+        24 => avutil.SampleFmt.S24
+        _ => avutil.SampleFmt.S32
+    }
+    // 8-bit FLAC is signed; present it as s16 so WAV muxing stays simple.
+    if d.info.bits == 8 {
+        let widened = Vec.with_capacity<i32>(d.samples.len())
+        for s in d.samples { widened.push(s << 24) }
+        let bytes = pcm.encode_s32(.S16, widened)?
+        pcm.decode_frame(.S16, d.info.sample_rate, d.info.channels, bytes, 0)?
+    } else {
+        let aligned = to_s32(d.samples, d.info.bits)
+        let bytes = pcm.encode_s32(fmt, aligned)?
+        pcm.decode_frame(fmt, d.info.sample_rate, d.info.channels, bytes, 0)?
+    }
+}
+
+pub fn format_info(data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let info = probe(data)?
+    let dur = if info.sample_rate == 0 { 0 } else { (info.total_samples * 1_000_000 / info.sample_rate).to_i64() }
+    let fmt = match info.bits {
+        8 => avutil.SampleFmt.S16
+        16 => avutil.SampleFmt.S16
+        24 => avutil.SampleFmt.S24
+        _ => avutil.SampleFmt.S32
+    }
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Audio
+        codec: .Flac
+        sample_fmt: fmt
+        pix_fmt: .None
+        sample_rate: info.sample_rate
+        channels: info.channels
+        width: 0
+        height: 0
+        duration_ts: info.total_samples.to_i64()
+        time_base: avutil.Rational.make(1, info.sample_rate.to_i64())
+        bit_rate: 0
+        extra: []
+    }
+    avutil.FormatInfo { format: .Flac, duration_us: dur, bit_rate: 0, streams: [stream] }
+}
+
+/// Encode interleaved signed samples as a native FLAC stream.
+/// Uses constant, fixed predictors (orders 0-4) and partitioned Rice coding.
+pub fn encode(sample_rate: u64, channels: u64, bits_per: u64, samples: [i32]) -> Vec<u8> fails { avutil.Error } {
+    if channels == 0 || channels > 8 || sample_rate == 0 { fail avutil.invalid(0, "flac encode params") }
+    if bits_per != 8 && bits_per != 16 && bits_per != 24 { fail avutil.unsupported("flac encode bits") }
+    if samples.len() % channels != 0 { fail avutil.invalid(0, "flac sample count") }
+    let total = samples.len() / channels
+    let block: u64 = 4096
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"fLaC")
+    write_streaminfo(mut out, sample_rate, channels, bits_per, total, block)
+    let frame_no: u64 = 0
+    let pos: u64 = 0
+    while pos < total {
+        let n = std.num.min(block, total - pos)
+        let frame = encode_frame(samples, pos, n, channels, bits_per, sample_rate, frame_no)?
+        out.push_bytes(frame)
+        pos += n
+        frame_no += 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn write_streaminfo(mut out: std.bytes.Bytes, sample_rate: u64, channels: u64, bits_per: u64, total: u64, block: u64) {
+    out.push_byte(0x80) // last metadata, type 0
+    out.push_u24_be(34)
+    out.push_u16_be(block.to_u16())
+    out.push_u16_be(block.to_u16())
+    out.push_u24_be(0)
+    out.push_u24_be(0)
+    let packed_hi = ((sample_rate & 0xfffff) << 12) | (((channels - 1) & 7) << 9) | (((bits_per - 1) & 31) << 4) | ((total >> 32) & 0xf)
+    out.push_u32_be(packed_hi.to_u32())
+    out.push_u32_be(total.to_u32())
+    for _ in 0..16 { out.push_byte(0) }
+}
+
+priv fn encode_frame(samples: [i32], pos: u64, n: u64, channels: u64, bits_per: u64, sample_rate: u64, frame_no: u64) -> Vec<u8> fails { avutil.Error } {
+    let w = bits.Writer.new()
+    w.write(0x3ffe, 14)
+    w.write(0, 1)
+    w.write(0, 1) // fixed block size
+    let (bs_code, bs_extra, bs_extra_bits) = block_code(n)
+    w.write(bs_code, 4)
+    let (sr_code, sr_extra, sr_extra_bits) = rate_code(sample_rate)
+    w.write(sr_code, 4)
+    let (assign, planes, plane_bps) = choose_stereo(samples, pos, n, channels, bits_per)
+    w.write(assign, 4)
+    w.write(bps_code(bits_per), 3)
+    w.write(0, 1)
+    w.align()
+    write_utf8(mut w, frame_no)
+    if bs_extra_bits > 0 { w.write(bs_extra, bs_extra_bits) }
+    if sr_extra_bits > 0 { w.write(sr_extra, sr_extra_bits) }
+    w.align()
+    let header = w.bytes.clone()
+    let crc8 = avutil.crc8_flac(header)
+    w.write(crc8.to_u64(), 8)
+    for c in 0..planes.len() {
+        encode_subframe(mut w, planes[c].clone(), plane_bps[c])?
+    }
+    w.align()
+    let body = w.bytes.clone()
+    let crc16 = avutil.crc16_flac(body)
+    w.write(crc16.to_u64(), 16)
+    w.finish()
+}
+
+priv fn shift_to_bits(s: i32, bits_per: u64) -> i32 {
+    match bits_per {
+        8 => s >> 24
+        16 => s >> 16
+        24 => s >> 8
+        _ => s
+    }
+}
+
+priv fn block_code(n: u64) -> (u64, u64, u64) {
+    match n {
+        192 => (1, 0, 0)
+        576 => (2, 0, 0)
+        1152 => (3, 0, 0)
+        2304 => (4, 0, 0)
+        4608 => (5, 0, 0)
+        256 => (8, 0, 0)
+        512 => (9, 0, 0)
+        1024 => (10, 0, 0)
+        2048 => (11, 0, 0)
+        4096 => (12, 0, 0)
+        8192 => (13, 0, 0)
+        16384 => (14, 0, 0)
+        32768 => (15, 0, 0)
+        _ => if n <= 256 { (6, n - 1, 8) } else { (7, n - 1, 16) }
+    }
+}
+
+priv fn rate_code(rate: u64) -> (u64, u64, u64) {
+    match rate {
+        88200 => (1, 0, 0)
+        176400 => (2, 0, 0)
+        192000 => (3, 0, 0)
+        8000 => (4, 0, 0)
+        16000 => (5, 0, 0)
+        22050 => (6, 0, 0)
+        24000 => (7, 0, 0)
+        32000 => (8, 0, 0)
+        44100 => (9, 0, 0)
+        48000 => (10, 0, 0)
+        96000 => (11, 0, 0)
+        _ => if rate % 1000 == 0 && rate / 1000 <= 255 { (12, rate / 1000, 8) } else if rate <= 65535 { (13, rate, 16) } else { (0, 0, 0) }
+    }
+}
+
+priv fn bps_code(bits_per: u64) -> u64 {
+    match bits_per {
+        8 => 1
+        16 => 4
+        24 => 6
+        _ => 0
+    }
+}
+
+priv fn write_utf8(mut w: bits.Writer, v: u64) {
+    if v < 0x80 {
+        w.write(v, 8)
+    } else if v < 0x800 {
+        w.write(0xc0 | (v >> 6), 8)
+        w.write(0x80 | (v & 0x3f), 8)
+    } else if v < 0x10000 {
+        w.write(0xe0 | (v >> 12), 8)
+        w.write(0x80 | ((v >> 6) & 0x3f), 8)
+        w.write(0x80 | (v & 0x3f), 8)
+    } else {
+        w.write(0xf0 | (v >> 18), 8)
+        w.write(0x80 | ((v >> 12) & 0x3f), 8)
+        w.write(0x80 | ((v >> 6) & 0x3f), 8)
+        w.write(0x80 | (v & 0x3f), 8)
+    }
+}
+
+priv fn channel_plane(samples: [i32], pos: u64, n: u64, channels: u64, c: u64) -> Vec<i32> {
+    let ch = Vec.with_capacity<i32>(n)
+    for i in 0..n { ch.push(samples[(pos + i) * channels + c]) }
+    ch
+}
+
+priv fn plane_cost(samples: Vec<i32>, bps: u64) -> u64 {
+    let constant = true
+    for i in 1..samples.len() {
+        if samples[i] != samples[0] { constant = false; break }
+    }
+    if constant { return bps + 8 }
+    let best = std.u64.MAX
+    for order in 0..5 {
+        if order >= samples.len() { break }
+        let cost = rice_cost(fixed_residual(samples, order), 14)
+        if cost < best { best = cost }
+    }
+    let verbatim = samples.len() * bps
+    if best + 16 >= verbatim { verbatim } else { best }
+}
+
+priv fn choose_stereo(samples: [i32], pos: u64, n: u64, channels: u64, bits_per: u64) -> (u64, Vec<Vec<i32>>, Vec<u64>) {
+    let planes: Vec<Vec<i32>> = []
+    let bps: Vec<u64> = []
+    if channels != 2 {
+        for c in 0..channels {
+            planes.push(channel_plane(samples, pos, n, channels, c))
+            bps.push(bits_per)
+        }
+        return (channels - 1, planes, bps)
+    }
+    let left = channel_plane(samples, pos, n, 2, 0)
+    let right = channel_plane(samples, pos, n, 2, 1)
+    let side = Vec.with_capacity<i32>(n)
+    let mid = Vec.with_capacity<i32>(n)
+    for i in 0..n {
+        side.push(left[i] - right[i])
+        mid.push((left[i] + right[i]) >> 1)
+    }
+    let independent = plane_cost(left, bits_per) + plane_cost(right, bits_per)
+    let left_side = plane_cost(left, bits_per) + plane_cost(side, bits_per + 1)
+    let right_side = plane_cost(side, bits_per + 1) + plane_cost(right, bits_per)
+    let mid_side = plane_cost(mid, bits_per) + plane_cost(side, bits_per + 1)
+    if mid_side <= left_side && mid_side <= right_side && mid_side <= independent {
+        return (10, [mid, side], [bits_per, bits_per + 1])
+    }
+    if left_side <= right_side && left_side <= independent {
+        return (8, [left, side], [bits_per, bits_per + 1])
+    }
+    if right_side <= independent {
+        return (9, [side, right], [bits_per + 1, bits_per])
+    }
+    (1, [left, right], [bits_per, bits_per])
+}
+
+priv fn encode_subframe(mut w: bits.Writer, samples: Vec<i32>, bps: u64) fails { avutil.Error } {
+    if samples.len() == 0 { fail avutil.invalid(0, "empty subframe") }
+    let constant = true
+    for i in 1..samples.len() {
+        if samples[i] != samples[0] { constant = false; break }
+    }
+    if constant {
+        w.write(0, 1)
+        w.write(0, 6)
+        w.write(0, 1)
+        w.write(samples[0].to_u64() & ((1u64 << bps) - 1), bps)
+        return
+    }
+    let best_order: u64 = 0
+    let best_cost: u64 = std.u64.MAX
+    let best_res: Vec<i32> = []
+    for order in 0..5 {
+        if order >= samples.len() { break }
+        let res = fixed_residual(samples, order)
+        let cost = rice_cost(res, 4)
+        if cost < best_cost {
+            best_cost = cost
+            best_order = order
+            best_res = res
+        }
+    }
+    let verbatim_cost = samples.len() * bps
+    if best_cost + 16 >= verbatim_cost {
+        w.write(0, 1)
+        w.write(1, 6)
+        w.write(0, 1)
+        for s in samples {
+            w.write(s.to_u64() & ((1u64 << bps) - 1), bps)
+        }
+        return
+    }
+    w.write(0, 1)
+    w.write(8 + best_order, 6)
+    w.write(0, 1)
+    for i in 0..best_order {
+        w.write(samples[i].to_u64() & ((1u64 << bps) - 1), bps)
+    }
+    write_rice(mut w, best_res)
+}
+
+priv fn fixed_residual(samples: Vec<i32>, order: u64) -> Vec<i32> {
+    let out = Vec.with_capacity<i32>(samples.len() - order)
+    for i in order..samples.len() {
+        let pred = match order {
+            0 => 0i64
+            1 => samples[i - 1].to_i64()
+            2 => 2 * samples[i - 1].to_i64() - samples[i - 2].to_i64()
+            3 => 3 * samples[i - 1].to_i64() - 3 * samples[i - 2].to_i64() + samples[i - 3].to_i64()
+            _ => 4 * samples[i - 1].to_i64() - 6 * samples[i - 2].to_i64() + 4 * samples[i - 3].to_i64() - samples[i - 4].to_i64()
+        }
+        out.push((samples[i].to_i64() - pred).to_i32())
+    }
+    out
+}
+
+priv fn rice_cost(res: Vec<i32>, max_k: u64) -> u64 {
+    let best = std.u64.MAX
+    for k in 0..=max_k {
+        let cost = param_bits_cost(res, k)
+        if cost < best { best = cost }
+    }
+    best
+}
+
+priv fn param_bits_cost(res: Vec<i32>, k: u64) -> u64 {
+    let cost: u64 = 4
+    for s in res {
+        let folded = fold(s)
+        cost += (folded >> k) + 1 + k
+    }
+    cost
+}
+
+priv fn fold(s: i32) -> u64 {
+    fold_ok(s)
+}
+
+priv fn write_rice(mut w: bits.Writer, res: Vec<i32>) {
+    w.write(0, 2) // 4-bit rice
+    w.write(0, 4) // partition order 0
+    let best_k: u64 = 0
+    let best = std.u64.MAX
+    for k in 0..15 {
+        let c = param_bits_cost(res, k)
+        if c < best { best = c; best_k = k }
+    }
+    w.write(best_k, 4)
+    for s in res {
+        let folded = fold_ok(s)
+        let q = folded >> best_k
+        let rem = folded & ((1u64 << best_k) - 1)
+        w.write_unary(q)
+        if best_k > 0 { w.write(rem, best_k) }
+    }
+}
+
+priv fn fold_ok(s: i32) -> u64 {
+    if s >= 0 { s.to_u64() << 1 } else { ((-s.to_i64()).to_u64() << 1) - 1 }
+}

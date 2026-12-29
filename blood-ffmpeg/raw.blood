@@ -1,0 +1,56 @@
+/// Headerless PCM and raw video.
+namespace raw
+
+pub fn pcm_frame(fmt: avutil.SampleFmt, rate: u64, ch: u64, data: [u8]) -> avutil.Frame fails { avutil.Error } {
+    pcm.decode_frame(fmt, rate, ch, data, 0)?
+}
+
+pub fn video_frame(fmt: avutil.PixFmt, w: u64, h: u64, data: [u8]) -> avutil.Frame fails { avutil.Error } {
+    let n = avutil.PixFmt.frame_bytes(fmt, w, h)?
+    if data.len() < n { fail avutil.error(.Eof, 0, "rawvideo short") }
+    avutil.Frame.video(fmt, w, h, data[..n].to_vec())
+}
+
+pub fn pcm_info(fmt: avutil.SampleFmt, rate: u64, ch: u64, data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let bps = fmt.bytes()
+    if ch == 0 || bps == 0 { fail avutil.invalid(0, "raw pcm params") }
+    let samples = data.len() / (bps * ch)
+    let dur = if rate == 0 { 0 } else { (samples * 1_000_000 / rate).to_i64() }
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Audio
+        codec: pcm.codec_of(fmt)
+        sample_fmt: fmt
+        pix_fmt: .None
+        sample_rate: rate
+        channels: ch
+        width: 0
+        height: 0
+        duration_ts: samples.to_i64()
+        time_base: avutil.Rational.make(1, rate.to_i64())
+        bit_rate: rate * ch * bps * 8
+        extra: []
+    }
+    avutil.FormatInfo { format: .RawPcm, duration_us: dur, bit_rate: stream.bit_rate, streams: [stream] }
+}
+
+pub fn video_info(fmt: avutil.PixFmt, w: u64, h: u64, data: [u8]) -> avutil.FormatInfo fails { avutil.Error } {
+    let n = avutil.PixFmt.frame_bytes(fmt, w, h)?
+    let frames = if n == 0 { 0 } else { data.len() / n }
+    let stream = avutil.StreamInfo {
+        index: 0
+        media: .Video
+        codec: .Rawvideo
+        sample_fmt: .None
+        pix_fmt: fmt
+        sample_rate: 0
+        channels: 0
+        width: w
+        height: h
+        duration_ts: frames.to_i64()
+        time_base: avutil.Rational.make(1, 25)
+        bit_rate: 0
+        extra: []
+    }
+    avutil.FormatInfo { format: .RawVideo, duration_us: (frames * 40_000).to_i64(), bit_rate: 0, streams: [stream] }
+}

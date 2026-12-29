@@ -1,0 +1,208 @@
+namespace blood_grep
+
+@derive(Show)
+pub struct UsageError { pub msg: str }
+
+pub struct Options {
+    pub ignore_case: bool
+    pub invert: bool
+    pub line_num: bool
+    pub count: bool
+    pub files_with: bool
+    pub only_matching: bool
+    pub word: bool
+    pub quiet: bool
+    pub recursive: bool
+    pub with_filename: bool
+    pub no_filename: bool
+    pub max_count: Option<u64>
+    pub before: u64
+    pub after: u64
+    pub syntax: Syntax
+    pub patterns: Vec<Vec<u8>>
+    pub files: Vec<str>
+    pub filename_flag_set: bool
+}
+
+pub fn parse_args(args: [str]) -> Options fails { UsageError } {
+    let opt = Options {
+        ignore_case: false,
+        invert: false,
+        line_num: false,
+        count: false,
+        files_with: false,
+        only_matching: false,
+        word: false,
+        quiet: false,
+        recursive: false,
+        with_filename: false,
+        no_filename: false,
+        max_count: .None,
+        before: 0,
+        after: 0,
+        syntax: .Bre,
+        patterns: [],
+        files: [],
+        filename_flag_set: false
+    }
+    let i: u64 = 0
+    let end_flags = false
+    while i < args.len() {
+        let a = args[i]
+        if end_flags || a == "-" || !starts_dash(a) {
+            if opt.patterns.len() == 0 && !end_flags && a != "-" && starts_dash(a) {
+                fail UsageError { msg: "missing pattern" }
+            }
+            if opt.patterns.len() == 0 {
+                opt.patterns.push(bytes_of(a))
+            } else {
+                opt.files.push(a.clone())
+            }
+            i += 1
+            continue
+        }
+        if a == "--" {
+            end_flags = true
+            i += 1
+            continue
+        }
+        if a == "--help" {
+            fail UsageError { msg: "help" }
+        }
+        if starts_long(a) {
+            fail UsageError { msg: "unsupported long option" }
+        }
+        let ab: [u8] = a
+        let j: u64 = 1
+        while j < ab.len() {
+            let c = ab[j]
+            match c {
+                'F' => opt.syntax = .Fixed,
+                'E' => opt.syntax = .Ere,
+                'G' => opt.syntax = .Bre,
+                'i' => opt.ignore_case = true,
+                'v' => opt.invert = true,
+                'n' => opt.line_num = true,
+                'c' => opt.count = true,
+                'l' => opt.files_with = true,
+                'o' => opt.only_matching = true,
+                'w' => opt.word = true,
+                'q' => opt.quiet = true,
+                'r' => opt.recursive = true,
+                'R' => opt.recursive = true,
+                'H' => {
+                    opt.with_filename = true
+                    opt.no_filename = false
+                    opt.filename_flag_set = true
+                },
+                'h' => {
+                    opt.no_filename = true
+                    opt.with_filename = false
+                    opt.filename_flag_set = true
+                },
+                'e' => {
+                    let rest = slice_from(ab, j + 1)
+                    if rest.len() > 0 {
+                        opt.patterns.push(rest.to_vec())
+                    } else {
+                        i += 1
+                        if i >= args.len() { fail UsageError { msg: "option -e requires an argument" } }
+                        opt.patterns.push(bytes_of(args[i]))
+                    }
+                    j = ab.len()
+                    continue
+                },
+                'm' => {
+                    let (n, next_i, consumed_rest) = take_num(args, i, ab, j)?
+                    opt.max_count = .Some(n)
+                    if consumed_rest {
+                        j = ab.len()
+                        continue
+                    }
+                    i = next_i
+                    j = ab.len()
+                    continue
+                },
+                'A' => {
+                    let (n, next_i, consumed_rest) = take_num(args, i, ab, j)?
+                    opt.after = n
+                    if consumed_rest { j = ab.len(); continue }
+                    i = next_i
+                    j = ab.len()
+                    continue
+                },
+                'B' => {
+                    let (n, next_i, consumed_rest) = take_num(args, i, ab, j)?
+                    opt.before = n
+                    if consumed_rest { j = ab.len(); continue }
+                    i = next_i
+                    j = ab.len()
+                    continue
+                },
+                'C' => {
+                    let (n, next_i, consumed_rest) = take_num(args, i, ab, j)?
+                    opt.before = n
+                    opt.after = n
+                    if consumed_rest { j = ab.len(); continue }
+                    i = next_i
+                    j = ab.len()
+                    continue
+                },
+                _ => fail UsageError { msg: "unknown option" }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if opt.patterns.len() == 0 {
+        fail UsageError { msg: "missing pattern" }
+    }
+    opt
+}
+
+priv fn take_num(args: [str], i: u64, ab: [u8], j: u64) -> (u64, u64, bool) fails { UsageError } {
+    let rest = slice_from(ab, j + 1)
+    if rest.len() > 0 {
+        return (parse_u64_bytes(rest)?, i, true)
+    }
+    if i + 1 >= args.len() { fail UsageError { msg: "option requires a numeric argument" } }
+    (parse_u64_bytes(args[i + 1])?, i + 1, false)
+}
+
+priv fn parse_u64_bytes(s: [u8]) -> u64 fails { UsageError } {
+    if s.len() == 0 { fail UsageError { msg: "invalid number" } }
+    let n: u64 = 0
+    for b in s {
+        if !is_digit(b) { fail UsageError { msg: "invalid number" } }
+        let d = (b - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { fail UsageError { msg: "number too large" } }
+        n = n * 10 + d
+    }
+    n
+}
+
+priv fn starts_dash(a: str) -> bool {
+    let b: [u8] = a
+    b.len() > 0 && b[0] == '-'
+}
+
+priv fn starts_long(a: str) -> bool {
+    let b: [u8] = a
+    b.len() >= 2 && b[0] == '-' && b[1] == '-'
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    b.to_vec()
+}
+
+priv fn slice_from(b: [u8], from: u64) -> [u8] {
+    if from >= b.len() { return b[b.len()..] }
+    b[from..]
+}
+
+pub fn want_filename(opt: Options, nfiles: u64, recursive_hit: bool) -> bool {
+    if opt.no_filename { return false }
+    if opt.with_filename { return true }
+    nfiles > 1 || recursive_hit
+}

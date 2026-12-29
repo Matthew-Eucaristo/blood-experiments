@@ -1,0 +1,171 @@
+/// PCM sample packing and conversion. Integer PCM is little-endian.
+namespace pcm
+
+pub fn codec_of(fmt: avutil.SampleFmt) -> avutil.CodecId {
+    match fmt {
+        .U8 => .PcmU8
+        .S16 => .PcmS16le
+        .S24 => .PcmS24le
+        .S32 => .PcmS32le
+        .F32 => .PcmF32le
+        .None => .Unknown
+    }
+}
+
+pub fn decode_s32(fmt: avutil.SampleFmt, data: [u8]) -> Vec<i32> fails { avutil.Error } {
+    let bps = fmt.bytes()
+    if bps == 0 { fail avutil.unsupported("not a sample format") }
+    if data.len() % bps != 0 { fail avutil.invalid(0, "pcm length") }
+    let n = data.len() / bps
+    let out = Vec.with_capacity<i32>(n)
+    match fmt {
+        .U8 => {
+            for i in 0..n {
+                out.push((data[i].to_i32() - 128) << 24)
+            }
+        }
+        .S16 => {
+            for i in 0..n {
+                let v = std.bytes.load_u16_le(data, i * 2).to_i16()
+                out.push(v.to_i32() << 16)
+            }
+        }
+        .S24 => {
+            for i in 0..n {
+                let u = std.bytes.load_u24_le(data, i * 3)
+                let s = if u >= 0x800000 { u.to_i32() - 0x1000000 } else { u.to_i32() }
+                out.push(s << 8)
+            }
+        }
+        .S32 => {
+            for i in 0..n {
+                out.push(std.bytes.load_u32_le(data, i * 4).to_i32())
+            }
+        }
+        .F32 => {
+            for i in 0..n {
+                let bits = std.bytes.load_u32_le(data, i * 4)
+                let f = f32_from_bits(bits)
+                let scaled = (f * 2147483647.0).to_i32_sat()
+                out.push(scaled)
+            }
+        }
+        .None => { fail avutil.unsupported("not a sample format") }
+    }
+    out
+}
+
+pub fn encode_s32(fmt: avutil.SampleFmt, samples: [i32]) -> Vec<u8> fails { avutil.Error } {
+    let bps = fmt.bytes()
+    if bps == 0 { fail avutil.unsupported("not a sample format") }
+    let out = std.bytes.Bytes.with_capacity(samples.len() * bps)
+    match fmt {
+        .U8 => {
+            for s in samples {
+                let v = ((s >> 24) + 128)
+                out.push_byte(avutil.clamp_u8(v.to_i64()))
+            }
+        }
+        .S16 => {
+            for s in samples {
+                out.push_u16_le((s >> 16).to_u16())
+            }
+        }
+        .S24 => {
+            for s in samples {
+                out.push_u24_le(((s >> 8) & 0xffffff).to_u32())
+            }
+        }
+        .S32 => {
+            for s in samples {
+                out.push_u32_le(s.to_u32())
+            }
+        }
+        .F32 => {
+            for s in samples {
+                let f = s.to_f32() / 2147483647.0
+                out.push_u32_le(f32_to_bits(f))
+            }
+        }
+        .None => { fail avutil.unsupported("not a sample format") }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn to_f32(fmt: avutil.SampleFmt, data: [u8]) -> Vec<f32> fails { avutil.Error } {
+    let s = decode_s32(fmt, data)?
+    let out = Vec.with_capacity<f32>(s.len())
+    for v in s {
+        out.push(v.to_f32() / 2147483648.0)
+    }
+    out
+}
+
+pub fn from_f32(fmt: avutil.SampleFmt, samples: [f32]) -> Vec<u8> fails { avutil.Error } {
+    let s = Vec.with_capacity<i32>(samples.len())
+    for v in samples {
+        let x = std.f64.max(-1.0, std.f64.min(1.0, v.to_f64()))
+        s.push((x * 2147483647.0).to_i32_sat())
+    }
+    encode_s32(fmt, s)?
+}
+
+pub fn f32_from_bits(bits: u32) -> f32 {
+    // Reconstruct IEEE-754 binary32 without a bitcast intrinsic on f32 from u32 via f64 path.
+    let sign = if bits >> 31 == 1 { -1.0f32 } else { 1.0f32 }
+    let exp = ((bits >> 23) & 0xff).to_i32()
+    let frac = bits & 0x7fffff
+    if exp == 255 {
+        if frac == 0 { return sign * (1.0f32 / 0.0f32) }
+        return 0.0f32 / 0.0f32
+    }
+    if exp == 0 {
+        if frac == 0 { return sign * 0.0f32 }
+        let m = frac.to_f32() / 8388608.0f32
+        return sign * m * pow2(-126)
+    }
+    let m = 1.0f32 + frac.to_f32() / 8388608.0f32
+    sign * m * pow2(exp - 127)
+}
+
+pub fn f32_to_bits(x: f32) -> u32 {
+    if x.is_nan() { return 0x7fc00000 }
+    let sign: u32 = if x < 0.0 || (x == 0.0 && (1.0f32 / x) < 0.0) { 1 } else { 0 }
+    let ax = x.abs()
+    if ax == 0.0 { return sign << 31 }
+    if ax > 3.4028234e38 { return (sign << 31) | 0x7f800000 }
+    let e = std.f32.floor(std.f32.log2(ax)).to_i32()
+    let exp = e + 127
+    if exp <= 0 {
+        let frac = (ax / pow2(-126) * 8388608.0f32).round().to_u32()
+        return (sign << 31) | (frac & 0x7fffff)
+    }
+    if exp >= 255 { return (sign << 31) | 0x7f800000 }
+    let mant = ax / pow2(e)
+    let frac = ((mant - 1.0f32) * 8388608.0f32).round().to_u32()
+    if frac == 0x800000 {
+        return (sign << 31) | ((exp + 1).to_u32() << 23)
+    }
+    (sign << 31) | (exp.to_u32() << 23) | (frac & 0x7fffff)
+}
+
+priv fn pow2(e: i32) -> f32 {
+    std.f32.exp2(e.to_f32())
+}
+
+pub fn decode_frame(fmt: avutil.SampleFmt, rate: u64, ch: u64, data: [u8], pts: i64) -> avutil.Frame fails { avutil.Error } {
+    let bps = fmt.bytes()
+    if ch == 0 || bps == 0 { fail avutil.invalid(0, "bad pcm stream") }
+    if data.len() % (bps * ch) != 0 { fail avutil.invalid(0, "pcm frame size") }
+    let samples = data.len() / (bps * ch)
+    let owned = data.to_vec()
+    let f = avutil.Frame.audio(fmt, rate, ch, samples, move owned)
+    f.pts = pts
+    f
+}
+
+pub fn silence(fmt: avutil.SampleFmt, rate: u64, ch: u64, samples: u64) -> avutil.Frame {
+    let n = samples * ch * fmt.bytes()
+    let data = Vec.filled<u8>(n, 0)
+    avutil.Frame.audio(fmt, rate, ch, samples, move data)
+}

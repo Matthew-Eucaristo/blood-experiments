@@ -1,0 +1,193 @@
+# Blood experiments
+
+From-scratch rewrites of familiar systems tools in [Blood](https://blood-lang.org), measured honestly against the originals.
+
+This repository is a notebook, not a product. Each folder is one experiment: implement a useful slice of a well-known tool in Blood, check it against the original, and publish the numbers. Blood is a young systems language — memory-safe, no garbage collector, typed effects — and the point of these projects is to find out what that feels like on real parsers, codecs, search, and a tiny HTTP server.
+
+The originals remain the right tools. [FFmpeg](https://ffmpeg.org), [jq](https://jqlang.github.io/jq/), [GNU grep](https://www.gnu.org/software/grep/), [ripgrep](https://github.com/BurntSushi/ripgrep), [nginx](https://nginx.org), Go `net/http`, Node.js, and hyper are faster on the workloads that matter, support more of their languages, and are what you should run in production. The programs here are learning experiments. They are not replacements, drop-in clones, or claims that Blood is “done.”
+
+More experiments will land the same way. One folder per project, its own Blood package, its own README and comparison.
+
+Language: [blood-lang.org](https://blood-lang.org) · compiler: [anomalyco/blood](https://github.com/anomalyco/blood)
+
+## Projects
+
+| Project | What it is | Compared against | Blood | Docs |
+|---|---|---|---|---|
+| [blood-ffmpeg](blood-ffmpeg/) | Probe, decode, filter, encode, and mux a small set of audio/image formats (`bffmpeg`, `bffprobe`) | FFmpeg 6.1.1 | 0.0.25 | [README](blood-ffmpeg/README.md) · [COMPARISON](blood-ffmpeg/COMPARISON.md) |
+| [blood-jq](blood-jq/) | JSON parser plus a useful subset of the jq filter language | jq 1.7 | 0.0.25 | [README](blood-jq/README.md) · [COMPARISON](blood-jq/COMPARISON.md) |
+| [blood-grep](blood-grep/) | Streaming `grep`: literals, a common regex subset, recursive search | GNU grep 3.11 and ripgrep 16.0.0 | 0.0.26 | [README](blood-grep/README.md) · [COMPARISON](blood-grep/COMPARISON.md) |
+| [blood-http](blood-http/) | Minimal HTTP/1.1 server: parser, keep-alive, a handful of routes | nginx 1.30.9, Go `net/http`, Node.js, Rust axum/hyper | 0.0.26 | [README](blood-http/README.md) · [COMPARISON](blood-http/COMPARISON.md) |
+
+Each project is a self-contained Blood package. There is no root `package.blood`.
+
+## Results
+
+Speedup for the CLI tools is `baseline median wall time / Blood median wall time`. **A value above 1 means the Blood program finished sooner.** Every figure below is taken from the committed `bench/results.json` of that project. Nothing was rerun for this overview. Ratios here use two decimal places; the project COMPARISON files keep the extra digits.
+
+Like-with-like summaries:
+
+- **blood-ffmpeg** — geometric mean of timed codec and filter operations, **probes and `channel_mix_51_stereo` excluded**. Probe of a tiny MP4 is ~75× faster and would inflate the mean. The 5.1 mix copies channels while FFmpeg downmixes, so it is not comparable. The no-probe geomean is the codec/filter number. See [blood-ffmpeg/COMPARISON.md](blood-ffmpeg/COMPARISON.md).
+- **blood-jq** — geometric mean of the 12 queries in that tier. See [blood-jq/COMPARISON.md](blood-jq/COMPARISON.md).
+- **blood-grep** — **selective** geometric means. Dense-output cases and single-file `-l` early-exit are reported separately in [blood-grep/COMPARISON.md](blood-grep/COMPARISON.md) and are not in these headlines.
+
+Tiers are analogous job sizes (small / medium / large), not identical inputs. Campaigns ran on similar 4-core Xeon hosts with ~16 GiB RAM, but they are separate measurement runs with different hyperfine settings. Treat the table as a map of the experiments, not a single bake-off.
+
+| Workload | blood-ffmpeg vs FFmpeg 6.1.1 | blood-jq vs jq 1.7 | blood-grep vs GNU grep 3.11 | blood-grep vs ripgrep 16.0.0 |
+|---|---:|---:|---:|---:|
+| Startup | 72.45×† | 3.68× | 1.12× | 1.89× |
+| Light | 12.20×‡ | 1.71× | 1.06× | 1.75× |
+| Medium | 1.22×‡ | 0.21× | 0.36× | 0.20× |
+| Heavy | 0.72×‡ | 0.23× | 0.40× | 0.23× |
+| Directory (3,000 files) | — | — | 0.56× | 0.51× |
+| Linux subset (486.6 MiB) | — | — | 0.46× | 0.14× |
+
+† `bffmpeg -version` vs `ffmpeg -version` (0.508 ms vs 36.819 ms). This is process start, not a codec geomean, and it is omitted from the chart so the job means stay readable.
+
+‡ Geometric mean **without probe operations and without `channel_mix_51_stereo`** (28 ops per tier). Including probes, still excluding 5.1: light 17.08×, medium 2.03×, heavy 0.98×.
+
+![Headline geometric-mean speedup across Blood CLI experiments](charts/overview.png)
+
+Correctness on the implemented subset, from the same campaigns:
+
+| Project | Checks |
+|---|---|
+| blood-ffmpeg | 183 / 183 harness checks. 69 records are bit-exact; scale, resample, volume, and 5.1 mix use tolerances. |
+| blood-jq | 200 / 200 differential cases bit-exact vs jq 1.7; 22 / 22 Blood unit tests. |
+| blood-grep | 15 / 15 Blood unit tests; 477 / 477 vs GNU grep; 68 / 68 timed workloads matched GNU grep and ripgrep. |
+| blood-http | 23 / 23 Blood unit tests; 9 / 9 socket tests; 6 / 6 response bodies matched nginx, Go, Node, and Rust. |
+
+The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http is not on that chart: HTTP is a throughput comparison, not a CLI wall-time geomean.
+
+### blood-http (separate comparison)
+
+Throughput ratio is `blood median req/s / peer median req/s`. **A value above 1 means Blood served more requests per second.** That is the inverse of the CLI speedup formula above. Headlines are **single core, 64 keep-alive connections** (`oha`). Several two-core cells were limited by the load generator and are not used here; see [blood-http/COMPARISON.md](blood-http/COMPARISON.md).
+
+nginx's JSON, echo, and CPU routes run in **njs**. Only plaintext, static files, and connection-churn are native-nginx comparisons. blood-http is a minimal server: replies omit `Date` and `Server`, which the peers still send. nginx static files use `sendfile`; blood-http reads the file into memory.
+
+| Workload | vs nginx | vs Go | vs Node | vs Rust |
+|---|---:|---:|---:|---:|
+| plaintext | 1.06× | 1.92× | 1.91× | 1.23× |
+| JSON* | 1.56× | 2.02× | 1.92× | 1.24× |
+| POST echo* | 1.39× | 1.98× | 2.14× | 1.22× |
+| 1 KiB static | 0.97× | 1.91× | 2.40× | 1.53× |
+| 64 KiB static | 0.66× | 2.33× | 1.88× | 1.07× |
+| CPU loop* | 23.79× | 1.12× | 1.10× | 1.02× |
+| churn (keep-alive off) | 0.95× | 1.77× | 2.31× | 1.44× |
+
+\* vs nginx runs in njs, not native nginx.
+
+![blood-http throughput ratio, single core, 64 connections](charts/http-throughput.png)
+
+The HTTP chart is rebuilt from `blood-http/bench/raw/results.json` by `python3 scripts/http_overview_chart.py`. It does not launch `oha` or `wrk`.
+
+### Footnotes on methodology
+
+1. **Speedup definition is not the same everywhere.** CLI tools use `baseline / Blood` wall time (>1 = Blood faster). blood-http uses `blood / peer` requests per second (>1 = Blood faster). Do not read the HTTP table as if it were a geomean of the CLI chart.
+2. **What goes into a CLI mean is not uniform:** ffmpeg drops probes and the non-comparable 5.1 mix, grep drops dense and single-file `-l`, jq averages all 12 queries in the tier (two heavy inputs are much smaller than 65 MiB).
+3. **Startup is cheap in Blood** because these binaries link libc and a small runtime. FFmpeg loads a large codec set before it prints a version string; that 37 ms gap is most of the light-tier ffmpeg story. blood-http's published `startup.json` times are dominated by a 20 ms `wait_port` poll and are not used as headlines.
+4. **Wall times include process start.** Light CLI tiers are launch-cost measurements. Heavy tiers are the throughput comparison.
+5. **Memory models differ.** blood-ffmpeg and blood-jq read the whole input into owned Blood values. blood-grep streams 1 MiB chunks and stays at a few MiB RSS. blood-http's nginx RSS sums master and worker `VmRSS` and double-counts shared pages. Peak RSS is in each COMPARISON; it is not collapsed into the speedup chart.
+6. **Fair flags for grep.** Timed ripgrep is `rg --no-config --no-unicode -uuu -N --no-heading --color never` under `LC_ALL=C`, so case-folding and the file set match GNU grep. Default rg with Unicode and gitignore is a different program.
+7. **`channel_mix_51_stereo`** in blood-ffmpeg copies channels; FFmpeg downmixes. It is excluded from the ffmpeg geomeans and op counts, remains in the per-operation tables as not comparable, and is excluded from win/loss lists.
+8. **HTTP peers do more work per request** than blood-http (Date/Server headers, a fuller stack, nginx `sendfile` on static). Generator-limited two-core cells are lower bounds on server capacity, not upper bounds.
+9. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
+
+## What I learned so far
+
+1. **Startup is Blood’s most reliable win on CLI tools.** blood-ffmpeg prints `-version` in 0.51 ms versus FFmpeg’s 36.82 ms; blood-jq’s `-n null` is 0.47 ms versus jq’s 1.71 ms; blood-grep’s empty scan is 0.76 ms versus 0.85 ms for GNU grep and 1.43 ms for ripgrep. That is a real advantage on tiny jobs and on one-process-per-file batches. It is not a codec, parser, or search win. blood-http’s published startup file is not in this list: a 20 ms poll interval ate the measurement.
+2. **Once the working set leaves that regime, the originals pull away.** Heavy-tier no-probe ffmpeg is 0.72×. jq is 0.21–0.23× from a few megabytes up. grep/rg selective geomeans sit at 0.14–0.46× on medium, heavy, and the Linux subset. The crossovers are visible in each project’s scaling chart: jq between 10 KB and 100 KB, grep against GNU grep between 16 KiB and 256 KiB.
+3. **I/O shape dominates memory.** Whole-file pipelines (ffmpeg, jq) grow with the input — 1,213 MiB (about 1.2 GiB) RSS to copy a 30-minute WAV, 4,700 MiB (about 4.6 GiB) to identity-print 65.6 MiB of JSON. Streaming grep stays around 3.3 MiB on a 768 MiB file, next to GNU grep’s 2.0 MiB. Blood can do either; the first version of a toolkit tends to pick the simple one.
+4. **Ownership is visible in the numbers.** jq clones to satisfy Blood’s ownership rules and materializes heap strings, vecs, and maps. That is the heavy RSS and a chunk of the evaluator cost. grep never builds a document tree, and the RSS story changes.
+5. **Correctness on a bounded subset can be excellent.** Bit-exact WAV/FLAC/PNG/Y4M copies, 200/200 jq cases, 477/477 grep cases, 6/6 HTTP bodies. The failures that remain are algorithm gaps (linear resample vs libswresample, Pike VM vs a DFA, no LPC in FLAC, no `sendfile`), not an inability to write the program.
+6. **Parallelism is not free.** On sub-2 ms ffmpeg jobs, `parallel -j4` was slower than sequential blood-ffmpeg. grep’s 4-thread recursive pool helps, and still does not match ripgrep’s walker. Tiny work plus process or pool overhead is easy to misread as a language result.
+7. **A minimal HTTP server is not the same work as nginx.** blood-http omits `Date` and `Server`, reads static files into memory, and implements a handful of routes. nginx JSON/echo/CPU in this campaign run in njs, so those wins are not native-C nginx. On the native routes, one-core plaintext is a small lead (1.06×) and static/churn are losses (0.66–0.97×). The interesting remaining work on that side is `sendfile`, real headers, and not saturating the load generator.
+8. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
+
+## How to build
+
+Install Blood and put it on `PATH`:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version
+```
+
+Each project pins a toolchain in `package.blood` (`0.0.25` for ffmpeg and jq, `0.0.26` for grep and http). A newer `blood` on PATH will refuse an older pin. Download the pinned compilers from that newer Blood, then select them per command:
+
+```sh
+blood toolchain install 0.0.25
+blood toolchain install 0.0.26
+```
+
+The installer also accepts an exact version: `sh install.sh --version 0.0.25`. `BLOOD_TOOLCHAIN=X.Y.Z` then uses that toolchain from `~/.blood/toolchains/`.
+
+Build from inside the project directory. These are separate packages. `blood build` without `--dev` is a release build; `--release` is spelled out here to match the published binaries.
+
+```sh
+# blood-ffmpeg (Blood 0.0.25; `blood build` defaults to release)
+cd blood-ffmpeg
+mkdir -p bin
+BLOOD_TOOLCHAIN=0.0.25 blood build --release bffmpeg.main -o bin/bffmpeg
+BLOOD_TOOLCHAIN=0.0.25 blood build --release bffprobe.main -o bin/bffprobe
+
+# blood-jq (Blood 0.0.25)
+cd ../blood-jq
+BLOOD_TOOLCHAIN=0.0.25 blood build --release -o blood-jq
+BLOOD_TOOLCHAIN=0.0.25 blood test
+
+# blood-grep (Blood 0.0.26)
+cd ../blood-grep
+BLOOD_TOOLCHAIN=0.0.26 blood build --release -o blood-grep
+BLOOD_TOOLCHAIN=0.0.26 blood test
+
+# blood-http (Blood 0.0.26)
+cd ../blood-http
+BLOOD_TOOLCHAIN=0.0.26 blood build --release blood_http.main -o ./blood-http
+BLOOD_TOOLCHAIN=0.0.26 blood test
+python3 tests/run.py
+```
+
+Smoke commands, fixture generation, and full benchmark campaigns live in each project README. Benchmarks need extra tools (hyperfine, GNU `time`, the original binary, or for HTTP: nginx/njs, Go, Node, Rust, `oha`, `wrk`, `taskset`) and write large generated corpora that are gitignored.
+
+To regenerate only the overview charts from the committed JSON:
+
+```sh
+python3 scripts/overview_chart.py
+python3 scripts/http_overview_chart.py
+```
+
+## How the repo is organized
+
+```
+blood-experiments/
+  README.md                      this page
+  LICENSE                        MIT, Copyright 2026 Matthew Eucaristo
+  AGENTS.md                      notes for adding the next experiment
+  charts/overview.png            CLI wall-time chart, from committed JSON
+  charts/http-throughput.png     blood-http throughput ratios, separate chart
+  scripts/overview_chart.py
+  scripts/http_overview_chart.py
+  blood-ffmpeg/                  Blood 0.0.25 package
+  blood-jq/                      Blood 0.0.25 package
+  blood-grep/                    Blood 0.0.26 package
+  blood-http/                    Blood 0.0.26 package
+```
+
+Every experiment follows the same shape:
+
+- `package.blood` and `*.blood` sources at the package root
+- `README.md` — what it is, how to build, headline results
+- `COMPARISON.md` — full tables, methodology, charts
+- committed bench JSON — published measurements
+- `bench/charts/` — per-project figures
+- its own `.gitignore` for binaries, `.blood/`, and generated corpora
+
+A new experiment is another `blood-<name>/` folder in this list and a row in the tables above. CLI wall-time tools also get a series in `scripts/overview_chart.py`. HTTP throughput stays on `scripts/http_overview_chart.py`. Do not add a root Blood package; root-level ignore rules must not match a project directory name.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Copyright 2026 Matthew Eucaristo.
+
+The original tools these experiments are measured against have their own licenses. Nothing here redistributes FFmpeg, jq, GNU grep, ripgrep, nginx, Go, Node.js, or Rust.

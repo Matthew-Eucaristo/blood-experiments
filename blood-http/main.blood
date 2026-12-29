@@ -1,0 +1,124 @@
+namespace blood_http
+
+pub fn arg_value(args: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name {
+            return .Some(args[i + 1].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+}
+
+pub fn load_config() -> Config needs { std.sys.Env } {
+    let args = std.os.args()
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        return Config {
+            port: 0,
+            workers: 0,
+            root: "",
+            idle_ns: 0,
+            header_ns: 0,
+            max_conns: 0,
+        }
+    }
+    let port_text = arg_value(args, "--port") ?? (std.sys.Env.var("PORT") ?? "8080")
+    let workers_text = arg_value(args, "--workers") ?? (std.sys.Env.var("BLOOD_HTTP_WORKERS") ?? "1")
+    let root = arg_value(args, "--root") ?? (std.sys.Env.var("BLOOD_HTTP_ROOT") ?? "public")
+    let idle_ms = parse_u64_or(arg_value(args, "--idle-ms") ?? "30000", 30000)
+    let header_ms = parse_u64_or(arg_value(args, "--header-ms") ?? "10000", 10000)
+    let max_conns = parse_u64_or(arg_value(args, "--max-conns") ?? "4096", 4096)
+    let port_n = parse_u64_or(port_text, 8080)
+    let workers_n = parse_u64_or(workers_text, 1)
+    Config {
+        port: if port_n > 65535 { 8080 } else { port_n.to_u16() },
+        workers: if workers_n == 0 { 1 } else { workers_n },
+        root: root,
+        idle_ns: idle_ms * 1000000,
+        header_ns: header_ms * 1000000,
+        max_conns: max_conns,
+    }
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-http: experimental HTTP/1.1 server, not production-ready")
+    std.sys.Stdio.eprintln("usage: blood-http [--host 127.0.0.1] [--port 8080] [--workers N] [--root public]")
+    std.sys.Stdio.eprintln("                 [--idle-ms 30000] [--header-ms 10000] [--max-conns 4096]")
+}
+
+pub fn request_stop(flag: Shared<Atomic<bool>>) {
+    std.sync.Shared.with(flag, { a => a.store(true, .Relaxed) })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Signals } {
+    provide { std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if has_flag(args, "--help") || has_flag(args, "-h") {
+            print_help()
+            return 0
+        }
+        let cfg = std.sync.Shared.new(load_config())
+        std.sys.Stdio.eprintln("blood-http is experimental and not production-ready")
+        let stop = std.sync.Shared.new_atomic<bool>(false)
+        let signals = try {
+            std.sys.Signals.open([.Int, .Term])?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-http: cannot watch signals")
+                std.sync.Shared.release_atomic(move stop)
+                std.sync.Shared.release(move cfg)
+                return 1
+            },
+        }
+        scope {
+            let n = std.sync.Shared.with(cfg, { c => c.workers })
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..n {
+                tasks.push_linear(fork {
+                    let cfg_h = cfg.share()
+                    let cfg_s = std.sync.Shared.with(cfg_h, { c => c.clone() })
+                    std.sync.Shared.release(move cfg_h)
+                    let stop_s = stop.share()
+                    worker_main(cfg_s, move stop_s)
+                })
+            }
+            loop {
+                if stopped(stop) {
+                    break
+                }
+                let got = try {
+                    std.sys.Signals.wait(signals, .Some(200000000))?
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                if got is .Some(_) {
+                    request_stop(stop)
+                    break
+                }
+                continue
+            }
+            request_stop(stop)
+            tasks.drain_with { move t =>
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+        std.sys.Signals.close(move signals) ?? ()
+        std.sync.Shared.release_atomic(move stop)
+        std.sync.Shared.release(move cfg)
+        0
+    }
+}

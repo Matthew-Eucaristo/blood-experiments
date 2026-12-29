@@ -1,0 +1,90 @@
+namespace filter
+
+test "parse simple vf and af chains" {
+    let vf = parse_vf("scale=32:24,format=rgb24")?
+    assert vf.len() == 2
+    assert vf[0].kind is .Scale && vf[0].w == 32 && vf[0].h == 24
+    assert vf[0].scale_filter is .Bicubic
+    let bil = parse_vf("scale=16:12:flags=bilinear")?
+    assert bil[0].scale_filter is .Bilinear
+    assert vf[1].kind is .Format && vf[1].pix is .Rgb24
+    let af = parse_af("volume=0.5,aresample=22050")?
+    assert af.len() == 2
+    assert af[0].kind is .Volume
+    assert af[1].rate == 22050
+}
+
+test "crop then scale keeps requested size" {
+    let data = Vec.filled<u8>(16 * 16 * 3, 40)
+    let frame = avutil.Frame.video(.Rgb24, 16, 16, move data)
+    let out = apply_video(frame, parse_vf("crop=8:8:4:4,scale=4:4")?)?
+    assert out.width == 4 && out.height == 4
+    assert out.data.len() == 4 * 4 * 3
+}
+
+test "volume zero silences audio" {
+    let pcm = Vec.filled<u8>(16, 20)
+    let frame = avutil.Frame.audio(.S16, 8000, 1, 8, move pcm)
+    let out = apply_audio(frame, parse_af("volume=0")?)?
+    for b in out.data { assert b == 0 }
+}
+
+test "format conversion rgb to gray preserves size" {
+    let data = Vec.with_capacity<u8>(4 * 4 * 3)
+    for _ in 0..16 {
+        data.push(10)
+        data.push(20)
+        data.push(30)
+    }
+    let frame = avutil.Frame.video(.Rgb24, 4, 4, move data)
+    let out = swscale.convert(frame, .Gray8)?
+    assert out.pix_fmt is .Gray8
+    assert out.data.len() == 16
+}
+
+test "channel mix stereo to mono" {
+    let pcm = std.bytes.Bytes.new()
+    pcm.push_u16_le(1000)
+    pcm.push_u16_le(3000)
+    let frame = avutil.Frame.audio(.S16, 8000, 2, 1, std.bytes.Bytes.into_vec(move pcm))
+    let out = swresample.remix(frame, 1)?
+    assert out.channels == 1
+    assert out.nb_samples == 1
+}
+
+test "scale identity is bit exact" {
+    let data = Vec.with_capacity<u8>(5 * 3 * 3)
+    for i in 0..45 { data.push(i.to_u8()) }
+    let frame = avutil.Frame.video(.Rgb24, 5, 3, move data)
+    let out = swscale.scale(frame, 5, 3, .Bilinear)?
+    assert avutil.bytes_eq(out.data, frame.data)
+}
+
+test "aresample identity is bit exact" {
+    let pcm = std.bytes.Bytes.new()
+    for i in 0..16 { pcm.push_u16_le((i * 100).to_u16()) }
+    let frame = avutil.Frame.audio(.S16, 8000, 1, 16, std.bytes.Bytes.into_vec(move pcm))
+    let out = swresample.resample(frame, 8000)?
+    assert avutil.bytes_eq(out.data, frame.data)
+}
+
+test "aresample doubles length at 2x rate" {
+    let pcm = Vec.filled<u8>(32, 8)
+    let frame = avutil.Frame.audio(.S16, 8000, 1, 16, move pcm)
+    let out = swresample.resample(frame, 16000)?
+    assert out.sample_rate == 16000
+    assert out.nb_samples == 32
+}
+
+test "yuv420 roundtrip stays close" {
+    let data = Vec.with_capacity<u8>(8 * 8 * 3)
+    for i in 0..64 {
+        data.push((i * 3).to_u8())
+        data.push((i * 2).to_u8())
+        data.push(i.to_u8())
+    }
+    let frame = avutil.Frame.video(.Rgb24, 8, 8, move data)
+    let yuv = swscale.convert(frame, .Yuv420p)?
+    let back = swscale.convert(yuv, .Rgb24)?
+    assert avutil.psnr_u8(frame.data, back.data) > 30.0
+}

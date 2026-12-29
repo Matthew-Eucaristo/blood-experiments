@@ -1,0 +1,122 @@
+namespace blood_http
+
+pub const PLAINTEXT: str = "Hello, World!"
+pub const CPU_ITERS: u64 = 25000
+
+@derive(std.Json)
+pub struct JsonMsg {
+    pub message: str,
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub content_type: str,
+    pub body: Vec<u8>,
+    pub head_only: bool,
+    pub keep_alive: bool,
+}
+
+priv fn text_reply(status: u16, body: str, keep: bool, head: bool) -> Reply {
+    Reply {
+        status: status,
+        content_type: "text/plain; charset=utf-8",
+        body: std.bytes.of_str(body),
+        head_only: head,
+        keep_alive: keep,
+    }
+}
+
+priv fn bytes_reply(status: u16, move ctype: str, move body: Vec<u8>, keep: bool, head: bool) -> Reply {
+    Reply { status: status, content_type: ctype, body: body, head_only: head, keep_alive: keep }
+}
+
+@overflow(wrap)
+pub fn cpu_mix(iters: u64) -> u32 {
+    // xorshift32. A plain LCG was closed-formed by Blood and LLVM, which made
+    // the CPU workload measure the HTTP path instead of the loop.
+    let x: u32 = 1
+    for _ in 0..iters {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+    }
+    x
+}
+
+pub fn query_u64(query: str, key: str, fallback: u64) -> u64 {
+    if query.is_empty() {
+        return fallback
+    }
+    let parts = query.split("&")
+    for p in parts {
+        let kv = p.split("=")
+        if kv.len() == 2 && kv[0] == key {
+            return try { std.num.parse_u64(kv[1])? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+        }
+    }
+    fallback
+}
+
+pub fn handle(req: Request, root: str) -> Reply needs { std.sys.Fs } {
+    let keep = req.keep_alive
+    let head = req.head_only
+    if req.method is .Other {
+        return text_reply(405, "method not allowed\n", false, false)
+    }
+    if req.path == "/healthz" {
+        if req.method is .Post {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        return text_reply(200, "ok\n", keep, head)
+    }
+    if req.path == "/plaintext" {
+        if req.method is .Post {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        return text_reply(200, PLAINTEXT, keep, head)
+    }
+    if req.path == "/json" {
+        if req.method is .Post {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        let encoded = std.json.encode(JsonMsg { message: PLAINTEXT.clone() })
+        return bytes_reply(200, "application/json", std.bytes.of_str(encoded), keep, head)
+    }
+    if req.path == "/echo" {
+        if !(req.method is .Post) {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        return bytes_reply(200, "application/octet-stream", req.body.clone(), keep, false)
+    }
+    if req.path == "/cpu" {
+        if req.method is .Post {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        let iters = query_u64(req.query, "n", CPU_ITERS)
+        let capped = if iters > 1000000 { 1000000 } else { iters }
+        let n = cpu_mix(capped)
+        let body = ""
+        std.text.push_u64(mut body, n.to_u64())
+        body.push("\n")
+        return text_reply(200, body, keep, head)
+    }
+    if req.path.starts_with("/static/") {
+        if req.method is .Post {
+            return text_reply(405, "method not allowed\n", keep, false)
+        }
+        let rel = req.path[1..].clone()
+        match read_static(root, rel) {
+            .Some(pair) => return bytes_reply(200, pair.1, pair.0, keep, head),
+            .None => return text_reply(404, "not found\n", keep, head),
+        }
+    }
+    text_reply(404, "not found\n", keep, head)
+}
+
+pub fn error_reply(status: u16, keep: bool) -> Reply {
+    let reason = status_reason(status)
+    let body = ""
+    body.push(reason)
+    body.push("\n")
+    text_reply(status, body, keep, false)
+}

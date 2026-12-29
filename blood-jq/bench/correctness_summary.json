@@ -1,0 +1,19 @@
+{
+  "differential": {
+    "bit_exact": 200,
+    "semantic": 0,
+    "both_error": 0,
+    "fail": 0
+  },
+  "differential_total": 200,
+  "fuzz_json": {
+    "n": 84,
+    "clean": 84,
+    "crash": 0
+  },
+  "fuzz_filter": {
+    "n": 83,
+    "clean": 83,
+    "crash": 0
+  }
+}

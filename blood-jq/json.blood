@@ -1,0 +1,387 @@
+namespace blood_jq
+
+pub struct JsonError {
+    msg: str
+    at: u64
+}
+
+pub struct Parser {
+    src: [u8]
+    pos: u64
+    depth: u64
+}
+
+const MAX_DEPTH: u64 = 1024
+
+pub fn JsonError.fmt(e: JsonError) -> str {
+    "JSON parse error at byte ${e.at}: ${e.msg}"
+}
+
+priv fn perr(p: Parser, msg: str) -> JsonError { JsonError { msg: msg.clone(), at: p.pos } }
+
+priv fn peek(p: Parser) -> u8 {
+    if p.pos < p.src.len() { p.src[p.pos] } else { 0 }
+}
+
+priv fn at_end(p: Parser) -> bool { p.pos >= p.src.len() }
+
+priv fn bump(mut p: Parser) {
+    if p.pos < p.src.len() { p.pos += 1 }
+}
+
+priv fn skip_ws(mut p: Parser) {
+    while p.pos < p.src.len() {
+        let c = p.src[p.pos]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { p.pos += 1 } else { break }
+    }
+}
+
+priv fn expect(mut p: Parser, c: u8) fails { JsonError } {
+    if peek(p) != c { fail perr(p, "unexpected character") }
+    bump(mut p)
+}
+
+pub fn parse_all(src: [u8]) -> Vec<Value> fails { JsonError } {
+    let p = Parser { src, pos: 0, depth: 0 }
+    skip_ws(mut p)
+    let out: Vec<Value> = []
+    if at_end(p) { return out }
+    while true {
+        skip_ws(mut p)
+        if at_end(p) { break }
+        out.push(parse_value(mut p)?)
+        skip_ws(mut p)
+        if at_end(p) { break }
+    }
+    out
+}
+
+pub fn parse_one(src: [u8]) -> Value fails { JsonError } {
+    let vs = parse_all(src)?
+    if vs.len() == 0 { fail JsonError { msg: "empty input", at: 0 } }
+    if vs.len() != 1 { fail JsonError { msg: "expected a single JSON value", at: 0 } }
+    vs[0].clone()
+}
+
+priv fn parse_value(mut p: Parser) -> Value fails { JsonError } {
+    if p.depth >= MAX_DEPTH { fail perr(p, "exceeded max nesting depth") }
+    skip_ws(mut p)
+    if at_end(p) { fail perr(p, "unexpected end of input") }
+    let c = peek(p)
+    if c == 'n' { return parse_lit(mut p, "null", .Null)? }
+    if c == 't' { return parse_lit(mut p, "true", .Bool(true))? }
+    if c == 'f' { return parse_lit(mut p, "false", .Bool(false))? }
+    if c == '"' { return .Str(parse_string(mut p)?) }
+    if c == '[' { return parse_array(mut p)? }
+    if c == '{' { return parse_object(mut p)? }
+    if c == '-' || (c >= '0' && c <= '9') { return parse_number(mut p)? }
+    fail perr(p, "unexpected character")
+}
+
+priv fn parse_lit(mut p: Parser, lit: str, move v: Value) -> Value fails { JsonError } {
+    for i in 0..lit.len() {
+        if peek(p) != lit.byte(i) { fail perr(p, "invalid literal") }
+        bump(mut p)
+    }
+    v
+}
+
+priv fn parse_array(mut p: Parser) -> Value fails { JsonError } {
+    expect(mut p, '[')?
+    p.depth += 1
+    let xs: Vec<Value> = []
+    skip_ws(mut p)
+    if peek(p) == ']' {
+        bump(mut p)
+        p.depth -= 1
+        return .Arr(xs)
+    }
+    while true {
+        xs.push(parse_value(mut p)?)
+        skip_ws(mut p)
+        let c = peek(p)
+        if c == ',' {
+            bump(mut p)
+            skip_ws(mut p)
+            if peek(p) == ']' { fail perr(p, "trailing comma") }
+        } else if c == ']' {
+            bump(mut p)
+            p.depth -= 1
+            return .Arr(xs)
+        } else { fail perr(p, "expected ',' or ']'") }
+    }
+    .Arr(xs)
+}
+
+priv fn parse_object(mut p: Parser) -> Value fails { JsonError } {
+    expect(mut p, '{')?
+    p.depth += 1
+    let o = Obj.new()
+    skip_ws(mut p)
+    if peek(p) == '}' {
+        bump(mut p)
+        p.depth -= 1
+        return .Obj(o)
+    }
+    while true {
+        skip_ws(mut p)
+        if peek(p) != '"' { fail perr(p, "expected object key") }
+        let k = parse_string(mut p)?
+        skip_ws(mut p)
+        expect(mut p, ':')?
+        let v = parse_value(mut p)?
+        o.set(k, move v)
+        skip_ws(mut p)
+        let c = peek(p)
+        if c == ',' {
+            bump(mut p)
+            skip_ws(mut p)
+            if peek(p) == '}' { fail perr(p, "trailing comma") }
+        } else if c == '}' {
+            bump(mut p)
+            p.depth -= 1
+            return .Obj(o)
+        } else { fail perr(p, "expected ',' or '}'") }
+    }
+    .Obj(o)
+}
+
+priv fn parse_number(mut p: Parser) -> Value fails { JsonError } {
+    let start = p.pos
+    if peek(p) == '-' { bump(mut p) }
+    if at_end(p) { fail perr(p, "truncated number") }
+    let c0 = peek(p)
+    if c0 == '0' {
+        bump(mut p)
+        if peek(p) >= '0' && peek(p) <= '9' { fail perr(p, "leading zero") }
+    } else if c0 >= '1' && c0 <= '9' {
+        bump(mut p)
+        while peek(p) >= '0' && peek(p) <= '9' { bump(mut p) }
+    } else { fail perr(p, "invalid number") }
+    if peek(p) == '.' {
+        bump(mut p)
+        if !(peek(p) >= '0' && peek(p) <= '9') { fail perr(p, "digit expected after '.'") }
+        while peek(p) >= '0' && peek(p) <= '9' { bump(mut p) }
+    }
+    if peek(p) == 'e' || peek(p) == 'E' {
+        bump(mut p)
+        if peek(p) == '+' || peek(p) == '-' { bump(mut p) }
+        if !(peek(p) >= '0' && peek(p) <= '9') { fail perr(p, "digit expected in exponent") }
+        while peek(p) >= '0' && peek(p) <= '9' { bump(mut p) }
+    }
+    let lex_bytes = p.src[start..p.pos]
+    let lit = std.text.from_utf8_slice(lex_bytes) catch { _ => fail perr(p, "invalid number encoding") }
+    let f = std.num.parse_f64(lit) catch { _ => 0.0 }
+    .Num(Num.lit(f, reprint_literal(lit)))
+}
+
+priv fn parse_hex4(mut p: Parser) -> u32 fails { JsonError } {
+    let v: u32 = 0
+    for _ in 0..4 {
+        let c = peek(p)
+        let d: u32 = 0
+        if c >= '0' && c <= '9' { d = (c - '0').to_u32() }
+        else if c >= 'a' && c <= 'f' { d = (c - 'a').to_u32() + 10 }
+        else if c >= 'A' && c <= 'F' { d = (c - 'A').to_u32() + 10 }
+        else { fail perr(p, "invalid \\u escape") }
+        v = (v << 4) | d
+        bump(mut p)
+    }
+    v
+}
+
+priv fn parse_string(mut p: Parser) -> str fails { JsonError } {
+    expect(mut p, '"')?
+    let buf = std.bytes.Bytes.new()
+    while true {
+        if at_end(p) { fail perr(p, "unterminated string") }
+        let c = peek(p)
+        if c == '"' {
+            bump(mut p)
+            return buf.to_str() catch { _ => fail perr(p, "invalid UTF-8 in string") }
+        }
+        if c < 0x20 { fail perr(p, "unescaped control character") }
+        if c == '\\' {
+            bump(mut p)
+            if at_end(p) { fail perr(p, "unterminated escape") }
+            let e = peek(p)
+            bump(mut p)
+            if e == '"' { buf.push_byte('"') }
+            else if e == '\\' { buf.push_byte('\\') }
+            else if e == '/' { buf.push_byte('/') }
+            else if e == 'b' { buf.push_byte(8) }
+            else if e == 'f' { buf.push_byte(12) }
+            else if e == 'n' { buf.push_byte('\n') }
+            else if e == 'r' { buf.push_byte('\r') }
+            else if e == 't' { buf.push_byte('\t') }
+            else if e == 'u' {
+                let u = parse_hex4(mut p)?
+                if u >= 0xD800 && u <= 0xDBFF {
+                    if peek(p) != '\\' { fail perr(p, "unpaired surrogate") }
+                    bump(mut p)
+                    if peek(p) != 'u' { fail perr(p, "unpaired surrogate") }
+                    bump(mut p)
+                    let lo = parse_hex4(mut p)?
+                    if lo < 0xDC00 || lo > 0xDFFF { fail perr(p, "invalid low surrogate") }
+                    let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+                    buf.push_scalar(cp)
+                } else if u >= 0xDC00 && u <= 0xDFFF {
+                    fail perr(p, "unpaired low surrogate")
+                } else {
+                    buf.push_scalar(u)
+                }
+            } else { fail perr(p, "invalid escape") }
+        } else {
+            let start = p.pos
+            let n = p.src.len()
+            while p.pos < n {
+                let d = p.src[p.pos]
+                if d == '"' || d == '\\' || d < 0x20 { break }
+                p.pos += 1
+            }
+            buf.push_bytes(p.src[start..p.pos])
+        }
+    }
+    ""
+}
+
+/// Reprint a JSON number literal the way jq 1.7 / decNumber does.
+pub fn reprint_literal(lit: str) -> str {
+    let s = lit
+    let i: u64 = 0
+    let neg = false
+    if s.len() > 0 && s.byte(0) == '-' {
+        neg = true
+        i = 1
+    }
+    let exp_at: Option<u64> = .None
+    for k in i..s.len() {
+        let c = s.byte(k)
+        if c == 'e' || c == 'E' { exp_at = .Some(k) }
+    }
+    if exp_at is .None { return s.clone() }
+    let epos = exp_at ?? 0
+    let coeff = s[i..epos]
+    let exp_s = s[epos + 1..]
+    let exp = parse_exp(exp_s)
+    // Build coefficient digits and decimal exponent.
+    let digits = ""
+    let frac: i64 = 0
+    let seen_dot = false
+    for k in 0..coeff.len() {
+        let c = coeff.byte(k)
+        if c == '.' { seen_dot = true }
+        else {
+            digits.push(digit_str(c))
+            if seen_dot { frac += 1 }
+        }
+    }
+    // strip leading zeros but keep one
+    let d = digits
+    let z: u64 = 0
+    while z + 1 < d.len() && d.byte(z) == '0' { z += 1 }
+    if z > 0 { d = d[z..].clone() }
+    let exp10 = exp - frac
+    format_dec(neg, d, exp10)
+}
+
+priv fn parse_exp(s: str) -> i64 {
+    if s.len() == 0 { return 0 }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == '+' { i = 1 }
+    else if s.byte(0) == '-' { neg = true; i = 1 }
+    let n: i64 = 0
+    while i < s.len() {
+        n = n * 10 + (s.byte(i) - '0').to_i64()
+        i += 1
+    }
+    if neg { -n } else { n }
+}
+
+priv fn format_dec(neg: bool, digits: str, exp10: i64) -> str {
+    // value = digits * 10^exp10, decimal point after all digits
+    let nd = digits.len().to_i64()
+    let adj = exp10 + nd - 1
+    let out = ""
+    if neg { out.push("-") }
+    if exp10 >= 0 {
+        // integer with trailing zeros, but jq keeps scientific if original exp made exp10>0
+        // After absorbing fraction, exp10>0 means scientific.
+        out.push(digits)
+        out.push("E+")
+        std.text.push_i64(mut out, exp10)
+        // Wait: if exp10>0 we should print scientific using adjusted form.
+        // Rebuild properly below.
+        return format_sci_or_plain(neg, digits, exp10)
+    }
+    // exp10 < 0: decimal point sits inside or before digits
+    let point = nd + exp10
+    if adj >= -6 {
+        if point <= 0 {
+            out.push("0.")
+            let z = -point
+            for _ in 0..z.to_u64() { out.push("0") }
+            out.push(digits)
+        } else {
+            out.push(digits[0..point.to_u64()])
+            out.push(".")
+            out.push(digits[point.to_u64()..])
+        }
+        out
+    } else {
+        format_sci_or_plain(neg, digits, exp10)
+    }
+}
+
+priv fn format_sci_or_plain(neg: bool, digits: str, exp10: i64) -> str {
+    let nd = digits.len().to_i64()
+    if exp10 == 0 {
+        let out = ""
+        if neg { out.push("-") }
+        out.push(digits)
+        return out
+    }
+    if exp10 > 0 {
+        let out = ""
+        if neg { out.push("-") }
+        if nd == 1 {
+            out.push(digits)
+        } else {
+            out.push(digit_str(digits.byte(0)))
+            out.push(".")
+            out.push(digits[1..])
+        }
+        out.push("E+")
+        let adj = exp10 + nd - 1
+        std.text.push_i64(mut out, adj)
+        return out
+    }
+    // scientific with negative adjusted exponent
+    let out = ""
+    if neg { out.push("-") }
+    if nd == 1 {
+        out.push(digits)
+    } else {
+        out.push(digit_str(digits.byte(0)))
+        out.push(".")
+        out.push(digits[1..])
+    }
+    out.push("E")
+    let adj = exp10 + nd - 1
+    std.text.push_i64(mut out, adj)
+    out
+}
+
+priv fn digit_str(c: u8) -> str {
+    if c == '0' { "0" }
+    else if c == '1' { "1" }
+    else if c == '2' { "2" }
+    else if c == '3' { "3" }
+    else if c == '4' { "4" }
+    else if c == '5' { "5" }
+    else if c == '6' { "6" }
+    else if c == '7' { "7" }
+    else if c == '8' { "8" }
+    else { "9" }
+}

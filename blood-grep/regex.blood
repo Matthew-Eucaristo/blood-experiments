@@ -1,0 +1,974 @@
+namespace blood_grep
+
+pub const MAX_PATTERN: u64 = 1_048_576
+pub const MAX_NFA: u64 = 200_000
+pub const MAX_REPEAT: u64 = 1_000
+
+@derive(Copy, Eq, Show)
+pub enum Syntax { Bre, Ere, Fixed }
+
+@derive(Show)
+pub struct PatternError { pub msg: str }
+
+enum Node {
+    Empty
+    Byte { b: u8 }
+    Any
+    Class { map: Vec<u8> }
+    Cat { kids: Vec<u64> }
+    Alt { kids: Vec<u64> }
+    Star { inner: u64 }
+    Plus { inner: u64 }
+    Quest { inner: u64 }
+    Repeat { inner: u64, min: u64, max: u64, unbounded: bool }
+    Bol
+    Eol
+    WBound
+    NWBound
+}
+
+@derive(Copy)
+enum Op { Byte, Any, Class, Split, Jmp, Match, Bol, Eol, WBound, NWBound }
+
+@derive(Copy)
+struct Inst { op: Op, x: u32, y: u32, b: u8, class: u32 }
+
+pub struct Nfa {
+    insts: Vec<Inst>
+    classes: Vec<Vec<u8>>
+    start: u32
+    icase: bool
+    pub literal: Vec<u8>
+    pub is_literal: bool
+    pub prefilter: Vec<u8>
+}
+
+@derive(Copy)
+struct Thread { pc: u32, start: u32 }
+
+pub struct Matcher {
+    nfa: Nfa
+    clist: Vec<Thread>
+    nlist: Vec<Thread>
+    seen: Vec<u32>
+    gen: u32
+    stack: Vec<u32>
+    starts: Vec<u32>
+}
+
+struct Parser {
+    pat: Vec<u8>
+    i: u64
+    ere: bool
+    icase: bool
+    nodes: Vec<Node>
+}
+
+pub fn compile_pattern(pat: [u8], syntax: Syntax, icase: bool) -> Nfa fails { PatternError } {
+    if pat.len() > MAX_PATTERN {
+        fail PatternError { msg: "pattern too long" }
+    }
+    if syntax is .Fixed {
+        return literal_nfa(pat, icase)
+    }
+    let p = Parser { pat: pat.to_vec(), i: 0, ere: syntax is .Ere, icase, nodes: [] }
+    let root = parse_alt(mut p)?
+    if p.i != p.pat.len() {
+        fail PatternError { msg: "trailing junk in pattern" }
+    }
+    compile_ast(p.nodes, root, icase)?
+}
+
+priv fn literal_nfa(pat: [u8], icase: bool) -> Nfa {
+    let lit = if icase { lower_bytes(pat) } else { pat.to_vec() }
+    Nfa {
+        insts: [],
+        classes: [],
+        start: 0,
+        icase,
+        literal: lit.clone(),
+        is_literal: true,
+        prefilter: lit
+    }
+}
+
+priv fn lower_bytes(pat: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in pat { out.push(ascii_lower(b)) }
+    out
+}
+
+priv fn parse_alt(mut p: Parser) -> u64 fails { PatternError } {
+    let kids: Vec<u64> = []
+    kids.push(parse_concat(mut p)?)
+    while is_alt(p) {
+        p.i += if p.ere { 1 } else { 2 }
+        kids.push(parse_concat(mut p)?)
+    }
+    if kids.len() == 1 { return kids[0] }
+    emit(mut p, .Alt { kids })
+}
+
+priv fn is_alt(p: Parser) -> bool {
+    if p.i >= p.pat.len() { return false }
+    if p.ere { return p.pat[p.i] == '|' }
+    p.i + 1 < p.pat.len() && p.pat[p.i] == '\\' && p.pat[p.i + 1] == '|'
+}
+
+priv fn parse_concat(mut p: Parser) -> u64 fails { PatternError } {
+    let kids: Vec<u64> = []
+    while p.i < p.pat.len() && !is_alt(p) && !is_group_end(p) {
+        kids.push(parse_repeat(mut p)?)
+    }
+    if kids.len() == 0 { return emit(mut p, .Empty) }
+    if kids.len() == 1 { return kids[0] }
+    emit(mut p, .Cat { kids })
+}
+
+priv fn is_group_end(p: Parser) -> bool {
+    if p.i >= p.pat.len() { return false }
+    if p.ere { return p.pat[p.i] == ')' }
+    p.i + 1 < p.pat.len() && p.pat[p.i] == '\\' && p.pat[p.i + 1] == ')'
+}
+
+priv fn parse_repeat(mut p: Parser) -> u64 fails { PatternError } {
+    let atom = parse_atom(mut p)?
+    if p.i >= p.pat.len() { return atom }
+    let c = p.pat[p.i]
+    if c == '*' {
+        p.i += 1
+        return emit(mut p, .Star { inner: atom })
+    }
+    if p.ere {
+        if c == '+' {
+            p.i += 1
+            return emit(mut p, .Plus { inner: atom })
+        }
+        if c == '?' {
+            p.i += 1
+            return emit(mut p, .Quest { inner: atom })
+        }
+        if c == '{' {
+            return parse_brace(mut p, atom, false)?
+        }
+        return atom
+    }
+    if c == '\\' && p.i + 1 < p.pat.len() {
+        let n = p.pat[p.i + 1]
+        if n == '+' {
+            p.i += 2
+            return emit(mut p, .Plus { inner: atom })
+        }
+        if n == '?' {
+            p.i += 2
+            return emit(mut p, .Quest { inner: atom })
+        }
+        if n == '{' {
+            return parse_brace(mut p, atom, true)?
+        }
+    }
+    atom
+}
+
+priv fn parse_brace(mut p: Parser, atom: u64, bre: bool) -> u64 fails { PatternError } {
+    let save = p.i
+    p.i += if bre { 2 } else { 1 }
+    let min_s = parse_number(mut p)
+    let unbounded = false
+    let max_v = min_s ?? 0
+    let min_v = min_s ?? 0
+    if p.i < p.pat.len() && p.pat[p.i] == ',' {
+        p.i += 1
+        if parse_number(mut p) is .Some(m) {
+            max_v = m
+        } else {
+            unbounded = true
+            max_v = 0
+        }
+    } else if min_s is .None {
+        p.i = save
+        return atom
+    } else {
+        max_v = min_v
+    }
+    if bre {
+        if p.i + 1 >= p.pat.len() || p.pat[p.i] != '\\' || p.pat[p.i + 1] != '}' {
+            p.i = save
+            return atom
+        }
+        p.i += 2
+    } else {
+        if p.i >= p.pat.len() || p.pat[p.i] != '}' {
+            p.i = save
+            return atom
+        }
+        p.i += 1
+    }
+    if min_s is .None && !unbounded && max_v == 0 && save == p.i {
+        return atom
+    }
+    let min_n = min_s ?? 0
+    if min_n > MAX_REPEAT || (!unbounded && max_v > MAX_REPEAT) {
+        fail PatternError { msg: "repetition count too large" }
+    }
+    if !unbounded && max_v < min_n {
+        fail PatternError { msg: "invalid repetition range" }
+    }
+    emit(mut p, .Repeat { inner: atom, min: min_n, max: max_v, unbounded })
+}
+
+priv fn parse_number(mut p: Parser) -> Option<u64> {
+    if p.i >= p.pat.len() || !is_digit(p.pat[p.i]) { return .None }
+    let n: u64 = 0
+    while p.i < p.pat.len() && is_digit(p.pat[p.i]) {
+        let d = (p.pat[p.i] - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { n = std.u64.MAX } else { n = n * 10 + d }
+        p.i += 1
+    }
+    .Some(n)
+}
+
+priv fn parse_atom(mut p: Parser) -> u64 fails { PatternError } {
+    if p.i >= p.pat.len() {
+        fail PatternError { msg: "unexpected end of pattern" }
+    }
+    let c = p.pat[p.i]
+    if c == '.' {
+        p.i += 1
+        return emit(mut p, .Any)
+    }
+    if c == '^' && bol_special(p) {
+        p.i += 1
+        return emit(mut p, .Bol)
+    }
+    if c == '$' && eol_special(p) {
+        p.i += 1
+        return emit(mut p, .Eol)
+    }
+    if c == '[' {
+        return parse_class(mut p)?
+    }
+    if p.ere && c == '(' {
+        p.i += 1
+        let inner = parse_alt(mut p)?
+        if p.i >= p.pat.len() || p.pat[p.i] != ')' {
+            fail PatternError { msg: "unmatched (" }
+        }
+        p.i += 1
+        return inner
+    }
+    if !p.ere && c == '\\' && p.i + 1 < p.pat.len() && p.pat[p.i + 1] == '(' {
+        p.i += 2
+        let inner = parse_alt(mut p)?
+        if p.i + 1 >= p.pat.len() || p.pat[p.i] != '\\' || p.pat[p.i + 1] != ')' {
+            fail PatternError { msg: "unmatched \\(" }
+        }
+        p.i += 2
+        return inner
+    }
+    if c == '\\' {
+        return parse_escape(mut p)?
+    }
+    if p.ere && (c == '*' || c == '+' || c == '?' || c == '{') {
+        fail PatternError { msg: "quantifier applied to empty atom" }
+    }
+    if !p.ere && c == '*' {
+        fail PatternError { msg: "quantifier applied to empty atom" }
+    }
+    if p.ere && (c == ')' || c == '|') {
+        fail PatternError { msg: "unexpected metacharacter" }
+    }
+    p.i += 1
+    emit_byte(mut p, c)
+}
+
+priv fn bol_special(p: Parser) -> bool {
+    if p.ere { return true }
+    if p.i == 0 { return true }
+    if p.i >= 2 && p.pat[p.i - 2] == '\\' && (p.pat[p.i - 1] == '|' || p.pat[p.i - 1] == '(') { return true }
+    false
+}
+
+priv fn eol_special(p: Parser) -> bool {
+    if p.ere { return true }
+    if p.i + 1 == p.pat.len() { return true }
+    if p.i + 2 <= p.pat.len() && p.pat[p.i + 1] == '\\' && (p.pat[p.i + 1] == '|' || (p.i + 2 < p.pat.len() && (p.pat[p.i + 2] == '|' || p.pat[p.i + 2] == ')'))) {
+        return true
+    }
+    false
+}
+
+priv fn parse_escape(mut p: Parser) -> u64 fails { PatternError } {
+    p.i += 1
+    if p.i >= p.pat.len() {
+        fail PatternError { msg: "trailing backslash" }
+    }
+    let c = p.pat[p.i]
+    p.i += 1
+    match c {
+        'n' => emit_byte(mut p, '\n'),
+        't' => emit_byte(mut p, '\t'),
+        'r' => emit_byte(mut p, '\r'),
+        'f' => emit_byte(mut p, 12u8),
+        'v' => emit_byte(mut p, 11u8),
+        'w' => emit(mut p, .Class { map: class_word(p.icase) }),
+        'W' => emit(mut p, .Class { map: class_not(class_word(p.icase)) }),
+        'd' => emit(mut p, .Class { map: class_digit() }),
+        'D' => emit(mut p, .Class { map: class_not(class_digit()) }),
+        's' => emit(mut p, .Class { map: class_space() }),
+        'S' => emit(mut p, .Class { map: class_not(class_space()) }),
+        'b' => emit(mut p, .WBound),
+        'B' => emit(mut p, .NWBound),
+        _ => emit_byte(mut p, c)
+    }
+}
+
+priv fn emit_byte(mut p: Parser, b: u8) -> u64 {
+    if p.icase {
+        let map = empty_class()
+        class_set(mut map, b)
+        class_set(mut map, ascii_lower(b))
+        if b >= 'a' && b <= 'z' { class_set(mut map, b - 32) }
+        if b >= 'A' && b <= 'Z' { class_set(mut map, b + 32) }
+        return emit(mut p, .Class { map })
+    }
+    emit(mut p, .Byte { b })
+}
+
+priv fn parse_class(mut p: Parser) -> u64 fails { PatternError } {
+    p.i += 1
+    if p.i >= p.pat.len() { fail PatternError { msg: "unmatched [" } }
+    let neg = p.pat[p.i] == '^'
+    if neg { p.i += 1 }
+    let map = empty_class()
+    let first = true
+    while p.i < p.pat.len() {
+        let c = p.pat[p.i]
+        if c == ']' && !first { break }
+        first = false
+        if c == '[' && p.i + 1 < p.pat.len() && p.pat[p.i + 1] == ':' {
+            parse_posix(mut p, mut map)?
+            continue
+        }
+        let start = class_atom(mut p)?
+        if p.i + 1 < p.pat.len() && p.pat[p.i] == '-' && p.pat[p.i + 1] != ']' {
+            p.i += 1
+            let end = class_atom(mut p)?
+            if end < start { fail PatternError { msg: "invalid range in class" } }
+            let x = start
+            while x <= end {
+                class_set_icase(mut map, x, p.icase)
+                if x == 255 { break }
+                x += 1
+            }
+        } else {
+            class_set_icase(mut map, start, p.icase)
+        }
+    }
+    if p.i >= p.pat.len() || p.pat[p.i] != ']' {
+        fail PatternError { msg: "unmatched [" }
+    }
+    p.i += 1
+    if neg {
+        let inv = class_not(map)
+        // newline is never matched by . ; classes may match newline, grep allows it
+        return emit(mut p, .Class { map: inv })
+    }
+    emit(mut p, .Class { map })
+}
+
+priv fn class_atom(mut p: Parser) -> u8 fails { PatternError } {
+    if p.i >= p.pat.len() { fail PatternError { msg: "unmatched [" } }
+    if p.pat[p.i] == '\\' {
+        p.i += 1
+        if p.i >= p.pat.len() { fail PatternError { msg: "trailing backslash" } }
+        let c = p.pat[p.i]
+        p.i += 1
+        match c {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            _ => c
+        }
+    } else {
+        let c = p.pat[p.i]
+        p.i += 1
+        c
+    }
+}
+
+priv fn parse_posix(mut p: Parser, mut map: Vec<u8>) fails { PatternError } {
+    p.i += 2
+    let start = p.i
+    while p.i < p.pat.len() && p.pat[p.i] != ':' { p.i += 1 }
+    if p.i + 1 >= p.pat.len() || p.pat[p.i] != ':' || p.pat[p.i + 1] != ']' {
+        fail PatternError { msg: "invalid POSIX class" }
+    }
+    let name = p.pat[start..p.i]
+    p.i += 2
+    fill_posix(mut map, name, p.icase)?
+}
+
+priv fn fill_posix(mut map: Vec<u8>, name: [u8], icase: bool) fails { PatternError } {
+    let b: u8 = 0
+    while true {
+        let ok = match_posix(name, b)
+        if ok { class_set_icase(mut map, b, icase) }
+        if b == 255 { break }
+        b += 1
+    }
+    if !posix_known(name) { fail PatternError { msg: "unknown POSIX class" } }
+}
+
+priv fn posix_known(name: [u8]) -> bool {
+    bytes_eq(name, b"alnum") || bytes_eq(name, b"alpha") || bytes_eq(name, b"digit") ||
+    bytes_eq(name, b"lower") || bytes_eq(name, b"upper") || bytes_eq(name, b"space") ||
+    bytes_eq(name, b"blank") || bytes_eq(name, b"word") || bytes_eq(name, b"xdigit") ||
+    bytes_eq(name, b"punct") || bytes_eq(name, b"print") || bytes_eq(name, b"graph") ||
+    bytes_eq(name, b"cntrl")
+}
+
+priv fn match_posix(name: [u8], b: u8) -> bool {
+    if bytes_eq(name, b"digit") { return is_digit(b) }
+    if bytes_eq(name, b"lower") { return b >= 'a' && b <= 'z' }
+    if bytes_eq(name, b"upper") { return b >= 'A' && b <= 'Z' }
+    if bytes_eq(name, b"alpha") { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+    if bytes_eq(name, b"alnum") { return is_word(b) && b != '_' || is_digit(b) }
+    if bytes_eq(name, b"word") { return is_word(b) }
+    if bytes_eq(name, b"space") { return is_space(b) }
+    if bytes_eq(name, b"blank") { return b == ' ' || b == '\t' }
+    if bytes_eq(name, b"xdigit") {
+        return is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+    }
+    if bytes_eq(name, b"cntrl") { return b < 32 || b == 127 }
+    if bytes_eq(name, b"print") { return b >= 32 && b < 127 }
+    if bytes_eq(name, b"graph") { return b > 32 && b < 127 }
+    if bytes_eq(name, b"punct") {
+        return b > 32 && b < 127 && !is_word(b) && b != ' '
+    }
+    false
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn empty_class() -> Vec<u8> {
+    Vec.filled(256, 0u8)
+}
+
+priv fn class_set(mut map: Vec<u8>, b: u8) {
+    map[b.to_u64()] = 1
+}
+
+priv fn class_set_icase(mut map: Vec<u8>, b: u8, icase: bool) {
+    class_set(mut map, b)
+    if icase {
+        class_set(mut map, ascii_lower(b))
+        if b >= 'a' && b <= 'z' { class_set(mut map, b - 32) }
+        if b >= 'A' && b <= 'Z' { class_set(mut map, b + 32) }
+    }
+}
+
+priv fn class_word(icase: bool) -> Vec<u8> {
+    let map = empty_class()
+    let b: u8 = 0
+    while true {
+        if is_word(b) { class_set_icase(mut map, b, icase) }
+        if b == 255 { break }
+        b += 1
+    }
+    map
+}
+
+priv fn class_digit() -> Vec<u8> {
+    let map = empty_class()
+    let b: u8 = '0'
+    while b <= '9' {
+        class_set(mut map, b)
+        b += 1
+    }
+    map
+}
+
+priv fn class_space() -> Vec<u8> {
+    let map = empty_class()
+    class_set(mut map, ' ')
+    class_set(mut map, '\t')
+    class_set(mut map, '\n')
+    class_set(mut map, '\r')
+    class_set(mut map, 11u8)
+    class_set(mut map, 12u8)
+    map
+}
+
+priv fn class_not(map: Vec<u8>) -> Vec<u8> {
+    let out = empty_class()
+    let i: u64 = 0
+    while i < 256 {
+        out[i] = if map[i] == 0 { 1 } else { 0 }
+        i += 1
+    }
+    out
+}
+
+priv fn emit(mut p: Parser, move node: Node) -> u64 {
+    let id = p.nodes.len()
+    p.nodes.push(move node)
+    id
+}
+
+priv fn compile_ast(nodes: Vec<Node>, root: u64, icase: bool) -> Nfa fails { PatternError } {
+    let nfa = Nfa {
+        insts: [],
+        classes: [],
+        start: 0,
+        icase,
+        literal: [],
+        is_literal: false,
+        prefilter: []
+    }
+    let start = nfa.insts.len().to_u32()
+    nfa.start = start
+    compile_node(mut nfa, nodes, root)?
+    emit_inst(mut nfa, Inst { op: .Match, x: 0, y: 0, b: 0, class: 0 })?
+    nfa.prefilter = extract_prefilter(nodes, root, icase)
+    if nfa.prefilter.len() > 0 && is_pure_literal(nodes, root) {
+        nfa.is_literal = true
+        nfa.literal = nfa.prefilter.clone()
+    }
+    nfa
+}
+
+priv fn is_pure_literal(nodes: Vec<Node>, id: u64) -> bool {
+    match nodes[id] {
+        .Empty => true,
+        .Byte { .. } => true,
+        .Class { map } => class_singleton(map),
+        .Cat { kids } => {
+            for k in kids {
+                if !is_pure_literal(nodes, k) { return false }
+            }
+            true
+        },
+        _ => false
+    }
+}
+
+priv fn class_singleton(map: Vec<u8>) -> bool {
+    let n: u64 = 0
+    for v in map {
+        if v != 0 { n += 1 }
+    }
+    n == 1
+}
+
+priv fn extract_prefilter(nodes: Vec<Node>, id: u64, icase: bool) -> Vec<u8> {
+    let best: Vec<u8> = []
+    collect_prefilter(nodes, id, icase, mut best)
+    best
+}
+
+priv fn collect_prefilter(nodes: Vec<Node>, id: u64, icase: bool, mut best: Vec<u8>) {
+    match nodes[id] {
+        .Cat { kids } => {
+            let run: Vec<u8> = []
+            for k in kids {
+                if literal_byte(nodes, k, icase) is .Some(b) {
+                    run.push(b)
+                } else {
+                    if run.len() > best.len() { best.clear(); best.append_copy(run) }
+                    run.clear()
+                    collect_prefilter(nodes, k, icase, mut best)
+                }
+            }
+            if run.len() > best.len() { best.clear(); best.append_copy(run) }
+        },
+        .Byte { b } => {
+            if best.len() < 1 { best.clear(); best.push(if icase { ascii_lower(b) } else { b }) }
+        },
+        _ => {}
+    }
+}
+
+priv fn literal_byte(nodes: Vec<Node>, id: u64, icase: bool) -> Option<u8> {
+    match nodes[id] {
+        .Byte { b } => .Some(if icase { ascii_lower(b) } else { b }),
+        .Class { map } => {
+            let found: Option<u8> = .None
+            let i: u64 = 0
+            let count: u64 = 0
+            while i < 256 {
+                if map[i] != 0 {
+                    count += 1
+                    found = .Some(i.to_u8())
+                }
+                i += 1
+            }
+            if count == 1 { found } else { .None }
+        },
+        _ => .None
+    }
+}
+
+priv fn compile_node(mut nfa: Nfa, nodes: Vec<Node>, id: u64) -> () fails { PatternError } {
+    match nodes[id] {
+        .Empty => {},
+        .Byte { b } => {
+            let bb = if nfa.icase { ascii_lower(b) } else { b }
+            emit_inst(mut nfa, Inst { op: .Byte, x: 0, y: 0, b: bb, class: 0 })?
+        },
+        .Any => emit_inst(mut nfa, Inst { op: .Any, x: 0, y: 0, b: 0, class: 0 })?,
+        .Class { map } => {
+            let cid = nfa.classes.len().to_u32()
+            nfa.classes.push(map.clone())
+            emit_inst(mut nfa, Inst { op: .Class, x: 0, y: 0, b: 0, class: cid })?
+        },
+        .Bol => emit_inst(mut nfa, Inst { op: .Bol, x: 0, y: 0, b: 0, class: 0 })?,
+        .Eol => emit_inst(mut nfa, Inst { op: .Eol, x: 0, y: 0, b: 0, class: 0 })?,
+        .WBound => emit_inst(mut nfa, Inst { op: .WBound, x: 0, y: 0, b: 0, class: 0 })?,
+        .NWBound => emit_inst(mut nfa, Inst { op: .NWBound, x: 0, y: 0, b: 0, class: 0 })?,
+        .Cat { kids } => {
+            for k in kids { compile_node(mut nfa, nodes, k)? }
+        },
+        .Alt { kids } => compile_alt(mut nfa, nodes, kids)?,
+        .Star { inner } => compile_star(mut nfa, nodes, inner)?,
+        .Plus { inner } => {
+            compile_node(mut nfa, nodes, inner)?
+            compile_star(mut nfa, nodes, inner)?
+        },
+        .Quest { inner } => compile_quest(mut nfa, nodes, inner)?,
+        .Repeat { inner, min, max, unbounded } => compile_repeat(mut nfa, nodes, inner, min, max, unbounded)?
+    }
+}
+
+priv fn compile_alt(mut nfa: Nfa, nodes: Vec<Node>, kids: Vec<u64>) -> () fails { PatternError } {
+    if kids.len() == 0 { return }
+    if kids.len() == 1 {
+        compile_node(mut nfa, nodes, kids[0])?
+        return
+    }
+    let jmps: Vec<u64> = []
+    let i: u64 = 0
+    while i < kids.len() {
+        if i + 1 < kids.len() {
+            let split_at = nfa.insts.len()
+            emit_inst(mut nfa, Inst { op: .Split, x: 0, y: 0, b: 0, class: 0 })?
+            nfa.insts[split_at].x = (split_at + 1).to_u32()
+            compile_node(mut nfa, nodes, kids[i])?
+            let jmp_at = nfa.insts.len()
+            emit_inst(mut nfa, Inst { op: .Jmp, x: 0, y: 0, b: 0, class: 0 })?
+            jmps.push(jmp_at)
+            nfa.insts[split_at].y = nfa.insts.len().to_u32()
+        } else {
+            compile_node(mut nfa, nodes, kids[i])?
+        }
+        i += 1
+    }
+    let end = nfa.insts.len().to_u32()
+    for j in jmps { nfa.insts[j].x = end }
+}
+
+priv fn compile_star(mut nfa: Nfa, nodes: Vec<Node>, inner: u64) -> () fails { PatternError } {
+    let split_at = nfa.insts.len()
+    emit_inst(mut nfa, Inst { op: .Split, x: 0, y: 0, b: 0, class: 0 })?
+    nfa.insts[split_at].x = (split_at + 1).to_u32()
+    compile_node(mut nfa, nodes, inner)?
+    emit_inst(mut nfa, Inst { op: .Jmp, x: split_at.to_u32(), y: 0, b: 0, class: 0 })?
+    nfa.insts[split_at].y = nfa.insts.len().to_u32()
+}
+
+priv fn compile_quest(mut nfa: Nfa, nodes: Vec<Node>, inner: u64) -> () fails { PatternError } {
+    let split_at = nfa.insts.len()
+    emit_inst(mut nfa, Inst { op: .Split, x: 0, y: 0, b: 0, class: 0 })?
+    nfa.insts[split_at].x = (split_at + 1).to_u32()
+    compile_node(mut nfa, nodes, inner)?
+    nfa.insts[split_at].y = nfa.insts.len().to_u32()
+}
+
+priv fn compile_repeat(mut nfa: Nfa, nodes: Vec<Node>, inner: u64, min: u64, max: u64, unbounded: bool) -> () fails { PatternError } {
+    let i: u64 = 0
+    while i < min {
+        compile_node(mut nfa, nodes, inner)?
+        i += 1
+    }
+    if unbounded {
+        compile_star(mut nfa, nodes, inner)?
+    } else {
+        let j = min
+        while j < max {
+            compile_quest(mut nfa, nodes, inner)?
+            j += 1
+        }
+    }
+}
+
+priv fn emit_inst(mut nfa: Nfa, inst: Inst) -> () fails { PatternError } {
+    if nfa.insts.len() >= MAX_NFA {
+        fail PatternError { msg: "pattern too complex" }
+    }
+    nfa.insts.push(inst)
+}
+
+pub fn Nfa.dup(n: Nfa) -> Nfa {
+    let classes: Vec<Vec<u8>> = []
+    for c in n.classes { classes.push(c.clone()) }
+    Nfa {
+        insts: n.insts.clone(),
+        classes,
+        start: n.start,
+        icase: n.icase,
+        literal: n.literal.clone(),
+        is_literal: n.is_literal,
+        prefilter: n.prefilter.clone()
+    }
+}
+
+pub fn Matcher.new(move nfa: Nfa) -> Matcher {
+    let n = nfa.insts.len()
+    Matcher {
+        nfa,
+        clist: [],
+        nlist: [],
+        seen: Vec.filled(n, 0u32),
+        gen: 1,
+        stack: [],
+        starts: []
+    }
+}
+
+pub fn Matcher.fresh(m: Matcher) -> Matcher {
+    Matcher.new(m.nfa.dup())
+}
+
+pub fn Matcher.line_matches(mut m: Matcher, line: [u8]) -> bool {
+    if m.nfa.is_literal {
+        return literal_line_match(m.nfa, line)
+    }
+    if m.nfa.prefilter.len() >= 2 && !prefilter_hit(m.nfa, line) {
+        return false
+    }
+    find_from(mut m, line, 0) is .Some
+}
+
+priv fn literal_line_match(nfa: Nfa, line: [u8]) -> bool {
+    if nfa.literal.len() == 0 { return true }
+    if nfa.icase {
+        find_literal_ci(line, 0, nfa.literal) < line.len()
+    } else {
+        find_literal(line, 0, nfa.literal) < line.len()
+    }
+}
+
+priv fn prefilter_hit(nfa: Nfa, line: [u8]) -> bool {
+    if nfa.icase {
+        find_literal_ci(line, 0, nfa.prefilter) < line.len()
+    } else {
+        find_literal(line, 0, nfa.prefilter) < line.len()
+    }
+}
+
+pub fn Matcher.find_from(mut m: Matcher, line: [u8], from: u64) -> Option<(u64, u64)> {
+    find_from(mut m, line, from)
+}
+
+priv fn find_from(mut m: Matcher, line: [u8], from: u64) -> Option<(u64, u64)> {
+    if m.nfa.is_literal {
+        return literal_find(m.nfa, line, from)
+    }
+    pike_find(mut m, line, from)
+}
+
+priv fn literal_find(nfa: Nfa, line: [u8], from: u64) -> Option<(u64, u64)> {
+    if nfa.literal.len() == 0 {
+        if from <= line.len() { return .Some((from, from)) }
+        return .None
+    }
+    let at = if nfa.icase { find_literal_ci(line, from, nfa.literal) } else { find_literal(line, from, nfa.literal) }
+    if at >= line.len() && !(nfa.literal.len() == 0) {
+        if at > line.len() || at + nfa.literal.len() > line.len() { return .None }
+    }
+    if at + nfa.literal.len() > line.len() { return .None }
+    .Some((at, at + nfa.literal.len()))
+}
+
+priv fn pike_find(mut m: Matcher, line: [u8], from: u64) -> Option<(u64, u64)> {
+    m.clist.clear()
+    m.nlist.clear()
+    let best_start: Option<u64> = .None
+    let best_end: u64 = 0
+    let pos = from
+    while pos <= line.len() {
+        m.gen += 1
+        if m.gen == 0 {
+            m.seen = Vec.filled(m.nfa.insts.len(), 0u32)
+            m.gen = 1
+        }
+        if best_start is .None {
+            add_thread(mut m, m.nfa.start, pos.to_u32(), line, pos, true)
+        }
+        // check match at this pos
+        let i: u64 = 0
+        while i < m.clist.len() {
+            let th = m.clist[i]
+            if m.nfa.insts[th.pc.to_u64()].op is .Match {
+                let st = th.start.to_u64()
+                if best_start is .None || st < (best_start ?? st) || (st == (best_start ?? st) && pos > best_end) {
+                    best_start = .Some(st)
+                    best_end = pos
+                }
+            }
+            i += 1
+        }
+        if pos == line.len() { break }
+        if best_start is .Some && m.clist.len() == 0 { break }
+        step_threads(mut m, line, pos)
+        pos += 1
+        if best_start is .Some {
+            // drop threads that started later than best_start
+            retain_best(mut m, best_start ?? 0)
+            if m.clist.len() == 0 { break }
+        }
+    }
+    if best_start is .Some(st) { .Some((st, best_end)) } else { .None }
+}
+
+priv fn retain_best(mut m: Matcher, best_start: u64) {
+    let kept: Vec<Thread> = []
+    for th in m.clist {
+        if th.start.to_u64() <= best_start { kept.push(th) }
+    }
+    m.clist = kept
+}
+
+priv fn step_threads(mut m: Matcher, line: [u8], pos: u64) {
+    m.nlist.clear()
+    let b = line[pos]
+    let fb = if m.nfa.icase { ascii_lower(b) } else { b }
+    let i: u64 = 0
+    // step into nlist using a temp gen for nlist membership via starts? use add into nlist
+    m.gen += 1
+    while i < m.clist.len() {
+        let th = m.clist[i]
+        let inst = m.nfa.insts[th.pc.to_u64()]
+        match inst.op {
+            .Byte => {
+                if inst.b == fb {
+                    add_thread_list(mut m, inst_next(th.pc), th.start, line, pos + 1, false)
+                }
+            },
+            .Any => {
+                if b != '\n' {
+                    add_thread_list(mut m, inst_next(th.pc), th.start, line, pos + 1, false)
+                }
+            },
+            .Class => {
+                let map_i = inst.class.to_u64()
+                if m.nfa.classes[map_i][b.to_u64()] != 0 {
+                    add_thread_list(mut m, inst_next(th.pc), th.start, line, pos + 1, false)
+                }
+            },
+            _ => {}
+        }
+        i += 1
+    }
+    m.clist.clear()
+    m.clist.append_copy(m.nlist)
+}
+
+priv fn inst_next(pc: u32) -> u32 { pc + 1 }
+
+priv fn add_thread(mut m: Matcher, pc: u32, start: u32, line: [u8], pos: u64, current: bool) {
+    if current {
+        add_thread_into(mut m, pc, start, line, pos, true)
+    } else {
+        add_thread_into(mut m, pc, start, line, pos, false)
+    }
+}
+
+priv fn add_thread_list(mut m: Matcher, pc: u32, start: u32, line: [u8], pos: u64, current: bool) {
+    add_thread_into(mut m, pc, start, line, pos, current)
+}
+
+priv fn add_thread_into(mut m: Matcher, pc: u32, start: u32, line: [u8], pos: u64, current: bool) {
+    m.stack.clear()
+    m.stack.push(pc)
+    m.starts.clear()
+    m.starts.push(start)
+    while m.stack.len() > 0 {
+        let cur = m.stack.pop() ?? 0
+        let st = m.starts.pop() ?? start
+        if cur.to_u64() >= m.nfa.insts.len() { continue }
+        if m.seen[cur.to_u64()] == m.gen { continue }
+        m.seen[cur.to_u64()] = m.gen
+        let inst = m.nfa.insts[cur.to_u64()]
+        match inst.op {
+            .Split => {
+                m.stack.push(inst.y)
+                m.starts.push(st)
+                m.stack.push(inst.x)
+                m.starts.push(st)
+            },
+            .Jmp => {
+                m.stack.push(inst.x)
+                m.starts.push(st)
+            },
+            .Bol => {
+                if pos == 0 {
+                    m.stack.push(cur + 1)
+                    m.starts.push(st)
+                }
+            },
+            .Eol => {
+                if pos == line.len() {
+                    m.stack.push(cur + 1)
+                    m.starts.push(st)
+                }
+            },
+            .WBound => {
+                if is_word_bound(line, pos) {
+                    m.stack.push(cur + 1)
+                    m.starts.push(st)
+                }
+            },
+            .NWBound => {
+                if !is_word_bound(line, pos) {
+                    m.stack.push(cur + 1)
+                    m.starts.push(st)
+                }
+            },
+            _ => {
+                let th = Thread { pc: cur, start: st }
+                if current { m.clist.push(th) } else { m.nlist.push(th) }
+            }
+        }
+    }
+}
+
+pub fn is_word_bound(line: [u8], pos: u64) -> bool {
+    let left = pos > 0 && is_word(line[pos - 1])
+    let right = pos < line.len() && is_word(line[pos])
+    left != right
+}
+
+pub fn Matcher.find_word(mut m: Matcher, line: [u8], from: u64) -> Option<(u64, u64)> {
+    let at = from
+    while at <= line.len() {
+        let hit = find_from(mut m, line, at)
+        let .Some((s, e)) = hit else { return .None }
+        if word_bounds_ok(line, s, e) { return .Some((s, e)) }
+        at = s + 1
+        if s == e { at = s + 1 }
+    }
+    .None
+}
+
+pub fn Matcher.line_matches_word(mut m: Matcher, line: [u8]) -> bool {
+    Matcher.find_word(mut m, line, 0) is .Some
+}

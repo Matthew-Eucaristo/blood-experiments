@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-29T15:14:53Z",
+  "warmup": "2s",
+  "duration": "4s",
+  "repeats": 3,
+  "concurrency": [
+    1,
+    16,
+    64,
+    256,
+    1024
+  ],
+  "configs": {
+    "1core": {
+      "workers": 1,
+      "server_cpus": "0",
+      "load_cpus": "1-3"
+    },
+    "2core": {
+      "workers": 2,
+      "server_cpus": "0-1",
+      "load_cpus": "2-3"
+    }
+  },
+  "nproc": 4,
+  "note": "Servers pinned to the listed CPUs. Load generator pinned to the remaining CPUs. oha worker threads equal the load-generator CPU count; the default of 4 threads on a 2-CPU load pin inflated p99 to about 4 ms."
+}
