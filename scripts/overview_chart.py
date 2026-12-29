@@ -5,7 +5,8 @@ No benchmarks are rerun. Speedup is always baseline_median / blood_median;
 a value above 1 means the Blood program finished sooner.
 
 Like-with-like:
-  blood-ffmpeg  geometric mean of timed ops whose names do not start with probe_
+  blood-ffmpeg  geometric mean of timed ops that are not probe_* and not
+                channel_mix_51_stereo (that mix is a different operation)
   blood-jq      geometric mean of the 12 queries in each of light/medium/heavy
   blood-grep    selective geometric means from results.json (dense and
                 single-file -l early-exit cases are excluded there)
@@ -51,7 +52,13 @@ def load_ffmpeg() -> dict[str, float]:
     timing = [r for r in data["timing"] if "blood_median_s" in r]
     out: dict[str, float] = {}
     for tier in ("light", "medium", "heavy"):
-        rows = [r for r in timing if r["tier"] == tier and not r["name"].startswith("probe_")]
+        rows = [
+            r
+            for r in timing
+            if r["tier"] == tier
+            and not r["name"].startswith("probe_")
+            and r["name"] != "channel_mix_51_stereo"
+        ]
         out[tier] = geomean([r["ffmpeg_median_s"] / r["blood_median_s"] for r in rows])
     st = data["startup"]["stats"]
     out["startup"] = st["ffmpeg_version"]["median_s"] / st["blood_version"]["median_s"]
@@ -94,7 +101,7 @@ def main() -> None:
 
     series = [
         (
-            "blood-ffmpeg vs FFmpeg 6.1.1 (no probe)",
+            "blood-ffmpeg vs FFmpeg 6.1.1 (no probe, excl. 5.1 mix)",
             FF_COLOR,
             {
                 "light": ff["light"],
@@ -125,7 +132,7 @@ def main() -> None:
     ]
 
     print("headline speedups ( >1 = Blood faster )")
-    print(f"  ffmpeg no-probe  light={ff['light']:.6f} medium={ff['medium']:.6f} heavy={ff['heavy']:.6f}")
+    print(f"  ffmpeg no-probe excl 5.1  light={ff['light']:.6f} medium={ff['medium']:.6f} heavy={ff['heavy']:.6f}")
     print(f"  ffmpeg -version  {ff['startup']:.6f}  (table only; not plotted)")
     print(f"  jq               startup={jq['startup']:.6f} light={jq['light']:.6f} medium={jq['medium']:.6f} heavy={jq['heavy']:.6f}")
     for tier, _ in categories:
@@ -197,10 +204,10 @@ def main() -> None:
         0.5,
         0.015,
         "Source: each project's bench/results.json · no reruns · log scale · >1 means Blood finished sooner.\n"
-        "ffmpeg: geomean of codec/filter ops, probes excluded. jq: geomean of 12 queries. "
-        "grep: selective geomeans (dense and single-file -l excluded). "
+        "ffmpeg: geomean of codec/filter ops; probes and channel_mix_51_stereo excluded. "
+        "jq: geomean of 12 queries. grep: selective geomeans (dense and single-file -l excluded). "
         "Tiers are analogous job sizes, not identical inputs. "
-        "ffmpeg -version startup (72.5×) is in the README table, not this chart.",
+        "ffmpeg -version startup (72.45×) is in the README table, not this chart.",
         color=MUTED,
         fontsize=8,
         ha="center",

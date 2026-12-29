@@ -123,19 +123,19 @@ def winloss(tier: str) -> str:
     return md_table(["Operation", "speedup", "verdict"], body)
 
 
+def comparable(r):
+    return r["name"] != "channel_mix_51_stereo"
+
+
 def geomean_row(tier: str):
-    rs = rows(tier)
+    rs = [r for r in rows(tier) if comparable(r)]
     all_sp = [speedup(r) for r in rs]
     no_probe = [speedup(r) for r in rs if not r["name"].startswith("probe_")]
-    like = [speedup(r) for r in rs if r["name"] != "channel_mix_51_stereo"]
-    like_np = [speedup(r) for r in rs if r["name"] != "channel_mix_51_stereo" and not r["name"].startswith("probe_")]
     return [
         tier,
         len(rs),
         fmt(geomean(all_sp), 3),
         fmt(geomean(no_probe), 3) if no_probe else "",
-        fmt(geomean(like), 3),
-        fmt(geomean(like_np), 3) if like_np else "",
     ]
 
 
@@ -241,11 +241,11 @@ def main() -> None:
     a("")
     a("Probe speedups are large on small files because FFmpeg's startup dominates. They pull the all-operations geometric mean up. The geometric mean without probe operations is the better summary of codec and filter work.")
     a("")
-    a("`channel_mix_51_stereo` is excluded from win/loss lists. blood-ffmpeg copies channels; FFmpeg applies a layout downmix.")
+    a("`channel_mix_51_stereo` is omitted from the geometric means, the op counts, and the win/loss lists. blood-ffmpeg copies channels; FFmpeg applies a layout downmix. The per-operation tables still include the row, marked not comparable.")
     a("")
     a("## Geometric means")
     a("")
-    a("Computed from the median speedups already stored in `bench/results.json`. No new measurements.")
+    a("Computed from the median speedups already stored in `bench/results.json`. No new measurements. `channel_mix_51_stereo` is excluded.")
     a("")
     body = [geomean_row(t) for t in ("light", "medium", "heavy", "light_content", "heavy_extra", "heavy60") if rows(t)]
     a(
@@ -255,8 +255,6 @@ def main() -> None:
                 "ops",
                 "geomean all",
                 "geomean no probe",
-                "geomean excl 5.1",
-                "geomean excl 5.1, no probe",
             ],
             body,
         )
@@ -327,7 +325,7 @@ def main() -> None:
         a("")
         a(
             f"Geometric mean speedup: {geomean_row(tier)[2]} across all {geomean_row(tier)[1]} operations, "
-            f"{geomean_row(tier)[3]} without probes."
+            f"{geomean_row(tier)[3]} without probes. `channel_mix_51_stereo` is omitted from both means."
         )
         a("")
         a(timing_table(tier))

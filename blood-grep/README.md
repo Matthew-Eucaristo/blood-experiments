@@ -10,7 +10,7 @@ The implementation streams input in 1 MiB chunks, searches bytes, and uses a lit
 
 ## Quick start
 
-Install the pinned Blood toolchain, 0.0.26. `package.blood` pins that version; a newer `blood` on PATH will refuse the pin unless you set `BLOOD_TOOLCHAIN=0.0.26`.
+Install the pinned Blood toolchain, 0.0.26. `package.blood` pins that version. From a newer Blood already on `PATH`, run `blood toolchain install 0.0.26` and prefix commands with `BLOOD_TOOLCHAIN=0.0.26`. The installer also accepts `--version 0.0.26`.
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26

@@ -12,8 +12,8 @@ A monorepo of independent [Blood](https://blood-lang.org) language experiments. 
 
 ## Speedup
 
-Always `baseline_median / blood_median`. A value above 1 means the Blood program finished sooner. Prefer like-with-like summaries: blood-ffmpeg geomeans without probe ops, blood-grep selective geomeans.
+Always `baseline_median / blood_median`. A value above 1 means the Blood program finished sooner. Prefer like-with-like summaries: blood-ffmpeg geomeans without probe ops and without `channel_mix_51_stereo`, blood-grep selective geomeans.
 
 ## Builds
 
-A newer `blood` on PATH may refuse an older pin. Set `BLOOD_TOOLCHAIN` to the version in that project's `package.blood`. Do not add root-level ignore rules that match a project directory name (`blood-jq`, `blood-grep`, …).
+A newer `blood` on PATH may refuse an older pin. Run `blood toolchain install X.Y.Z` (or `sh install.sh --version X.Y.Z`), then set `BLOOD_TOOLCHAIN` to the version in that project's `package.blood`. `blood build` without `--dev` is a release build; spell `--release` when matching a published binary. Do not add root-level ignore rules that match a project directory name (`blood-jq`, `blood-grep`, …).

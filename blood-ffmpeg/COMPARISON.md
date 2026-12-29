@@ -32,20 +32,20 @@ Correctness: 183/183 checks met the harness criteria. 69 of those records are bi
 
 Probe speedups are large on small files because FFmpeg's startup dominates. They pull the all-operations geometric mean up. The geometric mean without probe operations is the better summary of codec and filter work.
 
-`channel_mix_51_stereo` is excluded from win/loss lists. blood-ffmpeg copies channels; FFmpeg applies a layout downmix.
+`channel_mix_51_stereo` is omitted from the geometric means, the op counts, and the win/loss lists. blood-ffmpeg copies channels; FFmpeg applies a layout downmix. The per-operation tables still include the row, marked not comparable.
 
 ## Geometric means
 
-Computed from the median speedups already stored in `bench/results.json`. No new measurements.
+Computed from the median speedups already stored in `bench/results.json`. No new measurements. `channel_mix_51_stereo` is excluded.
 
-| Tier | ops | geomean all | geomean no probe | geomean excl 5.1 | geomean excl 5.1, no probe |
-|---|---:|---:|---:|---:|---:|
-| light | 36 | 17.099 | 12.353 | 17.082 | 12.196 |
-| medium | 36 | 2.032 | 1.240 | 2.035 | 1.221 |
-| heavy | 36 | 0.991 | 0.736 | 0.978 | 0.717 |
-| light_content | 22 | 16.037 | 16.037 | 16.037 | 16.037 |
-| heavy_extra | 5 | 0.551 | 0.505 | 0.551 | 0.505 |
-| heavy60 | 4 | 0.362 | 0.362 | 0.362 | 0.362 |
+| Tier | ops | geomean all | geomean no probe |
+|---|---:|---:|---:|
+| light | 35 | 17.082 | 12.196 |
+| medium | 35 | 2.035 | 1.221 |
+| heavy | 35 | 0.978 | 0.717 |
+| light_content | 22 | 16.037 | 16.037 |
+| heavy_extra | 5 | 0.551 | 0.505 |
+| heavy60 | 4 | 0.362 | 0.362 |
 
 ## Machine
 
@@ -101,7 +101,7 @@ Median wall seconds. Speedup > 1 means blood-ffmpeg finished sooner.
 
 Light jobs are dominated by process startup. Treat these speedups as launch-cost measurements, not codec throughput.
 
-Geometric mean speedup: 17.099 across all 36 operations, 12.353 without probes.
+Geometric mean speedup: 17.082 across all 35 operations, 12.196 without probes. `channel_mix_51_stereo` is omitted from both means.
 
 | Operation | blood s | ffmpeg s | ffmpeg -threads 1 s | speedup | blood CPU s | ffmpeg CPU s | blood RSS KiB | ffmpeg RSS KiB | blood MiB/s | ffmpeg MiB/s | blood samples/s | blood Mpix/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -191,7 +191,7 @@ Geometric mean speedup: 17.099 across all 36 operations, 12.353 without probes.
 
 Medium jobs are long enough that codec and filter cost start to show. FLAC encode is already the large loss.
 
-Geometric mean speedup: 2.032 across all 36 operations, 1.240 without probes.
+Geometric mean speedup: 2.035 across all 35 operations, 1.221 without probes. `channel_mix_51_stereo` is omitted from both means.
 
 | Operation | blood s | ffmpeg s | ffmpeg -threads 1 s | speedup | blood CPU s | ffmpeg CPU s | blood RSS KiB | ffmpeg RSS KiB | blood MiB/s | ffmpeg MiB/s | blood samples/s | blood Mpix/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -281,7 +281,7 @@ Geometric mean speedup: 2.032 across all 36 operations, 1.240 without probes.
 
 Heavy jobs are the speed comparison that matters. Memory also separates the two programs: blood-ffmpeg holds the whole file.
 
-Geometric mean speedup: 0.991 across all 36 operations, 0.736 without probes.
+Geometric mean speedup: 0.978 across all 35 operations, 0.717 without probes. `channel_mix_51_stereo` is omitted from both means.
 
 | Operation | blood s | ffmpeg s | ffmpeg -threads 1 s | speedup | blood CPU s | ffmpeg CPU s | blood RSS KiB | ffmpeg RSS KiB | blood MiB/s | ffmpeg MiB/s | blood samples/s | blood Mpix/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

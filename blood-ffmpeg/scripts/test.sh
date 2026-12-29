@@ -21,8 +21,8 @@ bash scripts/gen_fixtures.sh
 
 echo "== build =="
 mkdir -p bin
-blood build bffmpeg.main -o bin/bffmpeg
-blood build bffprobe.main -o bin/bffprobe
+blood build --release bffmpeg.main -o bin/bffmpeg
+blood build --release bffprobe.main -o bin/bffprobe
 
 echo "== unit / property / golden =="
 blood test

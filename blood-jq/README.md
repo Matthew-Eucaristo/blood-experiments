@@ -12,7 +12,7 @@ Part of [blood-experiments](../README.md). Full tables: [COMPARISON.md](COMPARIS
 
 This project is pinned to **Blood 0.0.25**. The measured results in [`COMPARISON.md`](COMPARISON.md) were taken with `blood 0.0.25 (store vintage #e480e909)`.
 
-Install Blood 0.0.25, then put it on `PATH`:
+Install Blood 0.0.25, then put it on `PATH`. From a newer Blood already on `PATH`, download the pin with `blood toolchain install 0.0.25`. The installer also accepts `--version 0.0.25`.
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25

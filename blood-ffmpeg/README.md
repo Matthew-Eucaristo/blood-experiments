@@ -18,14 +18,20 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood --version
 ```
 
-`package.blood` pins toolchain `0.0.25`. A newer `blood` on PATH will refuse this pin unless you set `BLOOD_TOOLCHAIN=0.0.25` (it then uses or downloads that toolchain).
+`package.blood` pins toolchain `0.0.25`. If `blood --version` is newer, install that pin and select it:
+
+```sh
+blood toolchain install 0.0.25
+```
+
+Then prefix builds with `BLOOD_TOOLCHAIN=0.0.25`. The installer also accepts `sh install.sh --version 0.0.25`. `blood build` without `--dev` is a release build, which is how the published binaries were produced.
 
 Build the two binaries from this directory:
 
 ```sh
 mkdir -p bin
-BLOOD_TOOLCHAIN=0.0.25 blood build bffmpeg.main -o bin/bffmpeg
-BLOOD_TOOLCHAIN=0.0.25 blood build bffprobe.main -o bin/bffprobe
+BLOOD_TOOLCHAIN=0.0.25 blood build --release bffmpeg.main -o bin/bffmpeg
+BLOOD_TOOLCHAIN=0.0.25 blood build --release bffprobe.main -o bin/bffprobe
 ```
 
 Generate the small smoke fixtures (needs FFmpeg), then probe and transcode:
@@ -93,13 +99,13 @@ On short jobs, blood-ffmpeg is usually faster because FFmpeg spends about 37 ms 
 | PNG encode, 3840×2160 | 0.342 s | 0.332 s | 0.97 |
 | Process startup | 0.508 ms | 36.819 ms | 72.5 |
 
-Geometric mean speedup, computed from those same medians:
+Geometric mean speedup, computed from those same medians. `channel_mix_51_stereo` is omitted: it copies channels while FFmpeg downmixes, so it is not a like-for-like op (35 ops per tier, 28 without probe).
 
 | Tier | All operations | Without probe |
 |---|---:|---:|
-| Light (1 s / 320×240) | 17.099 | 12.353 |
-| Medium (90 s / 1920×1080) | 2.032 | 1.240 |
-| Heavy (30 min / 3840×2160) | 0.991 | 0.736 |
+| Light (1 s / 320×240) | 17.082 | 12.196 |
+| Medium (90 s / 1920×1080) | 2.035 | 1.221 |
+| Heavy (30 min / 3840×2160) | 0.978 | 0.717 |
 
 The heavy all-operations mean sits near 1 because probe of a small MP4 is about 74× faster. Without probes, heavy-tier codec and filter work is slower than FFmpeg. FLAC encode is the largest loss: no LPC, and the 30-minute output is 27524134 bytes versus 23175912 for FFmpeg. WAV copy is faster and bit-exact, and it uses 1213 MiB RSS versus 52 MiB because the whole file is held in memory.
 
