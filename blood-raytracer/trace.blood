@@ -1,0 +1,268 @@
+namespace blood_raytracer
+
+@derive(Copy)
+pub struct Camera {
+    pub from: Vec3
+    pub u: Vec3
+    pub v: Vec3
+    pub w: Vec3
+    pub vp_w: f64
+    pub vp_h: f64
+    pub focus: f64
+    pub lens: f64
+}
+
+pub fn make_camera(sc: Scene) -> Camera {
+    let from = sc.lookfrom
+    let w = from.sub(sc.lookat).unit()
+    let u = sc.vup.cross(w).unit()
+    let v = w.cross(u)
+    let focus = if sc.focus > 0.0 { sc.focus } else { from.sub(sc.lookat).len() }
+    let lens = sc.aperture * 0.5
+    let h = std.f64.tan(sc.vfov * PI / 180.0 * 0.5)
+    let vp_h = 2.0 * h * focus
+    let vp_w = vp_h * (sc.width.to_f64() / sc.height.to_f64())
+    Camera { from, u, v, w, vp_w, vp_h, focus, lens }
+}
+
+pub fn camera_ray(cam: Camera, sc: Scene, x: f64, y: f64, rng: Rng) -> (Ray, Rng) {
+    let (rx, r1) = rng.next()
+    let (ry, r2) = r1.next()
+    let u_px = (x + rx) / sc.width.to_f64()
+    let v_px = 1.0 - (y + ry) / sc.height.to_f64()
+    let ou = (u_px - 0.5) * cam.vp_w
+    let ov = (v_px - 0.5) * cam.vp_h
+    let rng2 = r2
+    let lensv = v3z()
+    if cam.lens > 0.0 {
+        let (d, r3) = random_in_disk(rng2)
+        rng2 = r3
+        lensv = cam.u.scale(d.x * cam.lens).add(cam.v.scale(d.y * cam.lens))
+    }
+    let orig = cam.from.add(lensv)
+    let target = cam.from.sub(cam.w.scale(cam.focus)).add(cam.u.scale(ou)).add(cam.v.scale(ov))
+    (Ray { o: orig, d: target.sub(orig) }, rng2)
+}
+
+pub fn sky_color(sc: Scene, d: Vec3) -> Vec3 {
+    if sc.zenith.x == 0.0 && sc.zenith.y == 0.0 && sc.zenith.z == 0.0 && sc.horizon.x == 0.0 && sc.horizon.y == 0.0 && sc.horizon.z == 0.0 {
+        return v3z()
+    }
+    let u = d.unit()
+    let t = 0.5 * (u.y + 1.0)
+    sc.horizon.lerp(sc.zenith, t)
+}
+
+pub fn sample_lights(sc: Scene, h: Hit, n: Vec3, alb: Vec3, rng: Rng, rays0: u64) -> (Vec3, Rng, u64) {
+    if sc.lights.len() == 0 { return (v3z(), rng, rays0) }
+    let (u_pick, r1) = rng.next()
+    let nL = sc.lights.len()
+    let li0 = (u_pick * nL.to_f64()).to_u64()
+    let li = if li0 >= nL { nL - 1 } else { li0 }
+    let lp = sc.prims[sc.lights[li]]
+    let (su, r2) = r1.next()
+    let (sv, r3) = r2.next()
+    let point = lp.a.add(lp.b.scale(su)).add(lp.c.scale(sv))
+    let to = point.sub(h.p)
+    let dist2 = to.len2()
+    if dist2 <= 1.0e-12 { return (v3z(), r3, rays0) }
+    let dist = std.f64.sqrt(dist2)
+    let ldir = to.div(dist)
+    let cos_s = n.dot(ldir)
+    let ln0 = lp.b.cross(lp.c)
+    let area = ln0.len()
+    if area <= 0.0 || cos_s <= 0.0 { return (v3z(), r3, rays0) }
+    let ln = ln0.div(area)
+    let cos_l = std.f64.abs(ln.dot(ldir.neg()))
+    if cos_l <= 0.0 { return (v3z(), r3, rays0) }
+    let rays = rays0 + 1
+    let sh = bvh_hit(sc.nodes, sc.order, sc.prims, Ray { o: h.p, d: ldir }, TMIN, dist - TMIN)
+    if sh is .Some(_) { return (v3z(), r3, rays) }
+    let pdf_pick = 1.0 / nL.to_f64()
+    let w = (cos_s * cos_l * area) / (PI * dist2 * pdf_pick)
+    (alb.mul(lp.mat.a).scale(w), r3, rays)
+}
+
+pub fn trace_path(sc: Scene, ray0: Ray, rng0: Rng) -> (Vec3, u64, Rng) {
+    let through = v3(1.0, 1.0, 1.0)
+    let acc = v3z()
+    let rays: u64 = 0
+    let specular = true
+    let ray = ray0
+    let rng = rng0
+    let bounce: u64 = 0
+    while bounce < sc.max_depth {
+        rays += 1
+        let hopt = bvh_hit(sc.nodes, sc.order, sc.prims, ray, TMIN, INF)
+        if hopt is .None {
+            acc = acc.add(through.mul(sky_color(sc, ray.d)))
+            break
+        }
+        let h = hopt ?? hit0()
+        if h.mat.kind is .Light {
+            if specular { acc = acc.add(through.mul(h.mat.a)) }
+            break
+        }
+        if bounce + 1 == sc.max_depth { break }
+        let n = h.n.unit()
+        if h.mat.kind is .Lambert || h.mat.kind is .Checker {
+            let alb = albedo_at(h)
+            let (direct, r1, rays1) = sample_lights(sc, h, n, alb, rng, rays)
+            acc = acc.add(through.mul(direct))
+            let (dir, r2) = cosine_dir(n, r1)
+            through = through.mul(alb)
+            ray = Ray { o: h.p, d: dir }
+            rng = r2
+            rays = rays1
+            specular = false
+        } else if h.mat.kind is .Metal {
+            let ud = ray.d.unit()
+            let refl0 = ud.reflect(n)
+            let refl = refl0
+            let rng_m = rng
+            if h.mat.p > 0.0 {
+                let (ru, r1) = random_unit(rng)
+                rng_m = r1
+                refl = refl0.add(ru.scale(h.mat.p)).unit()
+            }
+            if refl.dot(n) <= 0.0 { break }
+            through = through.mul(h.mat.a)
+            ray = Ray { o: h.p, d: refl }
+            rng = rng_m
+            specular = true
+        } else {
+            let ud = ray.d.unit()
+            let front = ud.dot(n) < 0.0
+            let outward = if front { n } else { n.neg() }
+            let ior = h.mat.p
+            let eta = if front { 1.0 / ior } else { ior }
+            let cos_theta = std.f64.min(ud.neg().dot(outward), 1.0)
+            let sin_theta = std.f64.sqrt(std.f64.max(0.0, 1.0 - cos_theta * cos_theta))
+            let cannot = eta * sin_theta > 1.0
+            let (u, r1) = rng.next()
+            let dir = if cannot || u < schlick(cos_theta, eta) {
+                ud.reflect(outward)
+            } else {
+                refract(ud, outward, eta)
+            }
+            ray = Ray { o: h.p, d: dir }
+            rng = r1
+            specular = true
+        }
+        bounce += 1
+    }
+    (acc, rays, rng)
+}
+
+pub fn aces(x0: f64) -> f64 {
+    let a = 2.51
+    let b = 0.03
+    let c = 2.43
+    let d = 0.59
+    let e = 0.14
+    let x = x0 * (a * x0 + b) / (x0 * (c * x0 + d) + e)
+    clamp01(x)
+}
+
+pub fn to_byte(x0: f64) -> u8 {
+    let x1 = if std.f64.is_nan(x0) { 0.0 } else { x0 }
+    let x = aces(x1)
+    let g = std.f64.pow(x, 1.0 / 2.2)
+    let v = std.f64.floor(g * 255.0 + 0.5).to_i64()
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+@derive(Copy)
+pub struct Tile {
+    pub y0: u64
+    pub y1: u64
+}
+
+pub struct Strip {
+    pub rgb: Vec<u8>
+    pub rays: u64
+}
+
+pub fn render_rows(sc: Scene, cam: Camera, y0: u64, y1: u64) -> Strip {
+    let w = sc.width
+    let rgb = Vec.filled<u8>((y1 - y0) * w * 3, 0)
+    let rays: u64 = 0
+    let y = y0
+    while y < y1 {
+        let x: u64 = 0
+        while x < w {
+            let acc = v3z()
+            let pr: u64 = 0
+            let s: u64 = 0
+            while s < sc.spp {
+                let rng0 = seed_pixel(sc.seed, x, y, s)
+                let (ray, rng1) = camera_ray(cam, sc, x.to_f64(), y.to_f64(), rng0)
+                let (col, tr, _rng) = trace_path(sc, ray, rng1)
+                acc = acc.add(col)
+                pr += tr
+                s += 1
+            }
+            acc = acc.scale(sc.exposure / sc.spp.to_f64())
+            let i = ((y - y0) * w + x) * 3
+            rgb[i] = to_byte(acc.x)
+            rgb[i + 1] = to_byte(acc.y)
+            rgb[i + 2] = to_byte(acc.z)
+            rays += pr
+            x += 1
+        }
+        y += 1
+    }
+    Strip { rgb, rays }
+}
+
+pub fn render(sc: Scene, threads: u64) -> (Vec<u8>, u64) needs { std.tasks.Tasks } {
+    let cam = make_camera(sc)
+    let h = sc.height
+    let w = sc.width
+    if threads <= 1 {
+        let strip = render_rows(sc, cam, 0, h)
+        return (strip.rgb, strip.rays)
+    }
+    let chunk = (h + threads - 1) / threads
+    let tiles = Vec.with_capacity<Tile>(threads)
+    let t: u64 = 0
+    while t < threads {
+        let y0 = t * chunk
+        let y1 = if y0 + chunk < h { y0 + chunk } else { h }
+        if y0 < y1 { tiles.push(Tile { y0, y1 }) }
+        t += 1
+    }
+    let strips = std.tasks.par_map(tiles, { tile => render_rows(sc, cam, tile.y0, tile.y1) })
+    let rgb = Vec.filled<u8>(w * h * 3, 0)
+    let rays: u64 = 0
+    let k: u64 = 0
+    while k < strips.len() {
+        let tile = tiles[k]
+        let src = strips[k].rgb
+        rays += strips[k].rays
+        let off = tile.y0 * w * 3
+        let j: u64 = 0
+        while j < src.len() {
+            rgb[off + j] = src[j]
+            j += 1
+        }
+        k += 1
+    }
+    (rgb, rays)
+}
+
+pub fn write_ppm(path: str, w: u64, h: u64, rgb: [u8]) -> bool needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(64 + rgb.len())
+    b.push_str("P6\n")
+    b.push_u64(w)
+    b.push_str(" ")
+    b.push_u64(h)
+    b.push_str("\n255\n")
+    b.push_bytes(rgb)
+    try {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

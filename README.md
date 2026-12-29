@@ -2,9 +2,9 @@
 
 From-scratch rewrites of familiar systems tools in [Blood](https://blood-lang.org), measured honestly against the originals.
 
-This repository is a notebook, not a product. Each folder is one experiment: implement a useful slice of a well-known tool in Blood, check it against the original, and publish the numbers. Blood is a young systems language — memory-safe, no garbage collector, typed effects — and the point of these projects is to find out what that feels like on real parsers, codecs, search, and a tiny HTTP server.
+This repository is a notebook, not a product. Each folder is one experiment: implement a useful slice of a well-known tool in Blood, check it against the original, and publish the numbers. Blood is a young systems language — memory-safe, no garbage collector, typed effects — and the point of these projects is to find out what that feels like on real parsers, codecs, search, a tiny HTTP server, and a CPU path tracer.
 
-The originals remain the right tools. [FFmpeg](https://ffmpeg.org), [jq](https://jqlang.github.io/jq/), [GNU grep](https://www.gnu.org/software/grep/), [ripgrep](https://github.com/BurntSushi/ripgrep), [nginx](https://nginx.org), Go `net/http`, Node.js, and hyper are faster on the workloads that matter, support more of their languages, and are what you should run in production. The programs here are learning experiments. They are not replacements, drop-in clones, or claims that Blood is “done.”
+The originals remain the right tools. [FFmpeg](https://ffmpeg.org), [jq](https://jqlang.github.io/jq/), [GNU grep](https://www.gnu.org/software/grep/), [ripgrep](https://github.com/BurntSushi/ripgrep), [nginx](https://nginx.org), Go `net/http`, Node.js, and hyper are faster on the workloads that matter, support more of their languages, and are what you should run in production. blood-raytracer is not a rewrite of a named product: it is a from-scratch tracer with C++, Rust, and Go ports of the same algorithm. The programs here are learning experiments. They are not replacements, drop-in clones, or claims that Blood is “done.”
 
 More experiments will land the same way. One folder per project, its own Blood package, its own README and comparison.
 
@@ -18,6 +18,7 @@ Language: [blood-lang.org](https://blood-lang.org) · compiler: [anomalyco/blood
 | [blood-jq](blood-jq/) | JSON parser plus a useful subset of the jq filter language | jq 1.7 | 0.0.25 | [README](blood-jq/README.md) · [COMPARISON](blood-jq/COMPARISON.md) |
 | [blood-grep](blood-grep/) | Streaming `grep`: literals, a common regex subset, recursive search | GNU grep 3.11 and ripgrep 16.0.0 | 0.0.26 | [README](blood-grep/README.md) · [COMPARISON](blood-grep/COMPARISON.md) |
 | [blood-http](blood-http/) | Minimal HTTP/1.1 server: parser, keep-alive, a handful of routes | nginx 1.30.9, Go `net/http`, Node.js, Rust axum/hyper | 0.0.26 | [README](blood-http/README.md) · [COMPARISON](blood-http/COMPARISON.md) |
+| [blood-raytracer](blood-raytracer/) | CPU path tracer: Lambert/metal/glass, NEE, BVH, DoF, threads | same algorithm in C++, Rust, Go (Python on tiny images) | 0.0.26 | [README](blood-raytracer/README.md) · [COMPARISON](blood-raytracer/COMPARISON.md) |
 
 Each project is a self-contained Blood package. There is no root `package.blood`.
 
@@ -56,8 +57,9 @@ Correctness on the implemented subset, from the same campaigns:
 | blood-jq | 200 / 200 differential cases bit-exact vs jq 1.7; 22 / 22 Blood unit tests. |
 | blood-grep | 15 / 15 Blood unit tests; 477 / 477 vs GNU grep; 68 / 68 timed workloads matched GNU grep and ripgrep. |
 | blood-http | 23 / 23 Blood unit tests; 9 / 9 socket tests; 6 / 6 response bodies matched nginx, Go, Node, and Rust. |
+| blood-raytracer | 13 / 13 Blood unit tests; 5 / 5 tiny images bit-exact vs C++, Rust, Go (and Python on three-spheres); ray counts agreed; 1-thread and 4-thread pixels matched. |
 
-The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http is not on that chart: HTTP is a throughput comparison, not a CLI wall-time geomean.
+The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http is not on that chart: HTTP is a throughput comparison, not a CLI wall-time geomean. blood-raytracer is also off that chart: it is a same-algorithm language bake-off, not a rewrite of FFmpeg/jq/grep.
 
 ### blood-http (separate comparison)
 
@@ -81,9 +83,25 @@ nginx's JSON, echo, and CPU routes run in **njs**. Only plaintext, static files,
 
 The HTTP chart is rebuilt from `blood-http/bench/raw/results.json` by `python3 scripts/http_overview_chart.py`. It does not launch `oha` or `wrk`.
 
+### blood-raytracer (separate comparison)
+
+Speedup is `peer_median / blood_median` render time, I/O excluded, same formula as the CLI tools. **A value above 1 means Blood finished sooner.** Headlines are **1 thread**. The four programs implement the same path tracer (shared `.brt` scenes, same RNG, same BVH, `f64`). Python is a bit-exact reference on a 64×36 image and is not in this table. See [blood-raytracer/COMPARISON.md](blood-raytracer/COMPARISON.md).
+
+| Workload | vs C++ | vs Rust | vs Go |
+|---|---:|---:|---:|
+| three-spheres 640×360 spp=32 | 0.90× | 0.99× | 1.56× |
+| cornell 400×400 spp=32 | 1.01× | 1.07× | 1.79× |
+| scatter 640×360 spp=16 | 0.91× | 0.95× | 1.74× |
+| studio 640×360 spp=16 | 1.06× | 1.08× | 2.26× |
+| four-scene geomean | 0.97× | 1.02× | 1.82× |
+
+![blood-raytracer speedup vs C++, Rust, and Go](charts/raytracer.png)
+
+The raytracer chart is rebuilt from `blood-raytracer/bench/results.json` by `python3 scripts/raytracer_overview_chart.py`. It does not rerun the tracer.
+
 ### Footnotes on methodology
 
-1. **Speedup definition is not the same everywhere.** CLI tools use `baseline / Blood` wall time (>1 = Blood faster). blood-http uses `blood / peer` requests per second (>1 = Blood faster). Do not read the HTTP table as if it were a geomean of the CLI chart.
+1. **Speedup definition is not the same everywhere.** CLI tools and blood-raytracer use `baseline / Blood` (or `peer / Blood`) wall time (>1 = Blood faster). blood-http uses `blood / peer` requests per second (>1 = Blood faster). Do not read the HTTP table as if it were a geomean of the CLI chart.
 2. **What goes into a CLI mean is not uniform:** ffmpeg drops probes and the non-comparable 5.1 mix, grep drops dense and single-file `-l`, jq averages all 12 queries in the tier (two heavy inputs are much smaller than 65 MiB).
 3. **Startup is cheap in Blood** because these binaries link libc and a small runtime. FFmpeg loads a large codec set before it prints a version string; that 37 ms gap is most of the light-tier ffmpeg story. blood-http's published `startup.json` times are dominated by a 20 ms `wait_port` poll and are not used as headlines.
 4. **Wall times include process start.** Light CLI tiers are launch-cost measurements. Heavy tiers are the throughput comparison.
@@ -91,7 +109,8 @@ The HTTP chart is rebuilt from `blood-http/bench/raw/results.json` by `python3 s
 6. **Fair flags for grep.** Timed ripgrep is `rg --no-config --no-unicode -uuu -N --no-heading --color never` under `LC_ALL=C`, so case-folding and the file set match GNU grep. Default rg with Unicode and gitignore is a different program.
 7. **`channel_mix_51_stereo`** in blood-ffmpeg copies channels; FFmpeg downmixes. It is excluded from the ffmpeg geomeans and op counts, remains in the per-operation tables as not comparable, and is excluded from win/loss lists.
 8. **HTTP peers do more work per request** than blood-http (Date/Server headers, a fuller stack, nginx `sendfile` on static). Generator-limited two-core cells are lower bounds on server capacity, not upper bounds.
-9. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
+9. **blood-raytracer is a same-algorithm bake-off.** C++, Rust, and Go ports share the scene files, RNG, BVH, `f64`, and bounce limits. A 10% C++ lead on three-spheres is a compiler/codegen gap, not extra features. Go's 1.56–2.26× is the same work, bit-exact pixels. Python is omitted from the headlines. Peak RSS is child `VmHWM`; `wait4` `ru_maxrss` after fork from Python is the parent high-water mark and is not used.
+10. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
 
 ## What I learned so far
 
@@ -99,10 +118,11 @@ The HTTP chart is rebuilt from `blood-http/bench/raw/results.json` by `python3 s
 2. **Once the working set leaves that regime, the originals pull away.** Heavy-tier no-probe ffmpeg is 0.72×. jq is 0.21–0.23× from a few megabytes up. grep/rg selective geomeans sit at 0.14–0.46× on medium, heavy, and the Linux subset. The crossovers are visible in each project’s scaling chart: jq between 10 KB and 100 KB, grep against GNU grep between 16 KiB and 256 KiB.
 3. **I/O shape dominates memory.** Whole-file pipelines (ffmpeg, jq) grow with the input — 1,213 MiB (about 1.2 GiB) RSS to copy a 30-minute WAV, 4,700 MiB (about 4.6 GiB) to identity-print 65.6 MiB of JSON. Streaming grep stays around 3.3 MiB on a 768 MiB file, next to GNU grep’s 2.0 MiB. Blood can do either; the first version of a toolkit tends to pick the simple one.
 4. **Ownership is visible in the numbers.** jq clones to satisfy Blood’s ownership rules and materializes heap strings, vecs, and maps. That is the heavy RSS and a chunk of the evaluator cost. grep never builds a document tree, and the RSS story changes.
-5. **Correctness on a bounded subset can be excellent.** Bit-exact WAV/FLAC/PNG/Y4M copies, 200/200 jq cases, 477/477 grep cases, 6/6 HTTP bodies. The failures that remain are algorithm gaps (linear resample vs libswresample, Pike VM vs a DFA, no LPC in FLAC, no `sendfile`), not an inability to write the program.
+5. **Correctness on a bounded subset can be excellent.** Bit-exact WAV/FLAC/PNG/Y4M copies, 200/200 jq cases, 477/477 grep cases, 6/6 HTTP bodies, and bit-exact path-tracer pixels across Blood, C++, Rust, Go, and Python. The failures that remain are algorithm gaps (linear resample vs libswresample, Pike VM vs a DFA, no LPC in FLAC, no `sendfile`), not an inability to write the program.
 6. **Parallelism is not free.** On sub-2 ms ffmpeg jobs, `parallel -j4` was slower than sequential blood-ffmpeg. grep’s 4-thread recursive pool helps, and still does not match ripgrep’s walker. Tiny work plus process or pool overhead is easy to misread as a language result.
 7. **A minimal HTTP server is not the same work as nginx.** blood-http omits `Date` and `Server`, reads static files into memory, and implements a handful of routes. nginx JSON/echo/CPU in this campaign run in njs, so those wins are not native-C nginx. On the native routes, one-core plaintext is a small lead (1.06×) and static/churn are losses (0.66–0.97×). The interesting remaining work on that side is `sendfile`, real headers, and not saturating the load generator.
-8. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
+8. **Heavy scalar floating point is a different profile from parsers.** blood-raytracer's four-scene geomean is 0.97× vs C++ and 1.02× vs Rust, with 99% parallel efficiency at 4 threads. That is next to g++ `-O3` and `cargo --release` on one kernel, not a claim about codecs or grep. Go is 1.82× on the same bit-exact path after removing measured copies in the hit loop. The remaining work on that side is SIMD and a better BVH.
+9. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
 
 ## How to build
 
@@ -147,6 +167,12 @@ cd ../blood-http
 BLOOD_TOOLCHAIN=0.0.26 blood build --release blood_http.main -o ./blood-http
 BLOOD_TOOLCHAIN=0.0.26 blood test
 python3 tests/run.py
+
+# blood-raytracer (Blood 0.0.26)
+cd ../blood-raytracer
+BLOOD_TOOLCHAIN=0.0.26 blood build --release -o blood-raytracer
+BLOOD_TOOLCHAIN=0.0.26 blood test
+python3 scripts/check_match.py --quick
 ```
 
 Smoke commands, fixture generation, and full benchmark campaigns live in each project README. Benchmarks need extra tools (hyperfine, GNU `time`, the original binary, or for HTTP: nginx/njs, Go, Node, Rust, `oha`, `wrk`, `taskset`) and write large generated corpora that are gitignored.
@@ -156,6 +182,7 @@ To regenerate only the overview charts from the committed JSON:
 ```sh
 python3 scripts/overview_chart.py
 python3 scripts/http_overview_chart.py
+python3 scripts/raytracer_overview_chart.py
 ```
 
 ## How the repo is organized
@@ -167,12 +194,15 @@ blood-experiments/
   AGENTS.md                      notes for adding the next experiment
   charts/overview.png            CLI wall-time chart, from committed JSON
   charts/http-throughput.png     blood-http throughput ratios, separate chart
+  charts/raytracer.png           blood-raytracer peer wall-time, separate chart
   scripts/overview_chart.py
   scripts/http_overview_chart.py
+  scripts/raytracer_overview_chart.py
   blood-ffmpeg/                  Blood 0.0.25 package
   blood-jq/                      Blood 0.0.25 package
   blood-grep/                    Blood 0.0.26 package
   blood-http/                    Blood 0.0.26 package
+  blood-raytracer/               Blood 0.0.26 package
 ```
 
 Every experiment follows the same shape:
@@ -184,7 +214,7 @@ Every experiment follows the same shape:
 - `bench/charts/` — per-project figures
 - its own `.gitignore` for binaries, `.blood/`, and generated corpora
 
-A new experiment is another `blood-<name>/` folder in this list and a row in the tables above. CLI wall-time tools also get a series in `scripts/overview_chart.py`. HTTP throughput stays on `scripts/http_overview_chart.py`. Do not add a root Blood package; root-level ignore rules must not match a project directory name.
+A new experiment is another `blood-<name>/` folder in this list and a row in the tables above. CLI wall-time tools also get a series in `scripts/overview_chart.py`. HTTP throughput stays on `scripts/http_overview_chart.py`. Same-algorithm language bake-offs (blood-raytracer) stay on `scripts/raytracer_overview_chart.py`. Do not mix those metrics on one chart. Do not add a root Blood package; root-level ignore rules must not match a project directory name.
 
 ## License
 

@@ -1,0 +1,23 @@
+brt 1
+width 500
+height 500
+spp 64
+max_depth 10
+seed 1
+exposure 1.0
+# camera sits back so both spheres sit in the box with floor visible
+camera 0.5 0.48 2.45  0.5 0.38 0.28  0 1 0  32 0 0
+sky 0.04 0.04 0.042  0.04 0.04 0.042
+# floor, ceiling, back, left (red), right (green)
+quad  0 0 0  1 0 0  0 0 1  lambert 0.73 0.73 0.73
+quad  0 1 0  1 0 0  0 0 1  lambert 0.73 0.73 0.73
+quad  0 0 0  1 0 0  0 1 0  lambert 0.73 0.73 0.73
+quad  0 0 0  0 0 1  0 1 0  lambert 0.65 0.05 0.05
+quad  1 0 0  0 0 1  0 1 0  lambert 0.12 0.45 0.15
+# backdrop behind the camera
+quad  -6 -3 3.6  14 0 0  0 12 0  lambert 0.50 0.50 0.52
+# ceiling light
+quad  0.34 0.999 0.34  0.32 0 0  0 0 0.32  light 16 15 13
+# glass left-front, gold right-back; radii leave a gap
+sphere  0.30 0.20 0.28  0.20  glass 1.5
+sphere  0.68 0.16 0.66  0.16  metal 0.95 0.85 0.55  0.0

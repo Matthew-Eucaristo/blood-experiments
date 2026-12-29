@@ -1,0 +1,76 @@
+namespace blood_raytracer
+
+test "sphere intersection at unit sphere" {
+    let p = Prim {
+        kind: .Sphere
+        a: v3(0.0, 0.0, -2.0)
+        b: v3(1.0, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3(1.0, 0.0, 0.0), b: v3z(), p: 0.0 }
+    }
+    let r = Ray { o: v3z(), d: v3(0.0, 0.0, -1.0) }
+    let h = sphere_hit(p, r, TMIN, INF)
+    assert h is .Some(_)
+    let hit = h ?? hit0()
+    assert hit.t > 0.9 && hit.t < 1.1
+    assert hit.front
+}
+
+test "sphere miss" {
+    let p = Prim {
+        kind: .Sphere
+        a: v3(0.0, 5.0, -2.0)
+        b: v3(1.0, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+    }
+    let r = Ray { o: v3z(), d: v3(0.0, 0.0, -1.0) }
+    assert sphere_hit(p, r, TMIN, INF) is .None
+}
+
+test "aabb hit and miss" {
+    let b = Aabb { mn: v3(-1.0, -1.0, -1.0), mx: v3(1.0, 1.0, 1.0) }
+    let hit = aabb_hit(b, Ray { o: v3(0.0, 0.0, -3.0), d: v3(0.0, 0.0, 1.0) }, TMIN, INF)
+    assert hit
+    let miss = aabb_hit(b, Ray { o: v3(3.0, 0.0, -3.0), d: v3(0.0, 0.0, 1.0) }, TMIN, INF)
+    assert !miss
+}
+
+test "quad unit square" {
+    let p = Prim {
+        kind: .Quad
+        a: v3(0.0, 0.0, -1.0)
+        b: v3(1.0, 0.0, 0.0)
+        c: v3(0.0, 1.0, 0.0)
+        mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+    }
+    let r = Ray { o: v3(0.25, 0.25, 0.0), d: v3(0.0, 0.0, -1.0) }
+    let h = quad_hit(p, r, TMIN, INF)
+    assert h is .Some(_)
+    let miss = quad_hit(p, Ray { o: v3(2.0, 2.0, 0.0), d: v3(0.0, 0.0, -1.0) }, TMIN, INF)
+    assert miss is .None
+}
+
+test "schlick at normal incidence" {
+    let r = schlick(1.0, 1.0 / 1.5)
+    assert r > 0.0 && r < 0.1
+}
+
+test "refract does not nan for water-like eta" {
+    let uv = v3(0.0, -1.0, 0.1).unit()
+    let n = v3(0.0, 1.0, 0.0)
+    let d = refract(uv, n, 0.9)
+    assert std.f64.is_finite(d.x) && std.f64.is_finite(d.y) && std.f64.is_finite(d.z)
+}
+
+test "padded aabb has thickness for a wall quad" {
+    let p = Prim {
+        kind: .Quad
+        a: v3(-1.0, 0.0, 0.0)
+        b: v3(0.0, 0.0, 2.0)
+        c: v3(0.0, 2.0, 0.0)
+        mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+    }
+    let b = prim_bounds(p)
+    assert b.mx.x - b.mn.x >= AABB_PAD
+}

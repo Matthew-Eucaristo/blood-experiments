@@ -1,0 +1,14 @@
+brt 1
+width 800
+height 450
+spp 32
+max_depth 8
+seed 1
+exposure 1.0
+camera 0 1.2 4.2  0 0.55 0  0 1 0  32 0 0
+sky 0.16 0.32 0.62  0.78 0.62 0.42
+quad  6 12 -4  3 0 0  0 0 3  light 14 12 9
+sphere  0 -1000 0  1000  checker  0.78 0.76 0.72  0.12 0.11 0.10  1.6
+sphere  0 0.6 0  0.6  glass 1.5
+sphere  -1.15 0.55 0.05  0.55  lambert 0.72 0.22 0.18
+sphere  1.15 0.55 0.08  0.55  metal 0.92 0.91 0.88  0.02

@@ -13,6 +13,8 @@ Like-with-like:
 
 CLI wall-time experiments only. blood-http uses a different metric
 (throughput ratio blood/peer) and is plotted by scripts/http_overview_chart.py.
+blood-raytracer is a same-algorithm language bake-off and is plotted by
+scripts/raytracer_overview_chart.py.
 """
 from __future__ import annotations
 
