@@ -1545,7 +1545,7 @@ impl TT {
         if cur.flag != 0 && cur.key == key && cur.depth as i32 > depth {
             return;
         }
-        let s = score.clamp(-30000, 30000);
+        let s = score.clamp(-32000, 32000);
         self.entries[idx] = TTEntry {
             key,
             mv,
@@ -1575,12 +1575,12 @@ struct Search {
     ply: u64,
     killers: [u16; 128],
     history: [i32; 4096],
-    stack: [u64; 128],
+    stack: [u64; 512],
     stack_n: u64,
     best: u16,
 }
 
-fn make_search(limits: SearchLimits, hash: u64) -> Search {
+fn make_search(limits: SearchLimits, hist: &[u64], hash: u64) -> Search {
     let mut budget_ms = 0u64;
     if limits.movetime_ms > 0 {
         budget_ms = limits.movetime_ms;
@@ -1609,12 +1609,36 @@ fn make_search(limits: SearchLimits, hash: u64) -> Search {
         ply: 0,
         killers: [0; 128],
         history: [0; 4096],
-        stack: [0; 128],
+        stack: [0; 512],
         stack_n: 1,
         best: 0,
     };
-    s.stack[0] = hash;
+    if hist.is_empty() {
+        s.stack[0] = hash;
+        s.stack_n = 1;
+    } else {
+        let keep = 448usize;
+        let start = hist.len().saturating_sub(keep);
+        let src = &hist[start..];
+        s.stack[..src.len()].copy_from_slice(src);
+        s.stack_n = src.len() as u64;
+    }
     s
+}
+
+fn hist_push(s: &mut Search, h: u64) -> bool {
+    if s.stack_n < 512 {
+        s.stack[s.stack_n as usize] = h;
+        s.stack_n += 1;
+        true
+    } else {
+        false
+    }
+}
+fn hist_pop(s: &mut Search, pushed: bool) {
+    if pushed && s.stack_n > 0 {
+        s.stack_n -= 1;
+    }
 }
 
 fn time_up(s: &mut Search, flag: &AtomicBool) -> bool {
@@ -1709,6 +1733,15 @@ fn mate_score(ply: u64, score: i32) -> i32 {
         score
     }
 }
+fn mate_to_tt(ply: u64, score: i32) -> i32 {
+    if score > MATE_IN_MAX {
+        score + ply as i32
+    } else if score < -MATE_IN_MAX {
+        score - ply as i32
+    } else {
+        score
+    }
+}
 
 fn qsearch(
     b: &mut Board,
@@ -1750,16 +1783,11 @@ fn qsearch(
             continue;
         }
         let u = make_move(b, t, mv);
-        if s.stack_n < 128 {
-            s.stack[s.stack_n as usize] = b.hash;
-            s.stack_n += 1;
-        }
+        let pushed = hist_push(s, b.hash);
         s.ply += 1;
         let sc = -qsearch(b, t, s, tt, -beta, -alpha, flag);
         s.ply -= 1;
-        if s.stack_n > 0 {
-            s.stack_n -= 1;
-        }
+        hist_pop(s, pushed);
         unmake_move(b, t, mv, u);
         if s.stop {
             return 0;
@@ -1828,16 +1856,11 @@ fn search(
         b.side = other(b.side);
         b.hash ^= hash_extras(b, t);
         let r = 3 + depth / 4;
-        if s.stack_n < 128 {
-            s.stack[s.stack_n as usize] = b.hash;
-            s.stack_n += 1;
-        }
+        let pushed = hist_push(s, b.hash);
         s.ply += 1;
         let sc = -search(b, t, s, tt, depth - 1 - r, -beta, -beta + 1, false, flag);
         s.ply -= 1;
-        if s.stack_n > 0 {
-            s.stack_n -= 1;
-        }
+        hist_pop(s, pushed);
         b.hash ^= hash_extras(b, t);
         b.side = other(b.side);
         b.ep = old_ep;
@@ -1862,10 +1885,7 @@ fn search(
     while i < list.n {
         let mv = pick_move(b, &mut list, i, tt_mv, s);
         let u = make_move(b, t, mv);
-        if s.stack_n < 128 {
-            s.stack[s.stack_n as usize] = b.hash;
-            s.stack_n += 1;
-        }
+        let pushed = hist_push(s, b.hash);
         s.ply += 1;
         let gives_ck = in_check(b, t);
         let quiet = !kind_is_capture(move_kind(mv)) && !kind_is_promo(move_kind(mv));
@@ -1886,9 +1906,7 @@ fn search(
             }
         }
         s.ply -= 1;
-        if s.stack_n > 0 {
-            s.stack_n -= 1;
-        }
+        hist_pop(s, pushed);
         unmake_move(b, t, mv, u);
         if s.stop {
             return 0;
@@ -1922,7 +1940,7 @@ fn search(
     } else {
         tt_flag
     };
-    tt.store(b.hash, best_mv, best_sc, depth, stored);
+    tt.store(b.hash, best_mv, mate_to_tt(s.ply, best_sc), depth, stored);
     best_sc
 }
 
@@ -1937,10 +1955,11 @@ fn search_root(
     t: &Tables,
     limits: SearchLimits,
     tt: &mut TT,
+    hist: &[u64],
     flag: &AtomicBool,
     print_info: bool,
 ) -> SearchResult {
-    let mut s = make_search(limits, b.hash);
+    let mut s = make_search(limits, hist, b.hash);
     let max_d = if limits.depth == 0 { 64 } else { limits.depth };
     let mut list = MoveList::new();
     gen_legal(b, t, &mut list);
@@ -2010,7 +2029,17 @@ fn run_perft_go(b: &mut Board, t: &Tables, depth: u64) {
     println!("info string perft {depth} time {ms} bulk=true");
 }
 
-fn apply_position(line: &str, t: &Tables) -> Option<Board> {
+fn hist_record(hist: &mut Vec<u64>, hash: u64, reset: bool) {
+    if reset {
+        hist.clear();
+    }
+    if hist.len() >= 512 {
+        hist.remove(0);
+    }
+    hist.push(hash);
+}
+
+fn apply_position(line: &str, t: &Tables) -> Option<(Board, Vec<u64>)> {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 2 {
         return None;
@@ -2035,15 +2064,18 @@ fn apply_position(line: &str, t: &Tables) -> Option<Board> {
     } else {
         return None;
     };
+    let mut hist = Vec::new();
+    hist_record(&mut hist, b.hash, false);
     if i < parts.len() && parts[i] == "moves" {
         i += 1;
         while i < parts.len() {
             let mv = parse_uci_move(b, t, parts[i])?;
             make_move(&mut b, t, mv);
+            hist_record(&mut hist, b.hash, b.halfmove == 0);
             i += 1;
         }
     }
-    Some(b)
+    Some((b, hist))
 }
 
 fn parse_u64(s: &str, fb: u64) -> u64 {
@@ -2124,7 +2156,8 @@ fn run_bench(t: &Tables) {
             infinite: false,
         };
         tt.clear();
-        let res = search_root(&mut b, t, lim, &mut tt, &flag, false);
+        let h0 = [b.hash];
+        let res = search_root(&mut b, t, lim, &mut tt, &h0, &flag, false);
         total += res.nodes;
     }
     let ms = t0.elapsed().as_millis().max(1) as u64;
@@ -2134,6 +2167,7 @@ fn run_bench(t: &Tables) {
 
 fn uci_loop(t: Arc<Tables>) {
     let mut b = startpos(&t);
+    let mut game_hist = vec![b.hash];
     let mut hash_mb = 16u64;
     let tt = Arc::new(Mutex::new(TT::new(16)));
     let stop = Arc::new(AtomicBool::new(false));
@@ -2158,6 +2192,21 @@ fn uci_loop(t: Arc<Tables>) {
             println!("uciok");
             continue;
         }
+        if line == "eval" {
+            let (wmg, weg) = eval_side(&b, &t, WHITE);
+            let (bmg, beg) = eval_side(&b, &t, BLACK);
+            println!(
+                "info string eval {} hash {} wmg {} weg {} bmg {} beg {} ph {}",
+                eval_board(&b, &t),
+                b.hash,
+                wmg,
+                weg,
+                bmg,
+                beg,
+                phase_of(&b)
+            );
+            continue;
+        }
         if line == "isready" {
             let n = tt.lock().unwrap().size();
             println!("info string hash_entries {n}");
@@ -2171,12 +2220,14 @@ fn uci_loop(t: Arc<Tables>) {
                 let _ = h.join();
             }
             b = startpos(&t);
+            game_hist = vec![b.hash];
             tt.lock().unwrap().clear();
             continue;
         }
         if line.starts_with("position") {
-            if let Some(nb) = apply_position(&line, &t) {
+            if let Some((nb, hist)) = apply_position(&line, &t) {
                 b = nb;
+                game_hist = hist;
             }
             continue;
         }
@@ -2192,12 +2243,13 @@ fn uci_loop(t: Arc<Tables>) {
             } else {
                 let mut bb = b;
                 let lim = parsed.1;
+                let hist_copy = game_hist.clone();
                 let st = stop.clone();
                 let ts = t.clone();
                 let tts = tt.clone();
                 handle = Some(thread::spawn(move || {
                     let mut guard = tts.lock().unwrap();
-                    let res = search_root(&mut bb, &ts, lim, &mut guard, &st, true);
+                    let res = search_root(&mut bb, &ts, lim, &mut guard, &hist_copy, &st, true);
                     let mv = if res.best == 0 {
                         "0000".to_string()
                     } else {
@@ -2276,7 +2328,8 @@ fn main() {
         };
         let flag = AtomicBool::new(false);
         let mut tt = TT::new(16);
-        let res = search_root(&mut b, &t, lim, &mut tt, &flag, true);
+        let h0 = [b.hash];
+        let res = search_root(&mut b, &t, lim, &mut tt, &h0, &flag, true);
         println!("bestmove {} nodes {}", move_uci(res.best), res.nodes);
         return;
     }

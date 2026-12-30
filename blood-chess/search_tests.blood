@@ -1,0 +1,67 @@
+namespace blood_chess
+
+test "mate_to_tt is the inverse of mate_score" {
+    let ply: u64 = 7
+    let sc: i32 = MATE - 4
+    assert mate_score(ply, mate_to_tt(ply, sc)) == sc
+    let sc2: i32 = -MATE + 4
+    assert mate_score(ply, mate_to_tt(ply, sc2)) == sc2
+    let sc3: i32 = 42
+    assert mate_to_tt(ply, sc3) == sc3
+    assert mate_score(ply, sc3) == sc3
+}
+
+test "TT mate store uses ply-adjusted scores" {
+    let tt = TT.new(1)
+    let key: u64 = 12345
+    let ply: u64 = 5
+    let score: i32 = MATE - 3
+    TT.store(mut tt, key, 1, mate_to_tt(ply, score), 8, TT_EXACT)
+    let e = TT.probe(tt, key)
+    assert mate_score(ply, e.score.to_i32()) == score
+    assert mate_score(2, e.score.to_i32()) == score + 3
+}
+
+test "repetition of a game position is a draw" {
+    let t = Tables.new()
+    let pos = apply_position("position startpos moves g1f3 g8f6 f3g1 f6g8", t) ?? AppliedPos {
+        board: Board.empty(),
+        hist: [0; 512],
+        hist_n: 0,
+    }
+    assert pos.hist_n == 5
+    assert is_draw(pos.board, pos.hist, pos.hist_n)
+}
+
+test "startpos without a prior visit is not a draw" {
+    let t = Tables.new()
+    let pos = apply_position("position startpos", t) ?? AppliedPos {
+        board: Board.empty(),
+        hist: [0; 512],
+        hist_n: 0,
+    }
+    assert pos.hist_n == 1
+    assert !is_draw(pos.board, pos.hist, pos.hist_n)
+}
+
+test "search stack keeps newest hashes and leaves room to push" {
+    let hist: [u64; 512] = [0; 512]
+    let i: u64 = 0
+    while i < 512 {
+        hist[i] = i + 1
+        i += 1
+    }
+    let limits = SearchLimits {
+        depth: 1,
+        nodes: 0,
+        movetime_ms: 0,
+        time_ms: 0,
+        inc_ms: 0,
+        infinite: false,
+        trace: false,
+    }
+    let s = Search.new(limits, hist, 512, 99)
+    assert s.stack_n == 448
+    assert s.stack[0] == 65
+    assert s.stack[447] == 512
+}

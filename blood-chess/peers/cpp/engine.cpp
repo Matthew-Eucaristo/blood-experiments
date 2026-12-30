@@ -64,7 +64,7 @@ static constexpr i32 PST_EG[384] = {
     -10, 0, 10, 10, 10, 10, 0, -10, -10, 10, 10, 10, 10, 10, 10, -10, -10, 5, 0, 0, 0, 0, 5, -10, -20, -10, -10, -10, -10, -10, -10, -20,
     0, 0, 0, 0, 0, 0, 0, 0, 5, 10, 10, 10, 10, 10, 10, 5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5,
     -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, 0, 0, 0, 5, 5, 0, 0, 0,
-    -20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 5, 5, 5, 5, 0, -10, -10, 0, 5, 10, 10, 5, 0, -10, 0, 0, 10, 15, 15, 10, 0, 0,
+    -20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 5, 5, 5, 5, 0, -10, -10, 5, 5, 10, 10, 5, 5, -10, 0, 0, 10, 15, 15, 10, 0, 0,
     -5, 0, 10, 15, 15, 10, 0, -5, -10, 0, 5, 10, 10, 5, 0, -10, -10, 0, 0, 0, 0, 0, 0, -10, -20, -10, -10, -5, -5, -10, -10, -20,
     -50, -40, -30, -20, -20, -30, -40, -50, -30, -20, -10, 0, 0, -10, -20, -30, -30, -10, 20, 30, 30, 20, -10, -30, -30, -10, 30, 40, 40, 30, -10, -30,
     -30, -10, 20, 30, 30, 20, -10, -30, -30, -10, 10, 20, 20, 10, -10, -30, -30, -30, 0, 0, 0, 0, -30, -30, -50, -30, -30, -30, -30, -30, -30, -50,
@@ -1191,7 +1191,7 @@ struct TT {
         u64 idx = key & mask;
         TTEntry cur = entries[idx];
         if (cur.flag != 0 && cur.key == key && cur.depth > depth) return;
-        i32 s = score > 30000 ? 30000 : score < -30000 ? -30000 : score;
+        i32 s = score > 32000 ? 32000 : score < -32000 ? -32000 : score;
         entries[idx] = TTEntry{key, mv, (int16_t)s, (int8_t)depth, flag};
     }
 };
@@ -1199,13 +1199,15 @@ struct TT {
 struct SearchLimits {
     u64 depth = 64, nodes = 0, movetime_ms = 0, time_ms = 0, inc_ms = 0;
     bool infinite = false;
+    bool trace = false;
 };
 struct Search {
     u64 nodes = 0, start_ns = 0, limit_ns = 0, node_limit = 0, ply = 0, stack_n = 1;
     bool stop = false;
+    bool trace = false;
     u16 killers[128]{};
     i32 history[4096]{};
-    u64 stack[128]{};
+    u64 stack[512]{};
     u16 best = 0;
 };
 
@@ -1214,7 +1216,7 @@ u64 now_ns() {
         .count();
 }
 
-Search make_search(SearchLimits limits, u64 hash) {
+Search make_search(SearchLimits limits, const u64* hist, u64 hist_n, u64 hash) {
     u64 now = now_ns();
     u64 budget_ms = 0;
     if (limits.movetime_ms > 0)
@@ -1231,8 +1233,29 @@ Search make_search(SearchLimits limits, u64 hash) {
     s.start_ns = now;
     s.limit_ns = limit_ns;
     s.node_limit = limits.nodes;
-    s.stack[0] = hash;
+    if (hist && hist_n) {
+        u64 keep = 448;
+        u64 start = hist_n > keep ? hist_n - keep : 0;
+        u64 n = hist_n - start;
+        for (u64 i = 0; i < n; i++) s.stack[i] = hist[start + i];
+        s.stack_n = n;
+    } else {
+        s.stack[0] = hash;
+        s.stack_n = 1;
+    }
+    s.trace = limits.trace;
     return s;
+}
+
+bool hist_push(Search& s, u64 h) {
+    if (s.stack_n < 512) {
+        s.stack[s.stack_n++] = h;
+        return true;
+    }
+    return false;
+}
+void hist_pop(Search& s, bool pushed) {
+    if (pushed && s.stack_n > 0) s.stack_n--;
 }
 
 bool time_up(Search& s, std::atomic<bool>* flag) {
@@ -1292,6 +1315,11 @@ i32 mate_score(u64 ply, i32 score) {
     if (score < -MATE_IN_MAX) return score + (i32)ply;
     return score;
 }
+i32 mate_to_tt(u64 ply, i32 score) {
+    if (score > MATE_IN_MAX) return score + (i32)ply;
+    if (score < -MATE_IN_MAX) return score - (i32)ply;
+    return score;
+}
 
 i32 qsearch(Board& b, const Tables& t, Search& s, TT& tt, i32 alpha, i32 beta, std::atomic<bool>* flag);
 i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i32 beta, bool pv, std::atomic<bool>* flag);
@@ -1299,6 +1327,8 @@ i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i
 i32 qsearch(Board& b, const Tables& t, Search& s, TT& tt, i32 alpha, i32 beta, std::atomic<bool>* flag) {
     (void)tt;
     s.nodes++;
+    if (s.trace)
+        fprintf(stderr, "T q %llu %llu %d %d e %d\n", (unsigned long long)s.ply, (unsigned long long)b.hash, alpha, beta, eval_board(b, t));
     if (time_up(s, flag)) return 0;
     if (s.ply >= 64) return eval_board(b, t);
     if (is_draw(b, s.stack, s.stack_n)) return DRAW;
@@ -1312,14 +1342,11 @@ i32 qsearch(Board& b, const Tables& t, Search& s, TT& tt, i32 alpha, i32 beta, s
         if (!is_legal_move(b, t, mv)) continue;
         if (stand + mvv_lva(b, mv) + 200 < alpha) continue;
         Undo u = make_move(b, t, mv);
-        if (s.stack_n < 128) {
-            s.stack[s.stack_n] = b.hash;
-            s.stack_n++;
-        }
+        bool pushed = hist_push(s, b.hash);
         s.ply++;
         i32 sc = -qsearch(b, t, s, tt, -beta, -alpha, flag);
         s.ply--;
-        if (s.stack_n > 0) s.stack_n--;
+        hist_pop(s, pushed);
         unmake_move(b, t, mv, u);
         if (s.stop) return 0;
         if (sc >= beta) return sc;
@@ -1330,6 +1357,7 @@ i32 qsearch(Board& b, const Tables& t, Search& s, TT& tt, i32 alpha, i32 beta, s
 
 i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i32 beta, bool pv, std::atomic<bool>* flag) {
     s.nodes++;
+    if (s.trace) fprintf(stderr, "T s %llu %d %llu %d %d %s e %d\n", (unsigned long long)s.ply, depth, (unsigned long long)b.hash, alpha, beta, pv ? "p" : "n", eval_board(b, t));
     if (time_up(s, flag)) return 0;
     if (s.ply >= 120) return eval_board(b, t);
     if (is_draw(b, s.stack, s.stack_n)) return DRAW;
@@ -1355,14 +1383,11 @@ i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i
         b.side = other(b.side);
         b.hash ^= hash_extras(b, t);
         i32 R = 3 + depth / 4;
-        if (s.stack_n < 128) {
-            s.stack[s.stack_n] = b.hash;
-            s.stack_n++;
-        }
+        bool pushed = hist_push(s, b.hash);
         s.ply++;
         i32 sc = -search(b, t, s, tt, depth - 1 - R, -beta, -beta + 1, false, flag);
         s.ply--;
-        if (s.stack_n > 0) s.stack_n--;
+        hist_pop(s, pushed);
         b.hash ^= hash_extras(b, t);
         b.side = other(b.side);
         b.ep = old_ep;
@@ -1380,10 +1405,7 @@ i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i
     for (u64 i = 0; i < list.n; i++) {
         u16 mv = pick_move(b, list, i, tt_mv, s);
         Undo u = make_move(b, t, mv);
-        if (s.stack_n < 128) {
-            s.stack[s.stack_n] = b.hash;
-            s.stack_n++;
-        }
+        bool pushed = hist_push(s, b.hash);
         s.ply++;
         bool gives_ck = in_check(b, t);
         bool quiet = !kind_is_capture(move_kind(mv)) && !kind_is_promo(move_kind(mv));
@@ -1401,7 +1423,7 @@ i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i
                 sc = -search(b, t, s, tt, depth - 1, -beta, -alpha, pv, flag);
         }
         s.ply--;
-        if (s.stack_n > 0) s.stack_n--;
+        hist_pop(s, pushed);
         unmake_move(b, t, mv, u);
         if (s.stop) return 0;
         if (sc > best_sc) {
@@ -1426,7 +1448,7 @@ i32 search(Board& b, const Tables& t, Search& s, TT& tt, i32 depth, i32 alpha, i
         }
     }
     u8 stored = (best_sc > orig_alpha && best_sc < beta) ? TT_EXACT : tt_flag;
-    tt.store(b.hash, best_mv, best_sc, depth, stored);
+    tt.store(b.hash, best_mv, mate_to_tt(s.ply, best_sc), depth, stored);
     return best_sc;
 }
 
@@ -1436,8 +1458,9 @@ struct SearchResult {
     u64 nodes, depth;
 };
 
-SearchResult search_root(Board& b, const Tables& t, SearchLimits limits, TT& tt, std::atomic<bool>* flag, bool print_info) {
-    Search s = make_search(limits, b.hash);
+SearchResult search_root(Board& b, const Tables& t, SearchLimits limits, TT& tt, const u64* hist, u64 hist_n,
+                         std::atomic<bool>* flag, bool print_info) {
+    Search s = make_search(limits, hist, hist_n, b.hash);
     u64 max_d = limits.depth == 0 ? 64 : limits.depth;
     MoveList list;
     gen_legal(b, t, list);
@@ -1486,7 +1509,13 @@ void run_perft_go(Board& b, const Tables& t, u64 depth) {
     std::cout << "info string perft " << depth << " time " << ms << " bulk=true" << std::endl;
 }
 
-bool apply_position(const std::string& line, const Tables& t, Board& b) {
+void hist_record(std::vector<u64>& hist, u64 hash, bool reset) {
+    if (reset) hist.clear();
+    if (hist.size() >= 512) hist.erase(hist.begin());
+    hist.push_back(hash);
+}
+
+bool apply_position(const std::string& line, const Tables& t, Board& b, std::vector<u64>& hist) {
     std::istringstream iss(line);
     std::vector<std::string> parts;
     std::string w;
@@ -1509,12 +1538,15 @@ bool apply_position(const std::string& line, const Tables& t, Board& b) {
         if (!parse_fen(fen, t, b)) return false;
     } else
         return false;
+    hist.clear();
+    hist_record(hist, b.hash, false);
     if (i < parts.size() && parts[i] == "moves") {
         i++;
         while (i < parts.size()) {
             u16 mv;
             if (!parse_uci_move(b, t, parts[i], mv)) return false;
             make_move(b, t, mv);
+            hist_record(hist, b.hash, b.halfmove == 0);
             i++;
         }
     }
@@ -1555,6 +1587,8 @@ std::pair<u64, SearchLimits> parse_go(const std::string& line, u8 side) {
             nxt(binc);
         else if (parts[i] == "perft")
             nxt(perft_d);
+        else if (parts[i] == "trace")
+            i++;
         else
             i++;
     }
@@ -1565,6 +1599,7 @@ std::pair<u64, SearchLimits> parse_go(const std::string& line, u8 side) {
     lim.time_ms = side == WHITE ? wtime : btime;
     lim.inc_ms = side == WHITE ? winc : binc;
     lim.infinite = depth == 0 && nodes == 0 && movetime == 0 && wtime == 0 && btime == 0;
+    lim.trace = line.find("trace") != std::string::npos;
     return {perft_d, lim};
 }
 
@@ -1587,7 +1622,8 @@ void run_bench(const Tables& t) {
         SearchLimits lim;
         lim.depth = 6;
         tt.clear();
-        auto res = search_root(b, t, lim, tt, &flag, false);
+        u64 h0 = b.hash;
+        auto res = search_root(b, t, lim, tt, &h0, 1, &flag, false);
         total += res.nodes;
     }
     auto t1 = now_ns();
@@ -1598,6 +1634,7 @@ void run_bench(const Tables& t) {
 
 void uci_loop(const Tables& t) {
     Board b = startpos(t);
+    std::vector<u64> game_hist{b.hash};
     u64 hash_mb = 16;
     TT tt(16);
     std::atomic<bool> stop{false};
@@ -1623,6 +1660,15 @@ void uci_loop(const Tables& t) {
                       << std::endl;
             continue;
         }
+        if (line == "eval") {
+            i32 wmg, weg, bmg, beg;
+            eval_side(b, t, WHITE, wmg, weg);
+            eval_side(b, t, BLACK, bmg, beg);
+            std::cout << "info string eval " << eval_board(b, t) << " hash " << b.hash
+                      << " wmg " << wmg << " weg " << weg << " bmg " << bmg << " beg " << beg
+                      << " ph " << phase_of(b) << std::endl;
+            continue;
+        }
         if (line == "isready") {
             std::cout << "info string hash_entries " << tt.size() << "\ninfo string hash " << b.hash << "\nreadyok" << std::endl;
             continue;
@@ -1631,11 +1677,12 @@ void uci_loop(const Tables& t) {
             stop.store(true);
             join();
             b = startpos(t);
+            game_hist = {b.hash};
             tt.clear();
             continue;
         }
         if (line.rfind("position", 0) == 0) {
-            apply_position(line, t, b);
+            apply_position(line, t, b, game_hist);
             continue;
         }
         if (line.rfind("go", 0) == 0) {
@@ -1648,8 +1695,9 @@ void uci_loop(const Tables& t) {
             else {
                 Board bb = b;
                 SearchLimits lim = parsed.second;
-                searcher = std::thread([&, bb, lim]() mutable {
-                    auto res = search_root(bb, t, lim, tt, &stop, true);
+                std::vector<u64> hist_copy = game_hist;
+                searcher = std::thread([&, bb, lim, hist_copy]() mutable {
+                    auto res = search_root(bb, t, lim, tt, hist_copy.data(), hist_copy.size(), &stop, true);
                     std::cout << "bestmove " << (res.best ? move_uci(res.best) : std::string("0000")) << std::endl;
                 });
                 have = true;
@@ -1730,7 +1778,8 @@ int main(int argc, char** argv) {
         lim.depth = depth;
         std::atomic<bool> flag{false};
         TT tt(16);
-        auto res = search_root(b, t, lim, tt, &flag, true);
+        u64 h0 = b.hash;
+        auto res = search_root(b, t, lim, tt, &h0, 1, &flag, true);
         std::cout << "bestmove " << move_uci(res.best) << " nodes " << res.nodes << std::endl;
         return 0;
     }

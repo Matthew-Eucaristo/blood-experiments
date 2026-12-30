@@ -8,6 +8,7 @@ pub struct SearchLimits {
     pub time_ms: u64,
     pub inc_ms: u64,
     pub infinite: bool,
+    pub trace: bool,
 }
 
 @derive(Copy)
@@ -23,6 +24,8 @@ pub struct GoJob {
     pub limits: SearchLimits,
     pub tt: TT,
     pub hash_mb: u64,
+    pub hist: [u64; 512],
+    pub hist_n: u64,
 }
 
 pub struct Search {
@@ -34,12 +37,13 @@ pub struct Search {
     pub ply: u64,
     pub killers: [u16; 128],
     pub history: [i32; 4096],
-    pub stack: [u64; 128],
+    pub stack: [u64; 512],
     pub stack_n: u64,
     pub best: u16,
+    pub trace: bool,
 }
 
-pub fn Search.new(limits: SearchLimits, hash: u64) -> Search {
+pub fn Search.new(limits: SearchLimits, hist: [u64; 512], hist_n: u64, hash: u64) -> Search {
     let now = std.perf.now_ns()
     let budget_ms: u64 = 0
     if limits.movetime_ms > 0 {
@@ -58,6 +62,21 @@ pub fn Search.new(limits: SearchLimits, hash: u64) -> Search {
     } else {
         now + budget_ms * 1000000
     }
+    let stack: [u64; 512] = [0; 512]
+    let n: u64 = 0
+    if hist_n == 0 {
+        stack[0] = hash
+        n = 1
+    } else {
+        let keep: u64 = 448
+        let start: u64 = if hist_n > keep { hist_n - keep } else { 0 }
+        n = hist_n - start
+        let i: u64 = 0
+        while i < n {
+            stack[i] = hist[start + i]
+            i += 1
+        }
+    }
     let s = Search {
         nodes: 0,
         stop: false,
@@ -67,12 +86,29 @@ pub fn Search.new(limits: SearchLimits, hash: u64) -> Search {
         ply: 0,
         killers: [0; 128],
         history: [0; 4096],
-        stack: [0; 128],
-        stack_n: 1,
+        stack: stack,
+        stack_n: n,
         best: 0,
+        trace: false,
     }
-    s.stack[0] = hash
+    s.trace = limits.trace
     s
+}
+
+fn hist_push(mut s: Search, h: u64) -> bool {
+    if s.stack_n < 512 {
+        s.stack[s.stack_n] = h
+        s.stack_n += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn hist_pop(mut s: Search, pushed: bool) {
+    if pushed && s.stack_n > 0 {
+        s.stack_n -= 1
+    }
 }
 
 fn flag_stopped(flag: Shared<Atomic<bool>>) -> bool {
@@ -160,7 +196,7 @@ fn pick_move(b: Board, mut list: MoveList, start: u64, tt_mv: u16, s: Search) ->
 }
 
 @inline
-fn mate_score(ply: u64, score: i32) -> i32 {
+pub fn mate_score(ply: u64, score: i32) -> i32 {
     if score > MATE_IN_MAX {
         score - ply.to_i32()
     } else if score < -MATE_IN_MAX {
@@ -170,9 +206,34 @@ fn mate_score(ply: u64, score: i32) -> i32 {
     }
 }
 
+@inline
+pub fn mate_to_tt(ply: u64, score: i32) -> i32 {
+    if score > MATE_IN_MAX {
+        score + ply.to_i32()
+    } else if score < -MATE_IN_MAX {
+        score - ply.to_i32()
+    } else {
+        score
+    }
+}
+
 fn qsearch(mut b: Board, t: Tables, mut s: Search, mut tt: TT, alpha0: i32, beta: i32, flag: Shared<Atomic<bool>>) -> i32 needs { std.sys.Stdio } {
     let alpha = alpha0
     s.nodes += 1
+    if s.trace {
+        let ev = eval(b, t)
+        let line = "T q "
+        std.text.push_u64(mut line, s.ply)
+        line.push(" ")
+        std.text.push_u64(mut line, b.hash)
+        line.push(" ")
+        std.text.push_i64(mut line, alpha0.to_i64())
+        line.push(" ")
+        std.text.push_i64(mut line, beta.to_i64())
+        line.push(" e ")
+        std.text.push_i64(mut line, ev.to_i64())
+        std.sys.Stdio.eprintln(line)
+    }
     if Search.time_up(mut s, flag) {
         return 0
     }
@@ -203,16 +264,11 @@ fn qsearch(mut b: Board, t: Tables, mut s: Search, mut tt: TT, alpha0: i32, beta
             continue
         }
         let u = Board.make(mut b, t, mv)
-        if s.stack_n < 128 {
-            s.stack[s.stack_n] = b.hash
-            s.stack_n += 1
-        }
+        let pushed = hist_push(mut s, b.hash)
         s.ply += 1
         let sc = -qsearch(mut b, t, mut s, mut tt, -beta, -alpha, flag)
         s.ply -= 1
-        if s.stack_n > 0 {
-            s.stack_n -= 1
-        }
+        hist_pop(mut s, pushed)
         Board.unmake(mut b, t, mv, u)
         if s.stop {
             return 0
@@ -232,6 +288,22 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
     let depth = depth0
     let alpha = alpha0
     s.nodes += 1
+    if s.trace {
+        let line = "T s "
+        std.text.push_u64(mut line, s.ply)
+        line.push(" ")
+        std.text.push_i64(mut line, depth0.to_i64())
+        line.push(" ")
+        std.text.push_u64(mut line, b.hash)
+        line.push(" ")
+        std.text.push_i64(mut line, alpha0.to_i64())
+        line.push(" ")
+        std.text.push_i64(mut line, beta.to_i64())
+        line.push(if pv { " p" } else { " n" })
+        line.push(" e ")
+        std.text.push_i64(mut line, eval(b, t).to_i64())
+        std.sys.Stdio.eprintln(line)
+    }
     if Search.time_up(mut s, flag) {
         return 0
     }
@@ -275,16 +347,11 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
             b.side = other(b.side)
             b.hash ^= Board.hash_extras(b, t)
             let R = 3 + depth / 4
-            if s.stack_n < 128 {
-                s.stack[s.stack_n] = b.hash
-                s.stack_n += 1
-            }
+            let pushed = hist_push(mut s, b.hash)
             s.ply += 1
             let sc = -search(mut b, t, mut s, mut tt, depth - 1 - R, -beta, -beta + 1, false, flag)
             s.ply -= 1
-            if s.stack_n > 0 {
-                s.stack_n -= 1
-            }
+            hist_pop(mut s, pushed)
             b.hash ^= Board.hash_extras(b, t)
             b.side = other(b.side)
             b.ep = old_ep
@@ -313,10 +380,7 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
     while i < list.n {
         let mv = pick_move(b, mut list, i, tt_mv, s)
         let u = Board.make(mut b, t, mv)
-        if s.stack_n < 128 {
-            s.stack[s.stack_n] = b.hash
-            s.stack_n += 1
-        }
+        let pushed = hist_push(mut s, b.hash)
         s.ply += 1
         let gives_ck = Board.in_check(b, t)
         let quiet = !kind_is_capture(move_kind(mv)) && !kind_is_promo(move_kind(mv))
@@ -337,9 +401,7 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
             }
         }
         s.ply -= 1
-        if s.stack_n > 0 {
-            s.stack_n -= 1
-        }
+        hist_pop(mut s, pushed)
         Board.unmake(mut b, t, mv, u)
         if s.stop {
             return 0
@@ -370,12 +432,12 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
         i += 1
     }
     let stored = if best_sc > orig_alpha && best_sc < beta { TT_EXACT } else { tt_flag }
-    TT.store(mut tt, b.hash, best_mv, best_sc, depth, stored)
+    TT.store(mut tt, b.hash, best_mv, mate_to_tt(s.ply, best_sc), depth, stored)
     best_sc
 }
 
-pub fn search_root(mut b: Board, t: Tables, mut mut_tt: TT, limits: SearchLimits, flag: Shared<Atomic<bool>>) -> SearchResult needs { std.sys.Stdio } {
-    let s = Search.new(limits, b.hash)
+pub fn search_root(mut b: Board, t: Tables, mut mut_tt: TT, limits: SearchLimits, hist: [u64; 512], hist_n: u64, flag: Shared<Atomic<bool>>) -> SearchResult needs { std.sys.Stdio } {
+    let s = Search.new(limits, hist, hist_n, b.hash)
     let max_d = if limits.depth == 0 { 64 } else { limits.depth }
     let best: u16 = 0
     let score: i32 = 0

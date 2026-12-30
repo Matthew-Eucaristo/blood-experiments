@@ -241,7 +241,7 @@ pub fn insufficient_material(b: Board) -> bool {
     minors <= 1 || (minors == 2 && wn + bn == 2)
 }
 
-pub fn is_draw(b: Board, hist: [u64; 128], hist_n: u64) -> bool {
+pub fn is_draw(b: Board, hist: [u64; 512], hist_n: u64) -> bool {
     if b.halfmove >= 100 {
         return true
     }

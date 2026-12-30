@@ -92,7 +92,7 @@ def speedup(peer: dict, blood: dict) -> float:
     return p / b if b else float("nan")
 
 
-def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False):
+def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False, legend_loc="best"):
     fig, ax = plt.subplots(figsize=(11.2, 5.6))
     x = np.arange(len(labels))
     keys = [k for k in series if series[k]]
@@ -107,7 +107,7 @@ def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False):
         ax.set_yscale("log")
     if hline is not None:
         ax.axhline(hline, color=PARITY, linestyle="--", linewidth=1)
-    ax.legend(loc="best", frameon=False, ncol=min(len(keys), 4))
+    ax.legend(loc=legend_loc, frameon=False, ncol=min(len(keys), 4))
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     save(fig, fname)
@@ -141,6 +141,7 @@ def perft_charts() -> None:
         series_same,
         "perft_speedup_ports.png",
         hline=1.0,
+        legend_loc="lower right",
     )
     grouped_bars(
         "Perft vs Stockfish 19  (reference, not same algorithm)",
@@ -149,6 +150,7 @@ def perft_charts() -> None:
         series_sf,
         "perft_vs_stockfish.png",
         hline=1.0,
+        legend_loc="lower right",
     )
 
 
@@ -180,6 +182,7 @@ def search_charts() -> None:
             same,
             "search_speedup_ports.png",
             hline=1.0,
+            legend_loc="lower right",
         )
 
 
@@ -347,7 +350,7 @@ def summary_card() -> None:
     ax1.set_xticklabels(labs, rotation=20, ha="right", fontsize=8)
     ax1.set_ylabel("peer / Blood")
     ax1.set_title("Perft speedup  ·  >1 Blood faster", fontsize=12)
-    ax1.legend(frameon=False, fontsize=8)
+    ax1.legend(loc="lower right", frameon=False, fontsize=8)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
 
@@ -384,10 +387,8 @@ def summary_card() -> None:
             sc = (w + 0.5 * d) / n if n else 0
         scores.append(sc)
         ns.append(n)
-        elo_err = m.get("elo_err_95")
-        if elo_err and 0 < sc < 1:
-            se = elo_err / 1.96 * math.log(10) / 400.0 * sc * (1 - sc)
-            err.append(se)
+        if 0 < sc < 1 and n:
+            err.append(1.96 * math.sqrt(sc * (1.0 - sc) / n))
         else:
             err.append(0)
     y = np.arange(len(names))

@@ -18,11 +18,15 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     let hash_mb: u64 = 16
     let buf = std.bytes.Bytes.with_capacity(4096)
     let stop = std.sync.Shared.new_atomic<bool>(false)
+    let start_hist: [u64; 512] = [0; 512]
+    start_hist[0] = b.hash
     let job_mu = std.sync.Shared.new_mutex(GoJob {
         board: b,
-        limits: SearchLimits { depth: 1, nodes: 0, movetime_ms: 0, time_ms: 0, inc_ms: 0, infinite: false },
+        limits: SearchLimits { depth: 1, nodes: 0, movetime_ms: 0, time_ms: 0, inc_ms: 0, infinite: false, trace: false },
         tt: TT.new(16),
         hash_mb: 16,
+        hist: start_hist,
+        hist_n: 1,
     })
     scope {
     let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -74,6 +78,30 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
             uci_print("uciok")
             continue
         }
+        if text == "eval" {
+            std.sync.Shared.with_mutex(job_mu, { j =>
+                let sc = eval(j.board, t)
+                let (wmg, weg) = eval_side(j.board, t, WHITE)
+                let (bmg, beg) = eval_side(j.board, t, BLACK)
+                let ph = phase_of(j.board)
+                let msg = "info string eval "
+                std.text.push_i64(mut msg, sc.to_i64())
+                msg.push(" hash ")
+                std.text.push_u64(mut msg, j.board.hash)
+                msg.push(" wmg ")
+                std.text.push_i64(mut msg, wmg.to_i64())
+                msg.push(" weg ")
+                std.text.push_i64(mut msg, weg.to_i64())
+                msg.push(" bmg ")
+                std.text.push_i64(mut msg, bmg.to_i64())
+                msg.push(" beg ")
+                std.text.push_i64(mut msg, beg.to_i64())
+                msg.push(" ph ")
+                std.text.push_i64(mut msg, ph.to_i64())
+                uci_print(msg)
+            })
+            continue
+        }
         if text == "isready" {
             std.sync.Shared.with_mutex(job_mu, { j =>
                 let msg = "info string hash_entries "
@@ -99,15 +127,23 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
             b = Board.startpos(t)
             std.sync.Shared.with_mutex(job_mu, { mut j =>
                 j.board = b
+                j.hist = [0; 512]
+                j.hist[0] = b.hash
+                j.hist_n = 1
                 TT.clear(mut j.tt)
             })
             continue
         }
         if text.starts_with("position") {
-            b = apply_position(text, t) ?? b
-            std.sync.Shared.with_mutex(job_mu, { mut j =>
-                j.board = b
-            })
+            let applied = apply_position(text, t)
+            if applied is .Some(pos) {
+                b = pos.board
+                std.sync.Shared.with_mutex(job_mu, { mut j =>
+                    j.board = pos.board
+                    j.hist = pos.hist
+                    j.hist_n = pos.hist_n
+                })
+            }
             continue
         }
         if text.starts_with("go") {
@@ -136,7 +172,7 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
                     std.sync.Shared.with(ts, { t_local =>
                         std.sync.Shared.with_mutex(js, { mut j =>
                             let bb = j.board
-                            let res = search_root(mut bb, t_local, mut j.tt, j.limits, st)
+                            let res = search_root(mut bb, t_local, mut j.tt, j.limits, j.hist, j.hist_n, st)
                             let bm = "bestmove "
                             if res.best == 0 {
                                 bm.push("0000")
@@ -202,7 +238,28 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     0
 }
 
-fn apply_position(line: str, t: Tables) -> Option<Board> {
+pub struct AppliedPos {
+    pub board: Board,
+    pub hist: [u64; 512],
+    pub hist_n: u64,
+}
+
+fn hist_record(mut hist: [u64; 512], n0: u64, hash: u64, reset: bool) -> u64 {
+    let n: u64 = if reset { 0 } else { n0 }
+    if n >= 512 {
+        let i: u64 = 0
+        while i < 511 {
+            hist[i] = hist[i + 1]
+            i += 1
+        }
+        hist[511] = hash
+        return 512
+    }
+    hist[n] = hash
+    n + 1
+}
+
+pub fn apply_position(line: str, t: Tables) -> Option<AppliedPos> {
     let parts = line.split(" ")
     if parts.len() < 2 {
         return .None
@@ -232,19 +289,22 @@ fn apply_position(line: str, t: Tables) -> Option<Board> {
     } else {
         return .None
     }
+    let hist: [u64; 512] = [0; 512]
+    let hist_n = hist_record(mut hist, 0, b.hash, true)
     if i < parts.len() && parts[i] == "moves" {
         i += 1
         while i < parts.len() {
             let mv = parse_uci_move(b, t, parts[i])
             if mv is .Some(m) {
                 let _ = Board.make(mut b, t, m)
+                hist_n = hist_record(mut hist, hist_n, b.hash, b.halfmove == 0)
             } else {
                 return .None
             }
             i += 1
         }
     }
-    .Some(b)
+    .Some(AppliedPos { board: b, hist: hist, hist_n: hist_n })
 }
 
 fn parse_hash_option(line: str, cur: u64) -> u64 {
@@ -315,6 +375,10 @@ fn parse_go(line: str, side: u8) -> (u64, SearchLimits) {
             i += 2
             continue
         }
+        if p == "trace" {
+            i += 1
+            continue
+        }
         i += 1
     }
     let limits = SearchLimits {
@@ -324,6 +388,7 @@ fn parse_go(line: str, side: u8) -> (u64, SearchLimits) {
         time_ms: if side == WHITE { wtime } else { btime },
         inc_ms: if side == WHITE { winc } else { binc },
         infinite: depth == 0 && nodes_lim == 0 && movetime == 0 && wtime == 0 && btime == 0,
+        trace: line.contains("trace"),
     }
     (perft_d, limits)
 }
@@ -385,9 +450,12 @@ fn run_bench(t: Tables) needs { std.sys.Stdio } {
             time_ms: 0,
             inc_ms: 0,
             infinite: false,
+            trace: false,
         }
         let mut_tt = TT.new(16)
-        let res = search_root(mut parsed, t, mut mut_tt, limits, flag)
+        let hist: [u64; 512] = [0; 512]
+        hist[0] = parsed.hash
+        let res = search_root(mut parsed, t, mut mut_tt, limits, hist, 1, flag)
         total += res.nodes
         i += 1
     }

@@ -756,6 +756,8 @@ def run_matches(results: dict, quick: bool) -> int:
         "Not FIDE. Not CCRL. Book is 8moves_v3.pgn from official-stockfish/books, colours reversed."
     )
     conc = 3
+    for old in PGN.glob("vs_*.pgn"):
+        old.unlink()
     scout_rounds = 8 if quick else 20  # 16 / 40 games
     close_rounds = 15 if quick else 100  # 30 / 200 games
     lopsided_rounds = 8 if quick else 20  # 16 / 40 games
@@ -770,13 +772,24 @@ def run_matches(results: dict, quick: bool) -> int:
         m["phase"] = "scout"
         scout.append(m)
         results["matches"].append(m)
-    ranked = sorted(scout, key=lambda x: abs((x.get("score") or 0) - 0.5))
-    close = []
-    for m in ranked[:2]:
-        elo = int(re.search(r"(\d+)", m["opponent"]).group(1))
-        close.append(elo)
-    if not close:
-        close = [2200, 2500]
+    ranked = sorted(scout, key=lambda x: abs((x.get("score") or 0.0) - 0.5))
+    center = 2200
+    if ranked:
+        mm = re.search(r"(\d+)", ranked[0].get("opponent") or "")
+        if mm:
+            center = int(mm.group(1))
+    grid = [1600, 1900, 2200, 2500, 2800]
+    if center not in grid:
+        center = min(grid, key=lambda e: abs(e - center))
+    if center <= 1900:
+        close = [1600, 1900, 2200]
+    elif center >= 2500:
+        close = [2200, 2500, 2800]
+    else:
+        close = [1900, 2200, 2500]
+    if quick:
+        close = close[:2]
+    print("  close 200-game levels", close, "center", center)
     for elo in close:
         m = play_match(
             f"vs_sf{elo}", [f"cmd={SF}"], f"sf{elo}", close_rounds, tc, f"vs_sf{elo}.pgn",

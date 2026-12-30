@@ -39,7 +39,7 @@ pub fn TT.store(mut tt: TT, key: u64, mv: u16, score: i32, depth: i32, flag: u8)
     if cur.flag != 0 && cur.key == key && cur.depth.to_i32() > depth {
         return
     }
-    let s = if score > 30000 { 30000 } else if score < -30000 { -30000 } else { score }
+    let s = if score > 32000 { 32000 } else if score < -32000 { -32000 } else { score }
     tt.entries[idx] = TTEntry {
         key: key,
         mv: mv,

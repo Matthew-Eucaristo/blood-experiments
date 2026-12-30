@@ -99,6 +99,46 @@ class Engine:
         lines = self.read_until(lambda s: s.startswith("bestmove"), timeout=timeout)
         return lines[-1].split()[1]
 
+    def eval_uci(self, fen: str | None = None, position: str | None = None) -> dict:
+        if position:
+            self.send(position)
+        elif fen:
+            if fen.startswith("startpos") or fen == "start":
+                self.send("position startpos")
+            else:
+                self.send(f"position fen {fen}")
+        self.send("eval")
+        lines = self.read_until(lambda s: "info string eval" in s, timeout=10)
+        out = {}
+        for ln in lines:
+            if "info string eval" not in ln:
+                continue
+            parts = ln.split()
+            for i, p in enumerate(parts):
+                if p in ("eval", "hash", "wmg", "weg", "bmg", "beg", "ph") and i + 1 < len(parts):
+                    out[p] = parts[i + 1]
+        return out
+
+    def go(self, position: str, go: str, timeout: float = 120.0) -> dict:
+        self.send(position)
+        self.send(go)
+        lines = self.read_until(lambda s: s.startswith("bestmove"), timeout=timeout)
+        info: dict = {"bestmove": lines[-1].split()[1] if lines[-1].split() else ""}
+        for ln in lines:
+            if not ln.startswith("info"):
+                continue
+            parts = ln.split()
+            if "nodes" in parts:
+                info["nodes"] = int(parts[parts.index("nodes") + 1])
+            if "score" in parts:
+                i = parts.index("score")
+                if i + 2 < len(parts):
+                    info["score_unit"] = parts[i + 1]
+                    info["score"] = parts[i + 2]
+            if "depth" in parts:
+                info["depth"] = int(parts[parts.index("depth") + 1])
+        return info
+
     def close(self) -> None:
         try:
             self.send("quit")
@@ -316,6 +356,103 @@ def check_hash_tt(blood: Engine) -> dict:
     return {"ok": ok_size, "entries_1mb": n1, "entries_16mb": n16, "nodes_second": nodes2, "nodes_cleared": nodes_clear}
 
 
+SEARCH_SUITE = Path(__file__).resolve().parent / "search_bench.epd"
+KIWI_EVAL_FEN = "r3k2r/p1ppqpb1/Bn3nQ1/3pN3/4P3/2P5/P1PB1P1P/R3K2R b KQkq - 0 4"
+KIWI_FEN = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+
+
+def load_search_suite() -> list[tuple[str, str]]:
+    rows = []
+    for line in SEARCH_SUITE.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fen = line.split(";")[0].strip()
+        ident = "pos"
+        m = re.search(r'id "([^"]+)"', line)
+        if m:
+            ident = m.group(1)
+        rows.append((ident, fen))
+    return rows
+
+
+def check_eval_identity(engines: dict[str, Engine], n_random: int = 80) -> dict:
+    import chess
+
+    fens = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        KIWI_FEN,
+        KIWI_EVAL_FEN,
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    ]
+    rng = random.Random(20261230)
+    for _ in range(n_random):
+        b = chess.Board()
+        for _ply in range(rng.randint(4, 24)):
+            moves = list(b.legal_moves)
+            if not moves:
+                break
+            b.push(rng.choice(moves))
+        if not b.is_game_over():
+            fens.append(b.fen())
+    mismatches = []
+    for fen in fens:
+        if not fen:
+            continue
+        got = {name: eng.eval_uci(fen) for name, eng in engines.items()}
+        keys = ["eval", "hash"]
+        ref = got["blood"]
+        for name, row in got.items():
+            for k in keys:
+                if row.get(k) != ref.get(k):
+                    mismatches.append({"fen": fen, "field": k, "blood": ref.get(k), name: row.get(k)})
+        if got["blood"].get("eval") is None:
+            mismatches.append({"fen": fen, "field": "eval", "error": "missing"})
+    kiwi = engines["blood"].eval_uci(KIWI_EVAL_FEN)
+    print(f"  eval identity {len(fens)} positions mismatches={len(mismatches)} kiwi_qg6={kiwi.get('eval')}")
+    if mismatches:
+        print("  first", mismatches[:3])
+        raise SystemExit("eval identity mismatch")
+    return {"ok": True, "positions": len(fens), "kiwi_qg6_eval": kiwi.get("eval")}
+
+
+def check_search_nodes(engines: dict[str, Engine], depth: int, fens: list[tuple[str, str]] | None = None) -> dict:
+    rows = fens or load_search_suite()
+    timeout = 30.0 + depth * 20.0
+    table = []
+    for ident, fen in rows:
+        got = {}
+        for name, eng in engines.items():
+            eng.send("ucinewgame")
+            rec = eng.go(f"position fen {fen}", f"go depth {depth}", timeout=timeout)
+            got[name] = rec.get("nodes")
+        ok = len(set(got.values())) == 1 and None not in got.values()
+        table.append({"id": ident, "depth": depth, "nodes": got, "ok": ok})
+        status = "PASS" if ok else "FAIL"
+        print(f"  search {ident} d{depth} {status} {got}")
+        if not ok:
+            raise SystemExit(f"search node mismatch {ident} d{depth} {got}")
+    return {"ok": True, "depth": depth, "positions": table}
+
+
+def check_game_history_draw(engines: dict[str, Engine]) -> dict:
+    pos_rep = "position startpos moves g1f3 g8f6 f3g1 f6g8"
+    pos_start = "position startpos"
+    out = {}
+    for name, eng in engines.items():
+        eng.send("ucinewgame")
+        rep = eng.go(pos_rep, "go depth 1", timeout=15)
+        eng.send("ucinewgame")
+        start = eng.go(pos_start, "go depth 1", timeout=15)
+        ok = rep.get("score_unit") == "cp" and rep.get("score") == "0"
+        not_draw = not (start.get("score_unit") == "cp" and start.get("score") == "0")
+        out[name] = {"rep": rep, "start": start, "ok": ok and not_draw}
+        print(f"  history {name} rep_score={rep.get('score_unit')} {rep.get('score')} start={start.get('score')} {'PASS' if out[name]['ok'] else 'FAIL'}")
+        if not out[name]["ok"]:
+            raise SystemExit(f"game-history draw missing in {name}: {rep} vs {start}")
+    return {"ok": True, "engines": out}
+
+
 def check_stop(blood: Engine) -> dict:
     blood.send("position startpos")
     blood.send("go infinite")
@@ -336,6 +473,12 @@ def main() -> int:
         sys.exit(f"missing {BLOOD}")
     blood = Engine(BLOOD)
     blood.uci()
+    ports = {"blood": blood}
+    for name, path in (("cpp", CPP), ("rust", RUST)):
+        if Path(path).exists():
+            e = Engine(path)
+            e.uci()
+            ports[name] = e
     out: dict = {"wiki": [], "special": [], "ports": [], "divide": {}, "malformed": {}, "tactics": {}, "stop": {}}
     print("== wiki perft ==")
     out["wiki"] = check_wiki(blood, args.heavy)
@@ -343,6 +486,15 @@ def main() -> int:
     out["special"] = check_special(blood)
     print("== same-algorithm ports ==")
     out["ports"] = check_ports_match(blood)
+    print("== eval identity ==")
+    out["eval"] = check_eval_identity(ports, n_random=80)
+    print("== game-history draw ==")
+    out["history"] = check_game_history_draw(ports)
+    print("== search nodes kiwi d6 ==")
+    out["search_kiwi"] = check_search_nodes(ports, 6, [("kiwi", KIWI_FEN)])
+    if args.heavy:
+        print("== search nodes suite d11 ==")
+        out["search_d11"] = check_search_nodes(ports, 11)
     print("== Stockfish divide ==")
     out["divide"] = check_divide_sf(blood, args.divide, args.divide_depth, seed=20261230)
     print("== malformed UCI ==")
@@ -352,13 +504,27 @@ def main() -> int:
     print("== Hash / TT ==")
     out["hash"] = check_hash_tt(blood)
     blood.close()
+    for name, e in ports.items():
+        if name != "blood":
+            e.close()
     wiki_ok = all(x["ok"] for x in out["wiki"])
     spec_ok = all(x["ok"] for x in out["special"])
+    search_ok = out["search_kiwi"]["ok"] and out.get("search_d11", {"ok": True})["ok"]
     print(
         f"GATE wiki={wiki_ok} special={spec_ok} ports={all(x['ok'] for x in out['ports'])} "
+        f"eval={out['eval']['ok']} history={out['history']['ok']} search={search_ok} "
         f"divide={out['divide']['ok']} hash={out['hash']['ok']}"
     )
-    if not (wiki_ok and spec_ok and all(x["ok"] for x in out["ports"]) and out["divide"]["ok"] and out["hash"]["ok"]):
+    if not (
+        wiki_ok
+        and spec_ok
+        and all(x["ok"] for x in out["ports"])
+        and out["eval"]["ok"]
+        and out["history"]["ok"]
+        and search_ok
+        and out["divide"]["ok"]
+        and out["hash"]["ok"]
+    ):
         return 1
     return 0
 
