@@ -67,3 +67,10 @@ test "castling both sides start after e4 e5" {
     assert parse_uci_move(b, t, "e1g1") is .Some
     assert parse_uci_move(b, t, "e1c1") is .Some
 }
+
+test "bishop pair raises eval vs two knights" {
+    let t = Tables.new()
+    let bishops = parse_fen("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1", t) ?? Board.empty()
+    let knights = parse_fen("4k3/8/8/8/8/8/8/2N1KN2 w - - 0 1", t) ?? Board.empty()
+    assert eval(bishops, t) > eval(knights, t)
+}

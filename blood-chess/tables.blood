@@ -1,6 +1,6 @@
 namespace blood_chess
 
-// Kernel: sliding attacks use plain magic bitboards; magics are found at init with SplitMix64.
+// Kernel: sliding attacks use plain magic bitboards; magics are embedded constants (seed 0xC0FFEE_F00D_BEEF).
 // Reference: tables.blood#slider_attacks_slow
 // Test: tables_tests.blood#magic bishop and rook attacks match ray walks on random occupancies
 
@@ -18,6 +18,8 @@ pub struct Tables {
     pub bishop_off: [u32; 64],
     pub rook_att: Vec<u64>,
     pub bishop_att: Vec<u64>,
+    pub passed: [u64; 128],
+    pub adj_file: [u64; 8],
     pub zob_piece: [u64; 768],
     pub zob_castle: [u64; 16],
     pub zob_ep: [u64; 8],
@@ -152,57 +154,37 @@ pub fn nth_subset(mask: u64, n: u64) -> u64 {
     occ
 }
 
+@inline(always)
 @overflow(wrap)
 pub fn magic_index(occ: u64, magic: u64, shift: u8) -> u64 {
     (occ * magic) >> shift.to_u64()
 }
 
 @overflow(wrap)
-fn find_magic(mut rng: Rng64, sq: u64, mask: u64, bishop: bool) -> u64 {
-    let bits = std.u64.popcount(mask)
-    let n = 1u64 << bits
-    let occs = Vec.filled<u64>(n, 0)
-    let atts = Vec.filled<u64>(n, 0)
-    let i: u64 = 0
-    while i < n {
-        occs[i] = nth_subset(mask, i)
-        atts[i] = slider_attacks_slow(sq, occs[i], bishop)
-        i += 1
+pub fn passed_mask_of(sq: u64, color: u8) -> u64 {
+    let file = sq_file(sq)
+    let mask = A_FILE << file
+    if file > 0 {
+        mask |= A_FILE << (file - 1)
     }
-    let used = Vec.filled<u64>(n, 0)
-    let used_stamp = Vec.filled<u64>(n, 0)
-    let stamp: u64 = 1
-    loop {
-        let magic = rng.sparse()
-        if std.u64.popcount((mask * magic) >> 56) < 6 {
-            continue
+    if file < 7 {
+        mask |= A_FILE << (file + 1)
+    }
+    let ahead: u64 = 0
+    if color == WHITE {
+        let i = sq_rank(sq) + 1
+        while i < 8 {
+            ahead |= 0xFFu64 << (i * 8)
+            i += 1
         }
-        let ok = true
-        let j: u64 = 0
-        while j < n {
-            let idx = magic_index(occs[j], magic, (64 - bits).to_u8())
-            if used_stamp[idx] != stamp {
-                used[idx] = atts[j]
-                used_stamp[idx] = stamp
-            } else if used[idx] != atts[j] {
-                ok = false
-                break
-            }
-            j += 1
-        }
-        stamp += 1
-        if stamp == 0 {
-            stamp = 1
-            let z: u64 = 0
-            while z < n {
-                used_stamp[z] = 0
-                z += 1
-            }
-        }
-        if ok {
-            return magic
+    } else {
+        let i: u64 = 0
+        while i < sq_rank(sq) {
+            ahead |= 0xFFu64 << (i * 8)
+            i += 1
         }
     }
+    mask & ahead
 }
 
 pub fn Tables.new() -> Tables {
@@ -217,6 +199,7 @@ pub fn Tables.new() -> Tables {
     let bishop_shift: [u8; 64] = [0; 64]
     let rook_off: [u32; 64] = [0; 64]
     let bishop_off: [u32; 64] = [0; 64]
+    let passed: [u64; 128] = [0; 128]
     let sq: u64 = 0
     while sq < 64 {
         knight[sq] = knight_from(sq)
@@ -225,7 +208,22 @@ pub fn Tables.new() -> Tables {
         pawn[64 + sq] = pawn_from(sq, BLACK)
         rook_mask[sq] = rook_mask_of(sq)
         bishop_mask[sq] = bishop_mask_of(sq)
+        passed[sq] = passed_mask_of(sq, WHITE)
+        passed[64 + sq] = passed_mask_of(sq, BLACK)
         sq += 1
+    }
+    let adj_file: [u64; 8] = [0; 8]
+    let f: u64 = 0
+    while f < 8 {
+        let adj: u64 = 0
+        if f > 0 {
+            adj |= A_FILE << (f - 1)
+        }
+        if f < 7 {
+            adj |= A_FILE << (f + 1)
+        }
+        adj_file[f] = adj
+        f += 1
     }
     let rng = Rng64.new(0xC0FFEE_F00D_BEEF)
     let rook_att: Vec<u64> = []
@@ -235,7 +233,7 @@ pub fn Tables.new() -> Tables {
         let rm = rook_mask[sq]
         let rbits = std.u64.popcount(rm)
         rook_shift[sq] = (64 - rbits).to_u8()
-        rook_magic[sq] = find_magic(mut rng, sq, rm, false)
+        rook_magic[sq] = ROOK_MAGIC[sq]
         rook_off[sq] = rook_att.len().to_u32()
         let rn = 1u64 << rbits
         let k: u64 = 0
@@ -253,7 +251,7 @@ pub fn Tables.new() -> Tables {
         let bm = bishop_mask[sq]
         let bbits = std.u64.popcount(bm)
         bishop_shift[sq] = (64 - bbits).to_u8()
-        bishop_magic[sq] = find_magic(mut rng, sq, bm, true)
+        bishop_magic[sq] = BISHOP_MAGIC[sq]
         bishop_off[sq] = bishop_att.len().to_u32()
         let bn = 1u64 << bbits
         k = 0
@@ -303,6 +301,8 @@ pub fn Tables.new() -> Tables {
         bishop_off,
         rook_att,
         bishop_att,
+        passed,
+        adj_file,
         zob_piece,
         zob_castle,
         zob_ep,
@@ -310,7 +310,7 @@ pub fn Tables.new() -> Tables {
     }
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
 pub fn rook_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
     let mask = t.rook_mask[sq]
@@ -318,7 +318,7 @@ pub fn rook_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
     t.rook_att[idx]
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
 pub fn bishop_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
     let mask = t.bishop_mask[sq]
@@ -326,7 +326,7 @@ pub fn bishop_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
     t.bishop_att[idx]
 }
 
-@inline
+@inline(always)
 pub fn queen_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
     rook_attacks(t, sq, occ) | bishop_attacks(t, sq, occ)
 }

@@ -70,6 +70,140 @@ static constexpr i32 PST_EG[384] = {
     -30, -10, 20, 30, 30, 20, -10, -30, -30, -10, 10, 20, 20, 10, -10, -30, -30, -30, 0, 0, 0, 0, -30, -30, -50, -30, -30, -30, -30, -30, -30, -50,
 };
 
+static constexpr u64 ROOK_MAGIC[64] = {
+    0x0080008040002010ULL,
+    0x0180200140008032ULL,
+    0x0880100220008881ULL,
+    0x0480040801100080ULL,
+    0x0480040102800800ULL,
+    0x5200010402001008ULL,
+    0x9280010012000080ULL,
+    0x08800140ba800100ULL,
+    0x0074800026804000ULL,
+    0x2048401000402000ULL,
+    0x0002801000802001ULL,
+    0x00020010200c4200ULL,
+    0x0009001100080005ULL,
+    0x0200800400800200ULL,
+    0x4004009002214408ULL,
+    0x400100004e228300ULL,
+    0x1100228000400380ULL,
+    0x007001c000200240ULL,
+    0x0020048020100480ULL,
+    0x0008210010000900ULL,
+    0x4008008004008008ULL,
+    0x1082008004000280ULL,
+    0x4224040001484210ULL,
+    0x0004020000412084ULL,
+    0x0040400080208004ULL,
+    0x0440200880400081ULL,
+    0x1081001100402000ULL,
+    0x8901000900100020ULL,
+    0x0988001100090500ULL,
+    0x2022000200040810ULL,
+    0x0804280400025081ULL,
+    0x0160050200044094ULL,
+    0x1000400082800024ULL,
+    0x6020201000c00040ULL,
+    0x0810002400200800ULL,
+    0x4100250009001000ULL,
+    0x0818000880800402ULL,
+    0x0900800200800400ULL,
+    0x000a100224008801ULL,
+    0x8900040846000081ULL,
+    0x0480008140018028ULL,
+    0x0840004100810022ULL,
+    0x00c0200011010040ULL,
+    0x23d0000800828010ULL,
+    0x50020020100a0004ULL,
+    0x1440401004080120ULL,
+    0x0021000200010004ULL,
+    0x4011035902820014ULL,
+    0x2010800040002080ULL,
+    0x0004211048820200ULL,
+    0x0200801000200880ULL,
+    0x8281782500100100ULL,
+    0x0402002010048a00ULL,
+    0x4422020080040080ULL,
+    0x0a000802a1100400ULL,
+    0x10f000804c090a00ULL,
+    0x00428200410015a2ULL,
+    0x2000241201024082ULL,
+    0x0802a0100a014082ULL,
+    0x1000100020080501ULL,
+    0x010b001048000403ULL,
+    0x000200283023040aULL,
+    0x0100215000880204ULL,
+    0x40080402854110a2ULL,
+};
+
+static constexpr u64 BISHOP_MAGIC[64] = {
+    0x4010c20220420202ULL,
+    0x020d210a04150101ULL,
+    0x0441110921021202ULL,
+    0x0204040086080222ULL,
+    0x0446161000819a00ULL,
+    0x0401046004006000ULL,
+    0x0801010120200020ULL,
+    0x8400802908201408ULL,
+    0x10000a6004040040ULL,
+    0x4000108400808208ULL,
+    0x0000448404004208ULL,
+    0x040008c200300000ULL,
+    0x0420811040200010ULL,
+    0xc08028282410020cULL,
+    0x0000008410021000ULL,
+    0x240c8d0241308800ULL,
+    0x4020001044012801ULL,
+    0x4044140810040451ULL,
+    0x0808004400440008ULL,
+    0x4080800802004100ULL,
+    0x0102100401040280ULL,
+    0x0400408e02422020ULL,
+    0x4000881108011040ULL,
+    0x01008222004d4800ULL,
+    0x1818200004609284ULL,
+    0x1004040021010400ULL,
+    0xa403480004080a30ULL,
+    0x000100418c040002ULL,
+    0x8400840008802008ULL,
+    0xb0010e0063080100ULL,
+    0x080208801c00b820ULL,
+    0x000a002800440220ULL,
+    0x2010048408101020ULL,
+    0x0008111101082200ULL,
+    0x1000403001020400ULL,
+    0x0000042008240100ULL,
+    0x2440004100401100ULL,
+    0x2004a40100019000ULL,
+    0x02024a4c00044404ULL,
+    0x0001040080102225ULL,
+    0x0014108405081020ULL,
+    0x80120110020988c0ULL,
+    0x0801016901003000ULL,
+    0x0000004200800800ULL,
+    0x0000012012000100ULL,
+    0x0044009002102500ULL,
+    0x0010040120500400ULL,
+    0x0202008106021108ULL,
+    0x0886009088090002ULL,
+    0x0000421090090001ULL,
+    0x0008210241300000ULL,
+    0x0103800084042228ULL,
+    0x4000022830a4104aULL,
+    0x0080401022908008ULL,
+    0x0040024202020540ULL,
+    0x0028029812082040ULL,
+    0x0008450041104050ULL,
+    0x0008342101101000ULL,
+    0x080420042c020803ULL,
+    0xa0000040520a0200ULL,
+    0x18001004306a0220ULL,
+    0xc000000810108080ULL,
+    0x420020041020c900ULL,
+    0x0004045004002080ULL,
+};
+
 static constexpr u8 CASTLE_MASK[64] = {
     0xFD, 0xFF, 0xFF, 0xFF, 0xFC, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -215,6 +349,20 @@ u64 nth_subset(u64 mask, u64 n) {
 }
 inline u64 magic_index(u64 occ, u64 magic, u8 shift) { return (occ * magic) >> shift; }
 
+u64 passed_mask_of(u64 sq, u8 color) {
+    u64 file = sq_file(sq);
+    u64 mask = A_FILE << file;
+    if (file > 0) mask |= A_FILE << (file - 1);
+    if (file < 7) mask |= A_FILE << (file + 1);
+    u64 ahead = 0;
+    if (color == WHITE) {
+        for (u64 i = sq_rank(sq) + 1; i < 8; i++) ahead |= 0xFFULL << (i * 8);
+    } else {
+        for (u64 i = 0; i < sq_rank(sq); i++) ahead |= 0xFFULL << (i * 8);
+    }
+    return mask & ahead;
+}
+
 u64 find_magic(Rng64& rng, u64 sq, u64 mask, bool bishop) {
     int bits = popc(mask);
     u64 n = 1ULL << bits;
@@ -253,6 +401,7 @@ struct Tables {
     u8 rook_shift[64], bishop_shift[64];
     u32 rook_off[64], bishop_off[64];
     std::vector<u64> rook_att, bishop_att;
+    u64 passed[128], adj_file[8];
     u64 zob_piece[768], zob_castle[16], zob_ep[8], zob_side;
 };
 
@@ -265,13 +414,21 @@ Tables make_tables() {
         t.pawn[64 + sq] = pawn_from(sq, BLACK);
         t.rook_mask[sq] = ray_mask(sq, 1, 0) | ray_mask(sq, -1, 0) | ray_mask(sq, 0, 1) | ray_mask(sq, 0, -1);
         t.bishop_mask[sq] = ray_mask(sq, 1, 1) | ray_mask(sq, 1, -1) | ray_mask(sq, -1, 1) | ray_mask(sq, -1, -1);
+        t.passed[sq] = passed_mask_of(sq, WHITE);
+        t.passed[64 + sq] = passed_mask_of(sq, BLACK);
+    }
+    for (u64 f = 0; f < 8; f++) {
+        u64 adj = 0;
+        if (f > 0) adj |= A_FILE << (f - 1);
+        if (f < 7) adj |= A_FILE << (f + 1);
+        t.adj_file[f] = adj;
     }
     Rng64 rng(0xC0FFEEF00DBEEFULL);
     for (u64 sq = 0; sq < 64; sq++) {
         u64 rm = t.rook_mask[sq];
         int rbits = popc(rm);
         t.rook_shift[sq] = (u8)(64 - rbits);
-        t.rook_magic[sq] = find_magic(rng, sq, rm, false);
+        t.rook_magic[sq] = ROOK_MAGIC[sq];
         t.rook_off[sq] = (u32)t.rook_att.size();
         u64 rn = 1ULL << rbits;
         t.rook_att.resize(t.rook_att.size() + rn);
@@ -283,7 +440,7 @@ Tables make_tables() {
         u64 bm = t.bishop_mask[sq];
         int bbits = popc(bm);
         t.bishop_shift[sq] = (u8)(64 - bbits);
-        t.bishop_magic[sq] = find_magic(rng, sq, bm, true);
+        t.bishop_magic[sq] = BISHOP_MAGIC[sq];
         t.bishop_off[sq] = (u32)t.bishop_att.size();
         u64 bn = 1ULL << bbits;
         t.bishop_att.resize(t.bishop_att.size() + bn);
@@ -912,29 +1069,14 @@ i32 phase_of(const Board& b) {
     int p = n + bi + r * 2 + q * 4;
     return p > 24 ? 24 : p;
 }
-bool isolated(u64 pawns, u64 file) {
-    u64 adj = 0;
-    if (file > 0) adj |= A_FILE << (file - 1);
-    if (file < 7) adj |= A_FILE << (file + 1);
-    return (pawns & adj) == 0;
-}
-bool passed(u64 enemy, u64 sq, u8 color) {
-    u64 file = sq_file(sq);
-    u64 mask = A_FILE << file;
-    if (file > 0) mask |= A_FILE << (file - 1);
-    if (file < 7) mask |= A_FILE << (file + 1);
-    u64 ahead = 0;
-    if (color == WHITE) {
-        for (u64 i = sq_rank(sq) + 1; i < 8; i++) ahead |= 0xFFULL << (i * 8);
-    } else {
-        for (u64 i = 0; i < sq_rank(sq); i++) ahead |= 0xFFULL << (i * 8);
-    }
-    return (enemy & mask & ahead) == 0;
-}
+bool isolated(u64 pawns, const Tables& t, u64 file) { return (pawns & t.adj_file[file]) == 0; }
+bool passed(u64 enemy, const Tables& t, u64 sq, u8 color) { return (enemy & t.passed[color * 64 + sq]) == 0; }
 
 void eval_side(const Board& b, const Tables& t, u8 color, i32& mg, i32& eg) {
     mg = 0;
     eg = 0;
+    u64 ours_pawns = b.bb[bb_index(color, PAWN)];
+    u64 theirs_pawns = b.bb[bb_index(other(color), PAWN)];
     for (u8 pt = 0; pt < 6; pt++) {
         u64 bits = b.bb[bb_index(color, pt)];
         while (bits) {
@@ -946,18 +1088,16 @@ void eval_side(const Board& b, const Tables& t, u8 color, i32& mg, i32& eg) {
             mg += PST_MG[idx];
             eg += PST_EG[idx];
             if (pt == PAWN) {
-                u64 ours = b.bb[bb_index(color, PAWN)];
-                u64 theirs = b.bb[bb_index(other(color), PAWN)];
                 u64 f = sq_file(sq);
-                if (isolated(ours, f)) {
+                if (isolated(ours_pawns, t, f)) {
                     mg -= 12;
                     eg -= 18;
                 }
-                if (ours & (A_FILE << f) & (sq_bb(sq) - 1)) {
+                if (ours_pawns & (A_FILE << f) & (sq_bb(sq) - 1)) {
                     mg -= 8;
                     eg -= 12;
                 }
-                if (passed(theirs, sq, color)) {
+                if (passed(theirs_pawns, t, sq, color)) {
                     u64 rr = color == WHITE ? sq_rank(sq) : 7 - sq_rank(sq);
                     mg += (i32)(rr * 8);
                     eg += (i32)(rr * 14);
@@ -965,10 +1105,21 @@ void eval_side(const Board& b, const Tables& t, u8 color, i32& mg, i32& eg) {
             } else if (pt == KING) {
                 i32 shield = 0;
                 if (color == WHITE)
-                    shield = popc(b.bb[bb_index(WHITE, PAWN)] & t.king[sq] & RANK_2);
+                    shield = popc(ours_pawns & t.king[sq] & RANK_2);
                 else
-                    shield = popc(b.bb[bb_index(BLACK, PAWN)] & t.king[sq] & RANK_7);
+                    shield = popc(ours_pawns & t.king[sq] & RANK_7);
                 mg += shield * 8;
+                if ((ours_pawns & (A_FILE << sq_file(sq))) == 0) mg -= 16;
+                u64 eq = b.bb[bb_index(other(color), QUEEN)];
+                while (eq) {
+                    u64 qsq = pop_lsb(eq);
+                    i64 df = (i64)sq_file(sq) - (i64)sq_file(qsq);
+                    i64 dr = (i64)sq_rank(sq) - (i64)sq_rank(qsq);
+                    if (df < 0) df = -df;
+                    if (dr < 0) dr = -dr;
+                    i64 cheb = df > dr ? df : dr;
+                    mg -= (i32)((7 - cheb) * 4);
+                }
             } else {
                 u64 att = pt == KNIGHT ? t.knight[sq]
                                        : pt == BISHOP ? bishop_attacks(t, sq, b.all)
@@ -978,6 +1129,10 @@ void eval_side(const Board& b, const Tables& t, u8 color, i32& mg, i32& eg) {
                 eg += mob;
             }
         }
+    }
+    if (popc(b.bb[bb_index(color, BISHOP)]) >= 2) {
+        mg += 28;
+        eg += 42;
     }
 }
 
@@ -1029,6 +1184,8 @@ struct TT {
         entries.assign(p, TTEntry{});
         mask = p - 1;
     }
+    void clear() { std::fill(entries.begin(), entries.end(), TTEntry{}); }
+    u64 size() const { return mask + 1; }
     TTEntry probe(u64 key) const { return entries[key & mask]; }
     void store(u64 key, u16 mv, i32 score, i32 depth, u8 flag) {
         u64 idx = key & mask;
@@ -1079,16 +1236,17 @@ Search make_search(SearchLimits limits, u64 hash) {
 }
 
 bool time_up(Search& s, std::atomic<bool>* flag) {
-    if (s.stop || (flag && flag->load(std::memory_order_relaxed))) {
-        s.stop = true;
-        return true;
-    }
+    if (s.stop) return true;
     if (s.node_limit > 0 && s.nodes >= s.node_limit) {
         s.stop = true;
         return true;
     }
-    if (s.limit_ns == 0) return false;
     if ((s.nodes & 2047) != 0) return false;
+    if (flag && flag->load(std::memory_order_relaxed)) {
+        s.stop = true;
+        return true;
+    }
+    if (s.limit_ns == 0) return false;
     if (now_ns() >= s.limit_ns) {
         s.stop = true;
         return true;
@@ -1278,8 +1436,7 @@ struct SearchResult {
     u64 nodes, depth;
 };
 
-SearchResult search_root(Board& b, const Tables& t, SearchLimits limits, u64 hash_mb, std::atomic<bool>* flag, bool print_info) {
-    TT tt(hash_mb);
+SearchResult search_root(Board& b, const Tables& t, SearchLimits limits, TT& tt, std::atomic<bool>* flag, bool print_info) {
     Search s = make_search(limits, b.hash);
     u64 max_d = limits.depth == 0 ? 64 : limits.depth;
     MoveList list;
@@ -1423,12 +1580,14 @@ void run_bench(const Tables& t) {
     };
     u64 total = 0;
     auto t0 = now_ns();
+    TT tt(16);
     for (auto fen : fens) {
         Board b;
         parse_fen(fen, t, b);
         SearchLimits lim;
         lim.depth = 6;
-        auto res = search_root(b, t, lim, 16, &flag, false);
+        tt.clear();
+        auto res = search_root(b, t, lim, tt, &flag, false);
         total += res.nodes;
     }
     auto t1 = now_ns();
@@ -1440,6 +1599,7 @@ void run_bench(const Tables& t) {
 void uci_loop(const Tables& t) {
     Board b = startpos(t);
     u64 hash_mb = 16;
+    TT tt(16);
     std::atomic<bool> stop{false};
     std::thread searcher;
     bool have = false;
@@ -1464,11 +1624,14 @@ void uci_loop(const Tables& t) {
             continue;
         }
         if (line == "isready") {
-            std::cout << "readyok" << std::endl;
+            std::cout << "info string hash_entries " << tt.size() << "\ninfo string hash " << b.hash << "\nreadyok" << std::endl;
             continue;
         }
         if (line == "ucinewgame") {
+            stop.store(true);
+            join();
             b = startpos(t);
+            tt.clear();
             continue;
         }
         if (line.rfind("position", 0) == 0) {
@@ -1485,9 +1648,8 @@ void uci_loop(const Tables& t) {
             else {
                 Board bb = b;
                 SearchLimits lim = parsed.second;
-                u64 hm = hash_mb;
-                searcher = std::thread([&, bb, lim, hm]() mutable {
-                    auto res = search_root(bb, t, lim, hm, &stop, true);
+                searcher = std::thread([&, bb, lim]() mutable {
+                    auto res = search_root(bb, t, lim, tt, &stop, true);
                     std::cout << "bestmove " << (res.best ? move_uci(res.best) : std::string("0000")) << std::endl;
                 });
                 have = true;
@@ -1504,7 +1666,12 @@ void uci_loop(const Tables& t) {
                 u64 v = parse_u64(line.substr(pos + 5), hash_mb);
                 if (v < 1) v = 1;
                 if (v > 1024) v = 1024;
-                hash_mb = v;
+                if (v != hash_mb) {
+                    stop.store(true);
+                    join();
+                    hash_mb = v;
+                    tt = TT(v);
+                }
             }
             continue;
         }
@@ -1519,6 +1686,13 @@ void uci_loop(const Tables& t) {
 
 int main(int argc, char** argv) {
     Tables t = make_tables();
+    if (argc >= 2 && std::string(argv[1]) == "dump-tables") {
+        std::printf("ROOK_MAGIC\n");
+        for (int i = 0; i < 64; i++) std::printf("0x%016llxULL,\n", (unsigned long long)t.rook_magic[i]);
+        std::printf("BISHOP_MAGIC\n");
+        for (int i = 0; i < 64; i++) std::printf("0x%016llxULL,\n", (unsigned long long)t.bishop_magic[i]);
+        return 0;
+    }
     if (argc >= 2 && std::string(argv[1]) == "perft") {
         u64 depth = argc >= 3 ? parse_u64(argv[2], 1) : 1;
         Board b;
@@ -1555,7 +1729,8 @@ int main(int argc, char** argv) {
         SearchLimits lim;
         lim.depth = depth;
         std::atomic<bool> flag{false};
-        auto res = search_root(b, t, lim, 16, &flag, true);
+        TT tt(16);
+        auto res = search_root(b, t, lim, tt, &flag, true);
         std::cout << "bestmove " << move_uci(res.best) << " nodes " << res.nodes << std::endl;
         return 0;
     }

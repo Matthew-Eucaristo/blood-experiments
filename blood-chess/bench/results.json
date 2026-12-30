@@ -2,9 +2,10 @@
   "experiment": "blood-chess",
   "blood": "0.0.28",
   "algorithm": "from-scratch UCI chess engine: magic bitboards, legal movegen, handwritten eval, single-thread PVS",
-  "speedup_definition": "peer_median_wall_s / blood_median_wall_s for perft/search wall time; >1 means Blood finished sooner. Match Elo is blood minus opponent.",
-  "bulk_leaf_count": "Blood, C++, and Rust bulk-count depth-1 leaves (return legal move count without walking into them). Stockfish 19 `go perft` also bulk-counts; it is an established-engine reference, not a same-algorithm port.",
-  "nps_caveat": "Nodes/second and time-to-depth are not comparable across engines with different search and evaluation. Do not read Blood NPS vs Stockfish as a like-for-like win.",
+  "speedup_definition": "peer_median_wall_s / blood_median_wall_s for perft/search wall time; >1 means Blood finished sooner.",
+  "timing_method": "persistent UCI: start once, readyok, then time only go perft / go depth until completion. Startup reported separately.",
+  "bulk_leaf_count": "Blood, C++, and Rust bulk-count depth-1 leaves. Stockfish 19 go perft also bulk-counts; it is a reference, not a same-algorithm port.",
+  "nps_caveat": "Nodes/second and depth are not comparable across engines with different search and evaluation.",
   "tie_band": "speedup inside 0.95\u20131.05 is a tie",
   "machine": {
     "os": "Linux 6.12.120+ x86_64",
@@ -18,32 +19,86 @@
   "tools": {
     "blood": "blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)",
     "g++": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
-    "rustc": "rustc 1.83.0 (90b35a623 2024-11-26)",
+    "clang++": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "cxx_used": "g++ (clang++ 18 present but missing libstdc++ headers in this image)",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
     "stockfish": "id name Stockfish 19",
     "weiss": "Weiss 2.0 (built -O3 -flto -march=native, PGO skipped)",
     "fastchess": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI) ",
-    "python": "3.12.3"
+    "python": "3.12.3",
+    "blood_cpu": "native"
   },
   "compile": {
-    "blood": {
-      "seconds": 0.02401218399973004,
+    "blood_clean": {
+      "seconds": 0.25082269799986534,
       "binary": "/agent/repos/blood-experiments/blood-chess/blood-chess",
-      "bytes": 547232,
-      "cmd": "env BLOOD_TOOLCHAIN=0.0.28 blood build --release -o blood-chess",
-      "note": "package rebuild; toolchain cache in ~/.blood is not deleted"
+      "bytes": 543136,
+      "cmd": "blood build --release -o blood-chess"
+    },
+    "blood_incremental": {
+      "seconds": 0.03792460500062589,
+      "binary": "/agent/repos/blood-experiments/blood-chess/blood-chess",
+      "bytes": 543136,
+      "cmd": "blood build --release -o blood-chess"
+    },
+    "cpp_clean": {
+      "seconds": 2.0470660940000016,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/cpp/engine",
+      "bytes": 109224,
+      "cmd": "make -B CXX=g++"
+    },
+    "cpp_incremental": {
+      "seconds": 0.0012485730003390927,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/cpp/engine",
+      "bytes": 109224,
+      "cmd": "make"
+    },
+    "rust_clean": {
+      "seconds": 1.1586980629999744,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/rust/target/release/engine",
+      "bytes": 587384,
+      "cmd": "cargo build --release"
+    },
+    "rust_incremental": {
+      "seconds": 0.014057401999707508,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/rust/target/release/engine",
+      "bytes": 587384,
+      "cmd": "cargo build --release"
+    },
+    "blood": {
+      "seconds": 0.25082269799986534,
+      "binary": "/agent/repos/blood-experiments/blood-chess/blood-chess",
+      "bytes": 543136,
+      "cmd": "blood build --release -o blood-chess",
+      "note": "clean: BLOOD_OBJ_CACHE=0 and .blood removed; BLOOD_CPU=native"
     },
     "cpp": {
-      "seconds": 2.119353117999708,
+      "seconds": 2.0470660940000016,
       "binary": "/agent/repos/blood-experiments/blood-chess/peers/cpp/engine",
-      "bytes": 108920,
-      "cmd": "make -B"
+      "bytes": 109224,
+      "cmd": "make -B CXX=g++",
+      "note": "g++ -O3 -march=native; clang++ 18 lacks libstdc++ headers here"
     },
     "rust": {
-      "seconds": 1.1877334820001124,
+      "seconds": 1.1586980629999744,
       "binary": "/agent/repos/blood-experiments/blood-chess/peers/rust/target/release/engine",
-      "bytes": 549448,
-      "cmd": "env CARGO_INCREMENTAL=0 RUSTFLAGS=-C target-cpu=native cargo build --release",
-      "note": "cargo clean then --release; crates already downloaded"
+      "bytes": 587384,
+      "cmd": "cargo build --release",
+      "note": "rustc stable, RUSTFLAGS=-C target-cpu=native, cargo clean"
+    }
+  },
+  "disasm": {
+    "blood": {
+      "popcnt": 78,
+      "tzcnt": 160
+    },
+    "cpp": {
+      "popcnt": 40,
+      "tzcnt": 81
+    },
+    "rust": {
+      "popcnt": 29,
+      "tzcnt": 78
     }
   },
   "jobs": [
@@ -57,26 +112,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.37713498000084655,
-        "mean": 0.3792137054000705,
-        "stdev": 0.010863410723781735,
-        "min": 0.36855142599961255,
-        "max": 0.39953600599983474,
-        "q1": 0.3715288800003691,
-        "q3": 0.3793172349996894,
-        "iqr": 0.0077883549993202905,
+        "median": 0.1546830939996653,
+        "mean": 0.15590490659978967,
+        "stdev": 0.0026527011898819976,
+        "min": 0.15294530600021972,
+        "max": 0.1591788199993971,
+        "q1": 0.15373170299972116,
+        "q3": 0.15898560999994515,
+        "iqr": 0.00525390700022399,
         "samples": [
-          0.36855142599961255,
-          0.3715288800003691,
-          0.37713498000084655,
-          0.3793172349996894,
-          0.39953600599983474
+          0.15294530600021972,
+          0.15373170299972116,
+          0.1546830939996653,
+          0.15898560999994515,
+          0.1591788199993971
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "light"
+      "label": "light",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "cpp",
@@ -88,26 +144,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.30925649700020585,
-        "mean": 0.3087071484000262,
-        "stdev": 0.008130008407798518,
-        "min": 0.29870802699952037,
-        "max": 0.319031711000207,
-        "q1": 0.30042049399980897,
-        "q3": 0.3161190130003888,
-        "iqr": 0.015698519000579836,
+        "median": 0.12504426300074556,
+        "mean": 0.12717494440003066,
+        "stdev": 0.004701134896434754,
+        "min": 0.12301744199976383,
+        "max": 0.13615880700035632,
+        "q1": 0.12435476199971163,
+        "q3": 0.12729944799957593,
+        "iqr": 0.002944685999864305,
         "samples": [
-          0.29870802699952037,
-          0.30042049399980897,
-          0.30925649700020585,
-          0.3161190130003888,
-          0.319031711000207
+          0.12301744199976383,
+          0.12435476199971163,
+          0.12504426300074556,
+          0.12729944799957593,
+          0.13615880700035632
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "light"
+      "label": "light",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "rust",
@@ -119,26 +176,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.3402749439992476,
-        "mean": 0.3399803261998386,
-        "stdev": 0.003924047489635315,
-        "min": 0.3327651719991991,
-        "max": 0.34421328300049936,
-        "q1": 0.34003647700046713,
-        "q3": 0.3426117549997798,
-        "iqr": 0.002575277999312675,
+        "median": 0.13541304699992907,
+        "mean": 0.13693216600004235,
+        "stdev": 0.0028143564626170216,
+        "min": 0.13382307499978197,
+        "max": 0.14134648200069932,
+        "q1": 0.1350241959999039,
+        "q3": 0.13905402999989747,
+        "iqr": 0.004029833999993571,
         "samples": [
-          0.3327651719991991,
-          0.34003647700046713,
-          0.3402749439992476,
-          0.3426117549997798,
-          0.34421328300049936
+          0.13382307499978197,
+          0.1350241959999039,
+          0.13541304699992907,
+          0.13905402999989747,
+          0.14134648200069932
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "light"
+      "label": "light",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "stockfish",
@@ -146,32 +204,34 @@
       "depth": 5,
       "nodes": 4865609,
       "bulk_leaf_count": true,
-      "warmup": 2,
-      "repeats": 7,
+      "warmup": 1,
+      "repeats": 8,
       "wall_s": {
-        "n": 7,
-        "median": 0.4388258999997561,
-        "mean": 0.45081508742857423,
-        "stdev": 0.02970848408381322,
-        "min": 0.4355318290008654,
-        "max": 0.523307233000196,
-        "q1": 0.4369508619993212,
-        "q3": 0.4443951299999753,
-        "iqr": 0.0074442680006541195,
+        "n": 8,
+        "median": 0.02447414700009176,
+        "mean": 0.025969166999857407,
+        "stdev": 0.003243703825287014,
+        "min": 0.024153067999577615,
+        "max": 0.03426995599966176,
+        "q1": 0.02427446899946517,
+        "q3": 0.02683288799926231,
+        "iqr": 0.0025584189997971407,
         "samples": [
-          0.4355318290008654,
-          0.4369508619993212,
-          0.4375089340001068,
-          0.4388258999997561,
-          0.43918572399979894,
-          0.4443951299999753,
-          0.523307233000196
+          0.024153067999577615,
+          0.024233031000221672,
+          0.02427446899946517,
+          0.024407346999396395,
+          0.024540947000787128,
+          0.025041630000487203,
+          0.02683288799926231,
+          0.03426995599966176
         ]
       },
       "noisy": true,
       "pinned_core": "0",
       "group": "perft",
-      "label": "light"
+      "label": "light",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "blood",
@@ -183,26 +243,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 4.058381806000398,
-        "mean": 4.075981948000117,
-        "stdev": 0.03598534830235344,
-        "min": 4.051430960999824,
-        "max": 4.146732727000199,
-        "q1": 4.053092367999852,
-        "q3": 4.070271878000312,
-        "iqr": 0.01717951000046014,
+        "median": 3.7826084119997176,
+        "mean": 3.792018411400022,
+        "stdev": 0.045664835281029895,
+        "min": 3.737813217000621,
+        "max": 3.872307718999764,
+        "q1": 3.763504030999684,
+        "q3": 3.8038586780003243,
+        "iqr": 0.0403546470006404,
         "samples": [
-          4.051430960999824,
-          4.053092367999852,
-          4.058381806000398,
-          4.070271878000312,
-          4.146732727000199
+          3.737813217000621,
+          3.763504030999684,
+          3.7826084119997176,
+          3.8038586780003243,
+          3.872307718999764
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium"
+      "label": "medium",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "cpp",
@@ -214,26 +275,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 3.2229251250000743,
-        "mean": 3.2377700922001167,
-        "stdev": 0.02777703001074341,
-        "min": 3.214224323000053,
-        "max": 3.2909047449993523,
-        "q1": 3.2217073970005004,
-        "q3": 3.239088871000604,
-        "iqr": 0.01738147400010348,
+        "median": 3.0723241679997955,
+        "mean": 3.1204193437999495,
+        "stdev": 0.08685158316635641,
+        "min": 3.0280405439998503,
+        "max": 3.268501618999835,
+        "q1": 3.067058683000141,
+        "q3": 3.1661717050001243,
+        "iqr": 0.09911302199998318,
         "samples": [
-          3.214224323000053,
-          3.2217073970005004,
-          3.2229251250000743,
-          3.239088871000604,
-          3.2909047449993523
+          3.0280405439998503,
+          3.067058683000141,
+          3.0723241679997955,
+          3.1661717050001243,
+          3.268501618999835
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium"
+      "label": "medium",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "rust",
@@ -245,26 +307,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 3.7696702929997628,
-        "mean": 3.7825278552001693,
-        "stdev": 0.05152205418361767,
-        "min": 3.7030272880001576,
-        "max": 3.849020577000374,
-        "q1": 3.763592381000308,
-        "q3": 3.8273287370002436,
-        "iqr": 0.06373635599993577,
+        "median": 3.335364274999847,
+        "mean": 3.3789973228000236,
+        "stdev": 0.08216511602093719,
+        "min": 3.3209481659996527,
+        "max": 3.5397903169996425,
+        "q1": 3.3284591460005686,
+        "q3": 3.3704247100004068,
+        "iqr": 0.041965563999838196,
         "samples": [
-          3.7030272880001576,
-          3.763592381000308,
-          3.7696702929997628,
-          3.8273287370002436,
-          3.849020577000374
+          3.3209481659996527,
+          3.3284591460005686,
+          3.335364274999847,
+          3.3704247100004068,
+          3.5397903169996425
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium"
+      "label": "medium",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "stockfish",
@@ -276,26 +339,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 1.0181287890000021,
-        "mean": 1.0240414394000255,
-        "stdev": 0.014501999638184077,
-        "min": 1.009329940000498,
-        "max": 1.050114580999434,
-        "q1": 1.0140540980000878,
-        "q3": 1.028579789000105,
-        "iqr": 0.014525691000017105,
+        "median": 0.5909797460008122,
+        "mean": 0.5917408318002344,
+        "stdev": 0.0021883268153766503,
+        "min": 0.5892681929999526,
+        "max": 0.5947851310002079,
+        "q1": 0.5898399269999572,
+        "q3": 0.5938311620002423,
+        "iqr": 0.003991235000285087,
         "samples": [
-          1.009329940000498,
-          1.0140540980000878,
-          1.0181287890000021,
-          1.028579789000105,
-          1.050114580999434
+          0.5892681929999526,
+          0.5898399269999572,
+          0.5909797460008122,
+          0.5938311620002423,
+          0.5947851310002079
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium"
+      "label": "medium",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "blood",
@@ -307,26 +371,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.34220068299964623,
-        "mean": 0.3476648961999672,
-        "stdev": 0.012280522809189036,
-        "min": 0.33816819000003306,
-        "max": 0.3718026810001902,
-        "q1": 0.34092343500014977,
-        "q3": 0.3452294919998167,
-        "iqr": 0.004306056999666907,
+        "median": 0.13058553999962896,
+        "mean": 0.13231399359974602,
+        "stdev": 0.00349662886184944,
+        "min": 0.13010979299997416,
+        "max": 0.1392579229996045,
+        "q1": 0.13029164999989007,
+        "q3": 0.13132506199963245,
+        "iqr": 0.001033411999742384,
         "samples": [
-          0.33816819000003306,
-          0.34092343500014977,
-          0.34220068299964623,
-          0.3452294919998167,
-          0.3718026810001902
+          0.13010979299997416,
+          0.13029164999989007,
+          0.13058553999962896,
+          0.13132506199963245,
+          0.1392579229996045
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium-kiwi"
+      "label": "medium-kiwi",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "cpp",
@@ -338,26 +403,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.31821674699949654,
-        "mean": 0.3130707065998649,
-        "stdev": 0.013378437077444093,
-        "min": 0.2962881869998455,
-        "max": 0.3299581629999011,
-        "q1": 0.29844926799978566,
-        "q3": 0.3224411680002959,
-        "iqr": 0.023991900000510213,
+        "median": 0.11285767200024566,
+        "mean": 0.11293570100024226,
+        "stdev": 0.0004673662958794904,
+        "min": 0.11243060200013133,
+        "max": 0.11376903700056573,
+        "q1": 0.11258125899985316,
+        "q3": 0.11303993500041543,
+        "iqr": 0.00045867600056226365,
         "samples": [
-          0.2962881869998455,
-          0.29844926799978566,
-          0.31821674699949654,
-          0.3224411680002959,
-          0.3299581629999011
+          0.11243060200013133,
+          0.11258125899985316,
+          0.11285767200024566,
+          0.11303993500041543,
+          0.11376903700056573
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium-kiwi"
+      "label": "medium-kiwi",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "rust",
@@ -369,26 +435,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 0.31415963000017655,
-        "mean": 0.31521917280024353,
-        "stdev": 0.004316643791388145,
-        "min": 0.30979063599988876,
-        "max": 0.32304943000053754,
-        "q1": 0.3141227739997703,
-        "q3": 0.31497339400084456,
-        "iqr": 0.0008506200010742759,
+        "median": 0.11431995400016604,
+        "mean": 0.11485346400004345,
+        "stdev": 0.0011960428421189829,
+        "min": 0.11396694799987017,
+        "max": 0.11722316000032151,
+        "q1": 0.11429016100009903,
+        "q3": 0.11446709699976054,
+        "iqr": 0.0001769359996615094,
         "samples": [
-          0.30979063599988876,
-          0.3141227739997703,
-          0.31415963000017655,
-          0.31497339400084456,
-          0.32304943000053754
+          0.11396694799987017,
+          0.11429016100009903,
+          0.11431995400016604,
+          0.11446709699976054,
+          0.11722316000032151
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium-kiwi"
+      "label": "medium-kiwi",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "stockfish",
@@ -396,220 +463,223 @@
       "depth": 4,
       "nodes": 4085603,
       "bulk_leaf_count": true,
-      "warmup": 2,
-      "repeats": 7,
+      "warmup": 1,
+      "repeats": 5,
       "wall_s": {
-        "n": 7,
-        "median": 0.4335741560007591,
-        "mean": 0.44475819100028147,
-        "stdev": 0.027337917796078807,
-        "min": 0.43157792200054246,
-        "max": 0.5115544520003823,
-        "q1": 0.43175644799976,
-        "q3": 0.43706318000022293,
-        "iqr": 0.005306732000462944,
+        "n": 5,
+        "median": 0.01856342099927133,
+        "mean": 0.018578232799882244,
+        "stdev": 6.773441016466159e-05,
+        "min": 0.01852118100032385,
+        "max": 0.018706682999436453,
+        "q1": 0.01852381500066258,
+        "q3": 0.018576063999717007,
+        "iqr": 5.224899905442726e-05,
         "samples": [
-          0.43157792200054246,
-          0.43175644799976,
-          0.43208482199952414,
-          0.4335741560007591,
-          0.43569635700077924,
-          0.43706318000022293,
-          0.5115544520003823
+          0.01852118100032385,
+          0.01852381500066258,
+          0.01856342099927133,
+          0.018576063999717007,
+          0.018706682999436453
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium-kiwi",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "blood",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.425811934000194,
+        "mean": 0.42822333199983403,
+        "stdev": 0.005887697480531633,
+        "min": 0.42371832099979656,
+        "max": 0.4398763709996274,
+        "q1": 0.4255358039999919,
+        "q3": 0.42617422999956034,
+        "iqr": 0.000638425999568426,
+        "samples": [
+          0.42371832099979656,
+          0.4255358039999919,
+          0.425811934000194,
+          0.42617422999956034,
+          0.4398763709996274
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "cpp",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.3675212519992783,
+        "mean": 0.371466276999854,
+        "stdev": 0.008928541605015296,
+        "min": 0.36448961600035545,
+        "max": 0.388710139000068,
+        "q1": 0.3653878679997433,
+        "q3": 0.371222509999825,
+        "iqr": 0.005834642000081658,
+        "samples": [
+          0.36448961600035545,
+          0.3653878679997433,
+          0.3675212519992783,
+          0.371222509999825,
+          0.388710139000068
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "rust",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.3870647710000412,
+        "mean": 0.3875319320000926,
+        "stdev": 0.0064380084138419775,
+        "min": 0.3805182630003401,
+        "max": 0.3961265429998093,
+        "q1": 0.3805197190004037,
+        "q3": 0.39343036399986886,
+        "iqr": 0.012910644999465148,
+        "samples": [
+          0.3805182630003401,
+          0.3805197190004037,
+          0.3870647710000412,
+          0.39343036399986886,
+          0.3961265429998093
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.09623850700063485,
+        "mean": 0.09617392220006878,
+        "stdev": 0.00022612542695353316,
+        "min": 0.09578203899945947,
+        "max": 0.0964041110000835,
+        "q1": 0.09608067099998152,
+        "q3": 0.09636428300018451,
+        "iqr": 0.00028361200020299293,
+        "samples": [
+          0.09578203899945947,
+          0.09608067099998152,
+          0.09623850700063485,
+          0.09636428300018451,
+          0.0964041110000835
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "blood",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 6.203167536999899,
+        "mean": 6.252594321599827,
+        "stdev": 0.11650988375044828,
+        "min": 6.137794072999895,
+        "max": 6.470662510999318,
+        "q1": 6.185378019999916,
+        "q3": 6.2659694670001045,
+        "iqr": 0.08059144700018805,
+        "samples": [
+          6.137794072999895,
+          6.185378019999916,
+          6.203167536999899,
+          6.2659694670001045,
+          6.470662510999318
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-kiwi",
+      "timed": "go perft only (persistent UCI)"
+    },
+    {
+      "engine": "cpp",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 5.268017224000687,
+        "mean": 5.584946336400026,
+        "stdev": 0.4615152942167612,
+        "min": 5.176044121999439,
+        "max": 6.236393623000367,
+        "q1": 5.191913595000187,
+        "q3": 6.052363117999448,
+        "iqr": 0.8604495229992608,
+        "samples": [
+          5.176044121999439,
+          5.191913595000187,
+          5.268017224000687,
+          6.052363117999448,
+          6.236393623000367
         ]
       },
       "noisy": true,
       "pinned_core": "0",
       "group": "perft",
-      "label": "medium-kiwi"
-    },
-    {
-      "engine": "blood",
-      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-      "depth": 6,
-      "nodes": 11030083,
-      "bulk_leaf_count": true,
-      "warmup": 1,
-      "repeats": 5,
-      "wall_s": {
-        "n": 5,
-        "median": 0.6654110700001183,
-        "mean": 0.6690757512000346,
-        "stdev": 0.022162702725162686,
-        "min": 0.6431826540001566,
-        "max": 0.6989497240001583,
-        "q1": 0.6479469559999416,
-        "q3": 0.689888351999798,
-        "iqr": 0.04194139599985647,
-        "samples": [
-          0.6431826540001566,
-          0.6479469559999416,
-          0.6654110700001183,
-          0.689888351999798,
-          0.6989497240001583
-        ]
-      },
-      "noisy": false,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-pos3"
-    },
-    {
-      "engine": "cpp",
-      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-      "depth": 6,
-      "nodes": 11030083,
-      "bulk_leaf_count": true,
-      "warmup": 1,
-      "repeats": 5,
-      "wall_s": {
-        "n": 5,
-        "median": 0.5693531460001395,
-        "mean": 0.5797963986000468,
-        "stdev": 0.018214600287220137,
-        "min": 0.5621305659997233,
-        "max": 0.6089397040004769,
-        "q1": 0.5653536270001496,
-        "q3": 0.5932049499997447,
-        "iqr": 0.02785132299959514,
-        "samples": [
-          0.5621305659997233,
-          0.5653536270001496,
-          0.5693531460001395,
-          0.5932049499997447,
-          0.6089397040004769
-        ]
-      },
-      "noisy": false,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-pos3"
-    },
-    {
-      "engine": "rust",
-      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-      "depth": 6,
-      "nodes": 11030083,
-      "bulk_leaf_count": true,
-      "warmup": 1,
-      "repeats": 5,
-      "wall_s": {
-        "n": 5,
-        "median": 0.5954978270001448,
-        "mean": 0.5965346829998452,
-        "stdev": 0.003663519977053434,
-        "min": 0.5925347109996437,
-        "max": 0.6019506749998982,
-        "q1": 0.5931336220000958,
-        "q3": 0.5995565799994438,
-        "iqr": 0.006422957999348,
-        "samples": [
-          0.5925347109996437,
-          0.5931336220000958,
-          0.5954978270001448,
-          0.5995565799994438,
-          0.6019506749998982
-        ]
-      },
-      "noisy": false,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-pos3"
-    },
-    {
-      "engine": "stockfish",
-      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-      "depth": 6,
-      "nodes": 11030083,
-      "bulk_leaf_count": true,
-      "warmup": 2,
-      "repeats": 7,
-      "wall_s": {
-        "n": 7,
-        "median": 0.5138505080003597,
-        "mean": 0.5263695465711342,
-        "stdev": 0.0284741236172571,
-        "min": 0.5108629259993904,
-        "max": 0.5953468419993442,
-        "q1": 0.5116961819994685,
-        "q3": 0.5245729839998603,
-        "iqr": 0.012876802000391763,
-        "samples": [
-          0.5108629259993904,
-          0.5116961819994685,
-          0.5130873440002688,
-          0.5138505080003597,
-          0.5151700399992478,
-          0.5245729839998603,
-          0.5953468419993442
-        ]
-      },
-      "noisy": true,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-pos3"
-    },
-    {
-      "engine": "blood",
-      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-      "depth": 5,
-      "nodes": 193690690,
-      "bulk_leaf_count": true,
-      "warmup": 1,
-      "repeats": 5,
-      "wall_s": {
-        "n": 5,
-        "median": 6.648231709000356,
-        "mean": 6.673475048600267,
-        "stdev": 0.10822491766054088,
-        "min": 6.566450966000048,
-        "max": 6.8514023630004885,
-        "q1": 6.56766546200015,
-        "q3": 6.733624743000291,
-        "iqr": 0.16595928100014135,
-        "samples": [
-          6.566450966000048,
-          6.56766546200015,
-          6.648231709000356,
-          6.733624743000291,
-          6.8514023630004885
-        ]
-      },
-      "noisy": false,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-kiwi"
-    },
-    {
-      "engine": "cpp",
-      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-      "depth": 5,
-      "nodes": 193690690,
-      "bulk_leaf_count": true,
-      "warmup": 1,
-      "repeats": 5,
-      "wall_s": {
-        "n": 5,
-        "median": 5.425266735999685,
-        "mean": 5.5863411482001535,
-        "stdev": 0.25576255204013715,
-        "min": 5.416432752999754,
-        "max": 6.08237355700021,
-        "q1": 5.424476099000458,
-        "q3": 5.583156596000663,
-        "iqr": 0.15868049700020492,
-        "samples": [
-          5.416432752999754,
-          5.424476099000458,
-          5.425266735999685,
-          5.583156596000663,
-          6.08237355700021
-        ]
-      },
-      "noisy": false,
-      "pinned_core": "0",
-      "group": "perft",
-      "label": "heavy-kiwi"
+      "label": "heavy-kiwi",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "rust",
@@ -621,26 +691,27 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 5.696657158000562,
-        "mean": 5.730438088399933,
-        "stdev": 0.05655792007603173,
-        "min": 5.695729352999479,
-        "max": 5.841824578000342,
-        "q1": 5.696318345999316,
-        "q3": 5.721661006999966,
-        "iqr": 0.02534266100064997,
+        "median": 5.391240789000221,
+        "mean": 5.410488928200175,
+        "stdev": 0.08527947404803604,
+        "min": 5.3286419570004,
+        "max": 5.571013863000189,
+        "q1": 5.351114959999904,
+        "q3": 5.41043307200016,
+        "iqr": 0.059318112000255496,
         "samples": [
-          5.695729352999479,
-          5.696318345999316,
-          5.696657158000562,
-          5.721661006999966,
-          5.841824578000342
+          5.3286419570004,
+          5.351114959999904,
+          5.391240789000221,
+          5.41043307200016,
+          5.571013863000189
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "heavy-kiwi"
+      "label": "heavy-kiwi",
+      "timed": "go perft only (persistent UCI)"
     },
     {
       "engine": "stockfish",
@@ -652,657 +723,1453 @@
       "repeats": 5,
       "wall_s": {
         "n": 5,
-        "median": 1.2365059849998943,
-        "mean": 1.2365269932002776,
-        "stdev": 0.01723230218947061,
-        "min": 1.2074351270002808,
-        "max": 1.2564636030001566,
-        "q1": 1.2311438230008207,
-        "q3": 1.2510864280002352,
-        "iqr": 0.01994260499941447,
+        "median": 0.7907902980005019,
+        "mean": 0.792753384200114,
+        "stdev": 0.011960686355410293,
+        "min": 0.7809065310002552,
+        "max": 0.813312956000118,
+        "q1": 0.7814534909994109,
+        "q3": 0.7973036450002837,
+        "iqr": 0.015850154000872863,
         "samples": [
-          1.2074351270002808,
-          1.2311438230008207,
-          1.2365059849998943,
-          1.2510864280002352,
-          1.2564636030001566
+          0.7809065310002552,
+          0.7814534909994109,
+          0.7907902980005019,
+          0.7973036450002837,
+          0.813312956000118
         ]
       },
       "noisy": false,
       "pinned_core": "0",
       "group": "perft",
-      "label": "heavy-kiwi"
+      "label": "heavy-kiwi",
+      "timed": "go perft only (persistent UCI)"
     }
   ],
-  "search": [
-    {
-      "engine": "blood",
-      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "target_depth": 8,
-      "reached_depth": 8,
-      "nodes_median": 91477.0,
-      "wall_s": {
+  "search": {
+    "blood": {
+      "target_depth": 11,
+      "n_positions": 20,
+      "total_wall_s": {
         "n": 5,
-        "median": 0.03831592299957265,
-        "mean": 0.038286788999903364,
-        "stdev": 0.00017722355145634693,
-        "min": 0.03804316399964591,
-        "max": 0.038573171999814804,
-        "q1": 0.03817261400035932,
-        "q3": 0.03832907200012414,
-        "iqr": 0.00015645799976482522,
+        "median": 47.64755947100093,
+        "mean": 47.767698696401204,
+        "stdev": 0.6104058546632035,
+        "min": 47.08284525399904,
+        "max": 48.856453070004136,
+        "q1": 47.34844406400225,
+        "q3": 47.90319162299966,
+        "iqr": 0.5547475589974056,
         "samples": [
-          0.03804316399964591,
-          0.03817261400035932,
-          0.03831592299957265,
-          0.03832907200012414,
-          0.038573171999814804
+          47.08284525399904,
+          47.34844406400225,
+          47.64755947100093,
+          47.90319162299966,
+          48.856453070004136
         ]
       },
+      "total_nodes_median": 183378450.0,
       "nps": {
         "n": 5,
-        "median": 2472351.0,
-        "mean": 2472351.0,
-        "stdev": 0.0,
-        "min": 2472351.0,
-        "max": 2472351.0,
-        "q1": 2472351.0,
-        "q3": 2472351.0,
-        "iqr": 0.0,
+        "median": 3848643.0792243844,
+        "mean": 3839584.2657566154,
+        "stdev": 48584.36625784401,
+        "min": 3753413.0800949787,
+        "max": 3894803.914477206,
+        "q1": 3828105.054944917,
+        "q3": 3872956.200041591,
+        "iqr": 44851.145096674096,
         "samples": [
-          2472351.0,
-          2472351.0,
-          2472351.0,
-          2472351.0,
-          2472351.0
+          3753413.0800949787,
+          3828105.054944917,
+          3848643.0792243844,
+          3872956.200041591,
+          3894803.914477206
         ]
       },
+      "per_position_geomean_s": 0.7286897274773548,
+      "positions": [
+        {
+          "id": "start",
+          "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+          "nodes": 2418292,
+          "wall_s": 0.5645207920006214
+        },
+        {
+          "id": "kiwi",
+          "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+          "nodes": 27887608,
+          "wall_s": 8.103800766000859
+        },
+        {
+          "id": "pos3",
+          "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+          "nodes": 320425,
+          "wall_s": 0.06140859500010265
+        },
+        {
+          "id": "pos4",
+          "fen": "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+          "nodes": 5889347,
+          "wall_s": 1.5998985349997383
+        },
+        {
+          "id": "pos5",
+          "fen": "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+          "nodes": 4175669,
+          "wall_s": 1.0307329410006787
+        },
+        {
+          "id": "pos6",
+          "fen": "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+          "nodes": 15060948,
+          "wall_s": 3.789256768000996
+        },
+        {
+          "id": "two-knights",
+          "fen": "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 12696559,
+          "wall_s": 3.4065557889989577
+        },
+        {
+          "id": "italian",
+          "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+          "nodes": 23609042,
+          "wall_s": 6.188148015999104
+        },
+        {
+          "id": "qgd",
+          "fen": "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
+          "nodes": 7105060,
+          "wall_s": 1.7756762120006897
+        },
+        {
+          "id": "sicilian",
+          "fen": "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 6777477,
+          "wall_s": 1.6367456560001301
+        },
+        {
+          "id": "nimzo",
+          "fen": "rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 2 4",
+          "nodes": 4680570,
+          "wall_s": 1.138240598000266
+        },
+        {
+          "id": "kings-indian",
+          "fen": "rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ - 0 6",
+          "nodes": 9497365,
+          "wall_s": 2.1766241770001216
+        },
+        {
+          "id": "giuoco",
+          "fen": "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQ - 1 6",
+          "nodes": 23764331,
+          "wall_s": 5.864237040999797
+        },
+        {
+          "id": "caro",
+          "fen": "rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3",
+          "nodes": 4680327,
+          "wall_s": 1.1091679020009906
+        },
+        {
+          "id": "closed-italian",
+          "fen": "r2q1rk1/ppp2ppp/2n1bn2/2bpp3/2B1P3/2PP1N2/PP3PPP/RNBQR1K1 w - - 0 8",
+          "nodes": 4194905,
+          "wall_s": 1.0663050749990362
+        },
+        {
+          "id": "italian2",
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 4 5",
+          "nodes": 27382552,
+          "wall_s": 7.091920753999148
+        },
+        {
+          "id": "kp-k",
+          "fen": "8/8/4k3/8/8/4K3/4P3/8 w - - 0 1",
+          "nodes": 36925,
+          "wall_s": 0.005082237999886274
+        },
+        {
+          "id": "kp-k2",
+          "fen": "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+          "nodes": 16328,
+          "wall_s": 0.0023417500015057158
+        },
+        {
+          "id": "qgd-castle",
+          "fen": "r1bqr1k1/pp1n1ppp/2pbpn2/8/3PN3/2N1B3/PPPQ1PPP/2KR1B1R w - - 0 11",
+          "nodes": 3090106,
+          "wall_s": 0.721958440999515
+        },
+        {
+          "id": "rook-endgame",
+          "fen": "2r3k1/1p3pp1/p3p2p/8/8/1P2P2P/P4PP1/2R3K1 w - - 0 1",
+          "nodes": 94614,
+          "wall_s": 0.015822018000108073
+        }
+      ],
       "noisy": false,
-      "note": "same-algorithm search kernel as Blood"
+      "note": "same-algorithm search kernel; TT cleared with ucinewgame between positions"
     },
-    {
-      "engine": "cpp",
-      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "target_depth": 8,
-      "reached_depth": 8,
-      "nodes_median": 91477.0,
-      "wall_s": {
-        "n": 7,
-        "median": 0.02840051500061236,
-        "mean": 0.03145870742875039,
-        "stdev": 0.007114158555810996,
-        "min": 0.028257865000341553,
-        "max": 0.04885127899979125,
-        "q1": 0.028306756999882055,
-        "q3": 0.02961772500020743,
-        "iqr": 0.0013109680003253743,
-        "samples": [
-          0.028257865000341553,
-          0.028306756999882055,
-          0.028358665000268957,
-          0.02840051500061236,
-          0.028418146000149136,
-          0.02961772500020743,
-          0.04885127899979125
-        ]
-      },
-      "nps": {
-        "n": 7,
-        "median": 4356047.0,
-        "mean": 4032172.1428571427,
-        "stdev": 715761.9497792801,
-        "min": 2286925.0,
-        "max": 4356047.0,
-        "q1": 4158045.0,
-        "q3": 4356047.0,
-        "iqr": 198002.0,
-        "samples": [
-          2286925.0,
-          4158045.0,
-          4356047.0,
-          4356047.0,
-          4356047.0,
-          4356047.0,
-          4356047.0
-        ]
-      },
-      "noisy": true,
-      "note": "same-algorithm search kernel as Blood"
-    },
-    {
-      "engine": "rust",
-      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "target_depth": 8,
-      "reached_depth": 8,
-      "nodes_median": 91477.0,
-      "wall_s": {
+    "cpp": {
+      "target_depth": 11,
+      "n_positions": 20,
+      "total_wall_s": {
         "n": 5,
-        "median": 0.033858261999739625,
-        "mean": 0.03383372019980015,
-        "stdev": 0.0017231034716628552,
-        "min": 0.03181387999939034,
-        "max": 0.0359595050003918,
-        "q1": 0.03200246500000503,
-        "q3": 0.03553448899947398,
-        "iqr": 0.0035320239994689473,
+        "median": 44.9595656290021,
+        "mean": 44.68840355659886,
+        "stdev": 0.7540636554158555,
+        "min": 43.43921427499845,
+        "max": 45.68976641799782,
+        "q1": 44.35575489399889,
+        "q3": 44.99771656699704,
+        "iqr": 0.6419616729981499,
         "samples": [
-          0.03181387999939034,
-          0.03200246500000503,
-          0.033858261999739625,
-          0.03553448899947398,
-          0.0359595050003918
+          43.43921427499845,
+          44.35575489399889,
+          44.9595656290021,
+          44.99771656699704,
+          45.68976641799782
         ]
       },
+      "total_nodes_median": 182921146.0,
       "nps": {
         "n": 5,
-        "median": 3659080.0,
-        "mean": 3611647.2,
-        "stdev": 190875.86340907536,
-        "min": 3388037.0,
-        "max": 3811541.0,
-        "q1": 3388037.0,
-        "q3": 3811541.0,
-        "iqr": 423504.0,
+        "median": 4068570.134983754,
+        "mean": 4094432.2969611515,
+        "stdev": 69627.99022559193,
+        "min": 4003547.409862548,
+        "max": 4210968.109183336,
+        "q1": 4065120.6317913695,
+        "q3": 4123955.19898475,
+        "iqr": 58834.56719338056,
         "samples": [
-          3388037.0,
-          3388037.0,
-          3659080.0,
-          3811541.0,
-          3811541.0
+          4003547.409862548,
+          4065120.6317913695,
+          4068570.134983754,
+          4123955.19898475,
+          4210968.109183336
         ]
       },
+      "per_position_geomean_s": 0.6879576421832228,
+      "positions": [
+        {
+          "id": "start",
+          "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+          "nodes": 2418292,
+          "wall_s": 0.4996561770003609
+        },
+        {
+          "id": "kiwi",
+          "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+          "nodes": 27430499,
+          "wall_s": 7.390945678000207
+        },
+        {
+          "id": "pos3",
+          "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+          "nodes": 320425,
+          "wall_s": 0.05525614399994083
+        },
+        {
+          "id": "pos4",
+          "fen": "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+          "nodes": 5889340,
+          "wall_s": 1.4347275860000082
+        },
+        {
+          "id": "pos5",
+          "fen": "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+          "nodes": 4175665,
+          "wall_s": 0.9295666409998375
+        },
+        {
+          "id": "pos6",
+          "fen": "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+          "nodes": 15060943,
+          "wall_s": 3.487604564999856
+        },
+        {
+          "id": "two-knights",
+          "fen": "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 12696555,
+          "wall_s": 3.1242924029993446
+        },
+        {
+          "id": "italian",
+          "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+          "nodes": 23609022,
+          "wall_s": 5.971307722000347
+        },
+        {
+          "id": "qgd",
+          "fen": "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
+          "nodes": 7105060,
+          "wall_s": 1.7064595210013067
+        },
+        {
+          "id": "sicilian",
+          "fen": "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 6777473,
+          "wall_s": 1.5673392210010206
+        },
+        {
+          "id": "nimzo",
+          "fen": "rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 2 4",
+          "nodes": 4680438,
+          "wall_s": 1.0977672709996114
+        },
+        {
+          "id": "kings-indian",
+          "fen": "rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ - 0 6",
+          "nodes": 9497354,
+          "wall_s": 2.078202306000094
+        },
+        {
+          "id": "giuoco",
+          "fen": "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQ - 1 6",
+          "nodes": 23764309,
+          "wall_s": 5.747541672999432
+        },
+        {
+          "id": "caro",
+          "fen": "rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3",
+          "nodes": 4680327,
+          "wall_s": 1.0608912550014793
+        },
+        {
+          "id": "closed-italian",
+          "fen": "r2q1rk1/ppp2ppp/2n1bn2/2bpp3/2B1P3/2PP1N2/PP3PPP/RNBQR1K1 w - - 0 8",
+          "nodes": 4194901,
+          "wall_s": 1.03015627700006
+        },
+        {
+          "id": "italian2",
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 4 5",
+          "nodes": 27382576,
+          "wall_s": 7.075173281999014
+        },
+        {
+          "id": "kp-k",
+          "fen": "8/8/4k3/8/8/4K3/4P3/8 w - - 0 1",
+          "nodes": 36925,
+          "wall_s": 0.004988163998859818
+        },
+        {
+          "id": "kp-k2",
+          "fen": "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+          "nodes": 16328,
+          "wall_s": 0.002238626000689692
+        },
+        {
+          "id": "qgd-castle",
+          "fen": "r1bqr1k1/pp1n1ppp/2pbpn2/8/3PN3/2N1B3/PPPQ1PPP/2KR1B1R w - - 0 11",
+          "nodes": 3090100,
+          "wall_s": 0.6799838840015582
+        },
+        {
+          "id": "rook-endgame",
+          "fen": "2r3k1/1p3pp1/p3p2p/8/8/1P2P2P/P4PP1/2R3K1 w - - 0 1",
+          "nodes": 94614,
+          "wall_s": 0.015467232999071712
+        }
+      ],
       "noisy": false,
-      "note": "same-algorithm search kernel as Blood"
+      "note": "same-algorithm search kernel; TT cleared with ucinewgame between positions"
     },
-    {
-      "engine": "stockfish",
-      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "target_depth": 8,
-      "reached_depth": 8,
-      "nodes_median": 2712.0,
-      "wall_s": {
+    "rust": {
+      "target_depth": 11,
+      "n_positions": 20,
+      "total_wall_s": {
         "n": 5,
-        "median": 0.003210688999388367,
-        "mean": 0.0032717413996579126,
-        "stdev": 0.00014899696676133834,
-        "min": 0.0031258379995051655,
-        "max": 0.003534953999405843,
-        "q1": 0.003156658999614592,
-        "q3": 0.003330567000375595,
-        "iqr": 0.00017390800076100277,
+        "median": 44.5141086779995,
+        "mean": 44.81705021940197,
+        "stdev": 0.635605869092203,
+        "min": 44.35520052100037,
+        "max": 46.074178638999,
+        "q1": 44.48925574500936,
+        "q3": 44.65250751400163,
+        "iqr": 0.1632517689922679,
         "samples": [
-          0.0031258379995051655,
-          0.003156658999614592,
-          0.003210688999388367,
-          0.003330567000375595,
-          0.003534953999405843
+          44.35520052100037,
+          44.48925574500936,
+          44.5141086779995,
+          44.65250751400163,
+          46.074178638999
         ]
       },
+      "total_nodes_median": 182921146.0,
       "nps": {
         "n": 5,
-        "median": 904000.0,
-        "mean": 904000.0,
-        "stdev": 0.0,
-        "min": 904000.0,
-        "max": 904000.0,
-        "q1": 904000.0,
-        "q3": 904000.0,
-        "iqr": 0.0,
+        "median": 4109284.706185891,
+        "mean": 4082312.864335355,
+        "stdev": 56757.078233449196,
+        "min": 3970144.4801268433,
+        "max": 4124006.742194623,
+        "q1": 4096548.126499764,
+        "q3": 4111580.266669654,
+        "iqr": 15032.140169889666,
         "samples": [
-          904000.0,
-          904000.0,
-          904000.0,
-          904000.0,
-          904000.0
+          3970144.4801268433,
+          4096548.126499764,
+          4109284.706185891,
+          4111580.266669654,
+          4124006.742194623
         ]
       },
+      "per_position_geomean_s": 0.698728432325607,
+      "positions": [
+        {
+          "id": "start",
+          "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+          "nodes": 2418292,
+          "wall_s": 0.5390879320002568
+        },
+        {
+          "id": "kiwi",
+          "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+          "nodes": 27430499,
+          "wall_s": 7.551151264999135
+        },
+        {
+          "id": "pos3",
+          "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+          "nodes": 320425,
+          "wall_s": 0.056725804999587126
+        },
+        {
+          "id": "pos4",
+          "fen": "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+          "nodes": 5889340,
+          "wall_s": 1.4637398369995935
+        },
+        {
+          "id": "pos5",
+          "fen": "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+          "nodes": 4175665,
+          "wall_s": 0.9632011659996351
+        },
+        {
+          "id": "pos6",
+          "fen": "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+          "nodes": 15060943,
+          "wall_s": 3.826463937000881
+        },
+        {
+          "id": "two-knights",
+          "fen": "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 12696555,
+          "wall_s": 3.3556685549992835
+        },
+        {
+          "id": "italian",
+          "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+          "nodes": 23609022,
+          "wall_s": 5.984097751999798
+        },
+        {
+          "id": "qgd",
+          "fen": "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
+          "nodes": 7105060,
+          "wall_s": 1.7824181339983625
+        },
+        {
+          "id": "sicilian",
+          "fen": "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 6777473,
+          "wall_s": 1.5843682600007014
+        },
+        {
+          "id": "nimzo",
+          "fen": "rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 2 4",
+          "nodes": 4680438,
+          "wall_s": 1.143764739999824
+        },
+        {
+          "id": "kings-indian",
+          "fen": "rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ - 0 6",
+          "nodes": 9497354,
+          "wall_s": 2.0955996650009183
+        },
+        {
+          "id": "giuoco",
+          "fen": "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQ - 1 6",
+          "nodes": 23764309,
+          "wall_s": 5.676721759000429
+        },
+        {
+          "id": "caro",
+          "fen": "rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3",
+          "nodes": 4680327,
+          "wall_s": 1.0687400060014625
+        },
+        {
+          "id": "closed-italian",
+          "fen": "r2q1rk1/ppp2ppp/2n1bn2/2bpp3/2B1P3/2PP1N2/PP3PPP/RNBQR1K1 w - - 0 8",
+          "nodes": 4194901,
+          "wall_s": 1.0159688419989834
+        },
+        {
+          "id": "italian2",
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 4 5",
+          "nodes": 27382576,
+          "wall_s": 7.27160363800067
+        },
+        {
+          "id": "kp-k",
+          "fen": "8/8/4k3/8/8/4K3/4P3/8 w - - 0 1",
+          "nodes": 36925,
+          "wall_s": 0.004743710000184365
+        },
+        {
+          "id": "kp-k2",
+          "fen": "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+          "nodes": 16328,
+          "wall_s": 0.0021214879998296965
+        },
+        {
+          "id": "qgd-castle",
+          "fen": "r1bqr1k1/pp1n1ppp/2pbpn2/8/3PN3/2N1B3/PPPQ1PPP/2KR1B1R w - - 0 11",
+          "nodes": 3090100,
+          "wall_s": 0.6730236379989947
+        },
+        {
+          "id": "rook-endgame",
+          "fen": "2r3k1/1p3pp1/p3p2p/8/8/1P2P2P/P4PP1/2R3K1 w - - 0 1",
+          "nodes": 94614,
+          "wall_s": 0.014968510000471724
+        }
+      ],
       "noisy": false,
-      "note": "NPS and depth are not comparable across engines with different search/eval"
+      "note": "same-algorithm search kernel; TT cleared with ucinewgame between positions"
+    },
+    "stockfish": {
+      "target_depth": 11,
+      "n_positions": 20,
+      "total_wall_s": {
+        "n": 5,
+        "median": 0.2441814230005548,
+        "mean": 0.24633476300004986,
+        "stdev": 0.004157883718202789,
+        "min": 0.2432391890015424,
+        "max": 0.2544045159993402,
+        "q1": 0.24367513300239807,
+        "q3": 0.24617355399641383,
+        "iqr": 0.00249842099401576,
+        "samples": [
+          0.2432391890015424,
+          0.24367513300239807,
+          0.2441814230005548,
+          0.24617355399641383,
+          0.2544045159993402
+        ]
+      },
+      "total_nodes_median": 223251.0,
+      "nps": {
+        "n": 5,
+        "median": 914283.3113864389,
+        "mean": 906543.8361648254,
+        "stdev": 14974.765289269732,
+        "min": 877543.3844915669,
+        "max": 917824.9644574516,
+        "q1": 906884.5794997632,
+        "q3": 916182.9409889064,
+        "iqr": 9298.361489143223,
+        "samples": [
+          877543.3844915669,
+          906884.5794997632,
+          914283.3113864389,
+          916182.9409889064,
+          917824.9644574516
+        ]
+      },
+      "per_position_geomean_s": 0.008345436418350593,
+      "positions": [
+        {
+          "id": "start",
+          "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+          "nodes": 12455,
+          "wall_s": 0.014622831000451697
+        },
+        {
+          "id": "kiwi",
+          "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+          "nodes": 13402,
+          "wall_s": 0.01768653399994946
+        },
+        {
+          "id": "pos3",
+          "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+          "nodes": 5624,
+          "wall_s": 0.00451592599893047
+        },
+        {
+          "id": "pos4",
+          "fen": "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+          "nodes": 1354,
+          "wall_s": 0.0019266529998276383
+        },
+        {
+          "id": "pos5",
+          "fen": "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+          "nodes": 1666,
+          "wall_s": 0.001993760999539518
+        },
+        {
+          "id": "pos6",
+          "fen": "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+          "nodes": 14253,
+          "wall_s": 0.015700363999712863
+        },
+        {
+          "id": "two-knights",
+          "fen": "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 15309,
+          "wall_s": 0.0192099119994964
+        },
+        {
+          "id": "italian",
+          "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+          "nodes": 12637,
+          "wall_s": 0.015059340999869164
+        },
+        {
+          "id": "qgd",
+          "fen": "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4",
+          "nodes": 26396,
+          "wall_s": 0.02886473800026579
+        },
+        {
+          "id": "sicilian",
+          "fen": "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+          "nodes": 18325,
+          "wall_s": 0.023535751999588683
+        },
+        {
+          "id": "nimzo",
+          "fen": "rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 2 4",
+          "nodes": 19312,
+          "wall_s": 0.023293719999855966
+        },
+        {
+          "id": "kings-indian",
+          "fen": "rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ - 0 6",
+          "nodes": 8991,
+          "wall_s": 0.010262616000545677
+        },
+        {
+          "id": "giuoco",
+          "fen": "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQ - 1 6",
+          "nodes": 11656,
+          "wall_s": 0.014528718000292429
+        },
+        {
+          "id": "caro",
+          "fen": "rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3",
+          "nodes": 19125,
+          "wall_s": 0.01954691900027683
+        },
+        {
+          "id": "closed-italian",
+          "fen": "r2q1rk1/ppp2ppp/2n1bn2/2bpp3/2B1P3/2PP1N2/PP3PPP/RNBQR1K1 w - - 0 8",
+          "nodes": 17715,
+          "wall_s": 0.018634669000675785
+        },
+        {
+          "id": "italian2",
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 4 5",
+          "nodes": 14075,
+          "wall_s": 0.016486689000885235
+        },
+        {
+          "id": "kp-k",
+          "fen": "8/8/4k3/8/8/4K3/4P3/8 w - - 0 1",
+          "nodes": 975,
+          "wall_s": 0.0007336340004258091
+        },
+        {
+          "id": "kp-k2",
+          "fen": "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+          "nodes": 3987,
+          "wall_s": 0.0014704179993714206
+        },
+        {
+          "id": "qgd-castle",
+          "fen": "r1bqr1k1/pp1n1ppp/2pbpn2/8/3PN3/2N1B3/PPPQ1PPP/2KR1B1R w - - 0 11",
+          "nodes": 3470,
+          "wall_s": 0.0043489550007507205
+        },
+        {
+          "id": "rook-endgame",
+          "fen": "2r3k1/1p3pp1/p3p2p/8/8/1P2P2P/P4PP1/2R3K1 w - - 0 1",
+          "nodes": 2524,
+          "wall_s": 0.0019823659986286657
+        }
+      ],
+      "noisy": false,
+      "note": "NPS/depth not like-for-like vs Stockfish"
     }
-  ],
+  },
   "startup": {
     "blood": {
       "n": 5,
-      "median": 0.20916671400027553,
-      "mean": 0.20992766899998969,
-      "stdev": 0.002110639887038403,
-      "min": 0.20792317500036006,
-      "max": 0.21348403799947846,
-      "q1": 0.20799656300005154,
-      "q3": 0.21106785499978287,
-      "iqr": 0.0030712919997313293,
+      "median": 0.003525910000462318,
+      "mean": 0.003625632400144241,
+      "stdev": 0.00013688415009857445,
+      "min": 0.003500463000818854,
+      "max": 0.003796683000473422,
+      "q1": 0.0035158659993612673,
+      "q3": 0.0037892399996053427,
+      "iqr": 0.00027337400024407543,
       "samples": [
-        0.20792317500036006,
-        0.20799656300005154,
-        0.20916671400027553,
-        0.21106785499978287,
-        0.21348403799947846
+        0.003500463000818854,
+        0.0035158659993612673,
+        0.003525910000462318,
+        0.0037892399996053427,
+        0.003796683000473422
       ]
     },
     "cpp": {
       "n": 5,
-      "median": 0.17523343100037891,
-      "mean": 0.1747824488000333,
-      "stdev": 0.0012045040317707697,
-      "min": 0.17283121699983894,
-      "max": 0.17640857100013818,
-      "q1": 0.1741757919999145,
-      "q3": 0.175263232999896,
-      "iqr": 0.0010874409999814816,
+      "median": 0.016781882999566733,
+      "mean": 0.016863050399842906,
+      "stdev": 0.00015109267985520539,
+      "min": 0.016713967999749002,
+      "max": 0.017140877000201726,
+      "q1": 0.016780051000750973,
+      "q3": 0.01689847299894609,
+      "iqr": 0.00011842199819511734,
       "samples": [
-        0.17283121699983894,
-        0.1741757919999145,
-        0.17523343100037891,
-        0.175263232999896,
-        0.17640857100013818
+        0.016713967999749002,
+        0.016780051000750973,
+        0.016781882999566733,
+        0.01689847299894609,
+        0.017140877000201726
       ]
     },
     "rust": {
       "n": 5,
-      "median": 0.19689893400027358,
-      "mean": 0.1978164520001883,
-      "stdev": 0.004165301046495774,
-      "min": 0.1923686780000935,
-      "max": 0.2049652320001769,
-      "q1": 0.19587283800046862,
-      "q3": 0.19897657799992885,
-      "iqr": 0.003103739999460231,
+      "median": 0.003106591000687331,
+      "mean": 0.0030795728005614366,
+      "stdev": 5.2765799303836e-05,
+      "min": 0.002996105000420357,
+      "max": 0.0031418010003108066,
+      "q1": 0.003042513000764302,
+      "q3": 0.0031108540006243857,
+      "iqr": 6.834099986008368e-05,
       "samples": [
-        0.1923686780000935,
-        0.19587283800046862,
-        0.19689893400027358,
-        0.19897657799992885,
-        0.2049652320001769
+        0.002996105000420357,
+        0.003042513000764302,
+        0.003106591000687331,
+        0.0031108540006243857,
+        0.0031418010003108066
       ]
     },
     "stockfish": {
       "n": 5,
-      "median": 0.41626486600034696,
-      "mean": 0.4308392184000695,
-      "stdev": 0.02834883399544198,
-      "min": 0.4155819990000964,
-      "max": 0.4874758710002425,
-      "q1": 0.41568726999958017,
-      "q3": 0.41918608600008156,
-      "iqr": 0.0034988160005013924,
+      "median": 0.42137905200070236,
+      "mean": 0.43847029880016636,
+      "stdev": 0.034149615644494966,
+      "min": 0.42036166400066577,
+      "max": 0.5067475480009307,
+      "q1": 0.4209047289987211,
+      "q3": 0.4229585009998118,
+      "iqr": 0.0020537720010906924,
       "samples": [
-        0.4155819990000964,
-        0.41568726999958017,
-        0.41626486600034696,
-        0.41918608600008156,
-        0.4874758710002425
+        0.42036166400066577,
+        0.4209047289987211,
+        0.42137905200070236,
+        0.4229585009998118,
+        0.5067475480009307
       ]
     }
   },
   "rss": {
     "blood": {
-      "rss_kib": 6732,
-      "peak_sum_rss_kib": 6732,
+      "rss_kib": 5976,
       "waited_bestmove": true,
-      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+      "note": "max VmHWM in process tree during go depth 8 Hash=16"
     },
     "cpp": {
-      "rss_kib": 5968,
-      "peak_sum_rss_kib": 5968,
+      "rss_kib": 21928,
       "waited_bestmove": true,
-      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+      "note": "max VmHWM in process tree during go depth 8 Hash=16"
     },
     "rust": {
-      "rss_kib": 4484,
-      "peak_sum_rss_kib": 4484,
+      "rss_kib": 4368,
       "waited_bestmove": true,
-      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+      "note": "max VmHWM in process tree during go depth 8 Hash=16"
     },
     "stockfish": {
-      "rss_kib": 325332,
-      "peak_sum_rss_kib": 325212,
+      "rss_kib": 325508,
       "waited_bestmove": true,
-      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+      "note": "max VmHWM in process tree during go depth 8 Hash=16"
     }
   },
   "tactics": {
     "blood": {
-      "solved": 13,
-      "total": 20,
-      "movetime_ms": 200,
-      "rate": 0.65,
-      "cases": [
+      "solved": 249,
+      "total": 300,
+      "movetime_ms": 100,
+      "rate": 0.83,
+      "suite": "WAC 300 (arasan wacnew.epd)",
+      "misses": [
         {
-          "fen": "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "fen": "8/7p/5k2/5p2/p1p2P2/Pr1pPK2/1P1R3P/8 b - - 0 1",
           "bm": [
-            "Re8"
+            "Rxb2"
           ],
-          "got": "e1e8",
-          "ok": true
-        },
-        {
-          "fen": "6k1/4Rppp/8/8/8/8/5PPP/6K1 w - - 0 1",
-          "bm": [
-            "Re8"
-          ],
-          "got": "e7e8",
-          "ok": true
-        },
-        {
-          "fen": "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
-          "bm": [
-            "Ra8"
-          ],
-          "got": "a1a8",
-          "ok": true
-        },
-        {
-          "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 4",
-          "bm": [
-            "Qxf7"
-          ],
-          "got": "f3f7",
-          "ok": true
-        },
-        {
-          "fen": "4k3/8/4K3/8/8/8/8/4R3 w - - 0 1",
-          "bm": [
-            "Re8"
-          ],
-          "got": "e1f1",
+          "got": "b3b7",
           "ok": false
         },
         {
-          "fen": "k7/8/K7/8/8/8/8/1R6 w - - 0 1",
+          "fen": "2b3k1/4rrpp/p2p4/2pP2RQ/1pP1Pp1N/1P3P1P/1q6/6RK w - - 0 1",
           "bm": [
-            "Rb8"
+            "Qxh7+"
           ],
-          "got": "a6b6",
+          "got": "h5h6",
           "ok": false
         },
         {
-          "fen": "6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1",
+          "fen": "r3r1k1/pp1q1pp1/4b1p1/3p2B1/3Q1R2/8/PPP3PP/4R1K1 w - - 0 1",
           "bm": [
-            "Qf8",
-            "Qxf7"
+            "Qxg7+"
           ],
-          "got": "f3a8",
+          "got": "f4f2",
           "ok": false
         },
         {
-          "fen": "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "fen": "2kr3r/pp1q1ppp/5n2/1Nb5/2Pp1B2/7Q/P4PPP/1R3RK1 w - - 0 1",
           "bm": [
-            "exd5"
+            "Nxa7+"
           ],
-          "got": "e4d5",
-          "ok": true
+          "got": "h3f3",
+          "ok": false
         },
         {
-          "fen": "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+          "fen": "r4rk1/p1B1bpp1/1p2pn1p/8/2PP4/3B1P2/qP2QP1P/3R1RK1 w - - 0 1",
           "bm": [
-            "dxe5"
+            "Ra1"
+          ],
+          "got": "d4d5",
+          "ok": false
+        },
+        {
+          "fen": "3rr1k1/pp3pp1/4b3/8/2P1B2R/6QP/P3q1P1/5R1K w - - 0 1",
+          "bm": [
+            "Bh7+"
+          ],
+          "got": "f1f2",
+          "ok": false
+        },
+        {
+          "fen": "8/p7/1ppk1n2/5ppp/P1PP4/2P1K1P1/5N1P/8 b - - 0 1",
+          "bm": [
+            "Ng4+"
+          ],
+          "got": "d6e6",
+          "ok": false
+        },
+        {
+          "fen": "8/p3k1p1/4r3/2ppNpp1/PP1P4/2P3KP/5P2/8 b - - 0 1",
+          "bm": [
+            "Rxe5"
+          ],
+          "got": "c5b4",
+          "ok": false
+        },
+        {
+          "fen": "2qr2k1/4b1p1/2p2p1p/1pP1p3/p2nP3/PbQNB1PP/1P3PK1/4RB2 b - - 0 1",
+          "bm": [
+            "Be6"
+          ],
+          "got": "d4c2",
+          "ok": false
+        },
+        {
+          "fen": "r4rk1/1p2ppbp/p2pbnp1/q7/3BPPP1/2N2B2/PPP4P/R2Q1RK1 b - - 0 1",
+          "bm": [
+            "Bxg4"
+          ],
+          "got": "a5b4",
+          "ok": false
+        },
+        {
+          "fen": "8/k1b5/P4p2/1Pp2p1p/K1P2P1P/8/3B4/8 w - - 0 1",
+          "bm": [
+            "Be3",
+            "b6+"
+          ],
+          "got": "a4b3",
+          "ok": false
+        },
+        {
+          "fen": "r4rk1/1bn2qnp/3p1B1Q/p2P1pP1/1pp5/5N1P/PPB2P2/2KR3R w - - 0 1",
+          "bm": [
+            "Rhg1",
+            "g6"
+          ],
+          "got": "h1e1",
+          "ok": false
+        },
+        {
+          "fen": "2rq1bk1/p4p1p/1p4p1/3b4/3B1Q2/8/P4PpP/3RR1K1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "d4f6",
+          "ok": false
+        },
+        {
+          "fen": "r1bq3r/ppppR1p1/5n1k/3P4/6pP/3Q4/PP1N1PP1/5K1R w - - 0 1",
+          "bm": [
+            "h5"
+          ],
+          "got": "d5d6",
+          "ok": false
+        },
+        {
+          "fen": "4r1k1/p1qr1p2/2pb1Bp1/1p5p/3P1n1R/1B3P2/PP3PK1/2Q4R w - - 0 1",
+          "bm": [
+            "Qxf4"
+          ],
+          "got": "g2f1",
+          "ok": false
+        },
+        {
+          "fen": "r2q3n/ppp2pk1/3p4/5Pr1/2NP1Qp1/2P2pP1/PP3K2/4R2R w - - 0 1",
+          "bm": [
+            "Re8",
+            "f6+"
+          ],
+          "got": "h1h4",
+          "ok": false
+        },
+        {
+          "fen": "r1bq4/1p4kp/3p1n2/p4pB1/2pQ4/8/1P4PP/4RRK1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "f1f3",
+          "ok": false
+        },
+        {
+          "fen": "5bk1/1rQ4p/5pp1/2pP4/3n1PP1/7P/1q3BB1/4R1K1 w - - 0 1",
+          "bm": [
+            "d6"
+          ],
+          "got": "c7c8",
+          "ok": false
+        },
+        {
+          "fen": "5rk1/p4ppp/2p1b3/3Nq3/4P1n1/1p1B2QP/1PPr2P1/1K2R2R w - - 0 1",
+          "bm": [
+            "Ne7+"
+          ],
+          "got": "g3e5",
+          "ok": false
+        },
+        {
+          "fen": "5rk1/2p4p/2p4r/3P4/4p1b1/1Q2NqPp/PP3P1K/R4R2 b - - 0 1",
+          "bm": [
+            "Qg2+"
+          ],
+          "got": "c6d5",
+          "ok": false
+        },
+        {
+          "fen": "3r2k1/p1rn1p1p/1p2pp2/6q1/3PQNP1/5P2/P1P4R/R5K1 w - - 0 1",
+          "bm": [
+            "Nxe6"
+          ],
+          "got": "e4h7",
+          "ok": false
+        },
+        {
+          "fen": "r1q2rk1/p3bppb/3p1n1p/2nPp3/1p2P1P1/6NP/PP2QPB1/R1BNK2R b KQ - 0 1",
+          "bm": [
+            "Nxd5"
+          ],
+          "got": "c8b7",
+          "ok": false
+        },
+        {
+          "fen": "8/p2b2kp/1q1p2p1/1P1Pp3/4P3/3B2P1/P2Q3P/2Nn3K b - - 0 1",
+          "bm": [
+            "Bh3"
+          ],
+          "got": "d7g4",
+          "ok": false
+        },
+        {
+          "fen": "5bk1/p4ppp/Qp6/4B3/1P6/Pq2P1P1/2rr1P1P/R4RK1 b - - 0 1",
+          "bm": [
+            "Qxe3"
+          ],
+          "got": "d2d7",
+          "ok": false
+        },
+        {
+          "fen": "rr4k1/p1pq2pp/Q1n1pn2/2bpp3/4P3/2PP1NN1/PP3PPP/R1B1K2R b KQ - 0 1",
+          "bm": [
+            "Nb4"
+          ],
+          "got": "d7d6",
+          "ok": false
+        },
+        {
+          "fen": "2rqrn1k/pb4pp/1p2pp2/n2P4/2P3N1/P2B2Q1/1B3PPP/2R1R1K1 w - - 0 1",
+          "bm": [
+            "Bxf6"
+          ],
+          "got": "g3f3",
+          "ok": false
+        },
+        {
+          "fen": "r1b1qrk1/1p3ppp/p1p5/3Nb3/5N2/P7/1P4PQ/K1R1R3 w - - 0 1",
+          "bm": [
+            "Rxe5"
+          ],
+          "got": "h2h5",
+          "ok": false
+        },
+        {
+          "fen": "3r1bk1/ppq3pp/2p5/2P2Q1B/8/1P4P1/P6P/5RK1 w - - 0 1",
+          "bm": [
+            "Bf7+"
+          ],
+          "got": "f5e6",
+          "ok": false
+        },
+        {
+          "fen": "3r1r1k/1b4pp/ppn1p3/4Pp1R/Pn5P/3P4/4QP2/1qB1NKR1 w - - 0 1",
+          "bm": [
+            "Rxh7+"
+          ],
+          "got": "e2b2",
+          "ok": false
+        },
+        {
+          "fen": "r3k3/P5bp/2N1bp2/4p3/2p5/6NP/1PP2PP1/3R2K1 w q - 0 1",
+          "bm": [
+            "Rd8+"
+          ],
+          "got": "g3h5",
+          "ok": false
+        },
+        {
+          "fen": "2r1r2k/1q3ppp/p2Rp3/2p1P3/6QB/p3P3/bP3PPP/3R2K1 w - - 0 1",
+          "bm": [
+            "Bf6"
+          ],
+          "got": "b2a3",
+          "ok": false
+        },
+        {
+          "fen": "r4rk1/1bq1bp1p/4p1p1/p2p4/3BnP2/1N1B3R/PPP3PP/R2Q2K1 w - - 0 1",
+          "bm": [
+            "Bxe4"
           ],
           "got": "d4e5",
-          "ok": true
-        },
-        {
-          "fen": "2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1",
-          "bm": [
-            "Rxd8"
-          ],
-          "got": "c2c4",
           "ok": false
         },
         {
-          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5",
+          "fen": "8/8/8/1p5r/p1p1k1pN/P2pBpP1/1P1K1P2/8 b - - 0 1",
           "bm": [
-            "Nxf7"
+            "Rxh4",
+            "b4"
           ],
-          "got": "g5f7",
-          "ok": true
-        },
-        {
-          "fen": "8/8/8/3k4/8/3K4/8/7R w - - 0 1",
-          "bm": [
-            "Rh5"
-          ],
-          "got": "h1h5",
-          "ok": true
-        },
-        {
-          "fen": "6k1/ppp2ppp/8/8/8/8/PPP2PPP/4Q1K1 w - - 0 1",
-          "bm": [
-            "Qe8"
-          ],
-          "got": "e1e8",
-          "ok": true
-        },
-        {
-          "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
-          "bm": [
-            "Nf3",
-            "Nc3"
-          ],
-          "got": "g1f3",
-          "ok": true
-        },
-        {
-          "fen": "8/5pk1/8/8/8/8/5PPP/6K1 w - - 0 1",
-          "bm": [
-            "h4",
-            "g4"
-          ],
-          "got": "g2g4",
-          "ok": true
-        },
-        {
-          "fen": "4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
-          "bm": [
-            "Rxe8"
-          ],
-          "got": "e1e8",
-          "ok": true
-        },
-        {
-          "fen": "2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 1",
-          "bm": [
-            "Rxc8"
-          ],
-          "got": "c1c8",
-          "ok": true
-        },
-        {
-          "fen": "8/8/8/2k5/8/2K5/8/R7 w - - 0 1",
-          "bm": [
-            "Ra5"
-          ],
-          "got": "a1d1",
+          "got": "h5h8",
           "ok": false
         },
         {
-          "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+          "fen": "2b5/1r6/2kBp1p1/p2pP1P1/2pP4/1pP3K1/1R3P2/8 b - - 0 1",
           "bm": [
-            "e5",
-            "c5",
-            "e6"
+            "Rb4"
           ],
-          "got": "b8c6",
+          "got": "a5a4",
           "ok": false
         },
         {
-          "fen": "8/8/4k3/8/4K3/8/8/4R3 w - - 0 1",
+          "fen": "r5k1/pQp2qpp/8/4pbN1/3P4/6P1/PPr4P/1K1R3R b - - 0 1",
           "bm": [
-            "Re6"
+            "Rc1+"
           ],
-          "got": "e1d1",
+          "got": "c2c5",
+          "ok": false
+        },
+        {
+          "fen": "8/6k1/5pp1/Q6p/5P2/6PK/P4q1P/8 b - - 0 1",
+          "bm": [
+            "Qf1+"
+          ],
+          "got": "f2e2",
+          "ok": false
+        },
+        {
+          "fen": "2rq1rk1/pp3ppp/2n2b2/4NR2/3P4/PB5Q/1P4PP/3R2K1 w - - 0 1",
+          "bm": [
+            "Qxh7+"
+          ],
+          "got": "f5f6",
+          "ok": false
+        },
+        {
+          "fen": "2k1r3/1p2Bq2/p2Qp3/Pb1p1p1P/2pP1P2/2P5/2P2KP1/1R6 w - - 0 1",
+          "bm": [
+            "Rxb5"
+          ],
+          "got": "d6c5",
+          "ok": false
+        },
+        {
+          "fen": "1b5k/7P/p1p2np1/2P2p2/PP3P2/4RQ1R/q2r3P/6K1 w - - 0 1",
+          "bm": [
+            "Re8+"
+          ],
+          "got": "e3e1",
+          "ok": false
+        },
+        {
+          "fen": "k7/p4p2/P1q1b1p1/3p3p/3Q4/7P/5PP1/1R4K1 w - - 0 1",
+          "bm": [
+            "Qe5",
+            "Qf4"
+          ],
+          "got": "d4b2",
           "ok": false
         }
       ]
     },
     "stockfish": {
-      "solved": 14,
-      "total": 20,
-      "movetime_ms": 200,
-      "rate": 0.7,
-      "cases": [
+      "solved": 257,
+      "total": 300,
+      "movetime_ms": 100,
+      "rate": 0.8566666666666667,
+      "suite": "WAC 300 (arasan wacnew.epd)",
+      "misses": [
         {
-          "fen": "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "fen": "8/7p/5k2/5p2/p1p2P2/Pr1pPK2/1P1R3P/8 b - - 0 1",
+          "bm": [
+            "Rxb2"
+          ],
+          "got": "b3b6",
+          "ok": false
+        },
+        {
+          "fen": "r1b1kb1r/3q1ppp/pBp1pn2/8/Np3P2/5B2/PPP3PP/R2Q1RK1 w kq - 0 1",
+          "bm": [
+            "Bxc6"
+          ],
+          "got": "d1e1",
+          "ok": false
+        },
+        {
+          "fen": "2b3k1/4rrpp/p2p4/2pP2RQ/1pP1Pp1N/1P3P1P/1q6/6RK w - - 0 1",
+          "bm": [
+            "Qxh7+"
+          ],
+          "got": "h5h6",
+          "ok": false
+        },
+        {
+          "fen": "5r1k/pp4pp/2p5/2b1P3/4Pq2/1PB1p3/P3Q1PP/3N2K1 b - - 0 1",
+          "bm": [
+            "Qf1+"
+          ],
+          "got": "f4e4",
+          "ok": false
+        },
+        {
+          "fen": "1r3b1k/p4rpp/4pp2/3q4/2ppbPPQ/6RK/PP5P/2B1NR2 b - - 0 1",
+          "bm": [
+            "g5"
+          ],
+          "got": "h8g8",
+          "ok": false
+        },
+        {
+          "fen": "2rq1bk1/p4p1p/1p4p1/3b4/3B1Q2/8/P4PpP/3RR1K1 w - - 0 1",
           "bm": [
             "Re8"
           ],
-          "got": "e1e8",
-          "ok": true
+          "got": "d4f6",
+          "ok": false
         },
         {
-          "fen": "6k1/4Rppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+          "fen": "3b1rk1/1bq3pp/5pn1/1p2rN2/2p1p3/2P1B2Q/1PB2PPP/R2R2K1 w - - 0 1",
+          "bm": [
+            "Rd7"
+          ],
+          "got": "a1a7",
+          "ok": false
+        },
+        {
+          "fen": "r1bq4/1p4kp/3p1n2/p4pB1/2pQ4/8/1P4PP/4RRK1 w - - 0 1",
           "bm": [
             "Re8"
           ],
-          "got": "e7e8",
-          "ok": true
-        },
-        {
-          "fen": "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
-          "bm": [
-            "Ra8"
-          ],
-          "got": "a1a8",
-          "ok": true
-        },
-        {
-          "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 4",
-          "bm": [
-            "Qxf7"
-          ],
-          "got": "f3f7",
-          "ok": true
-        },
-        {
-          "fen": "4k3/8/4K3/8/8/8/8/4R3 w - - 0 1",
-          "bm": [
-            "Re8"
-          ],
-          "got": "e1d1",
+          "got": "f1f3",
           "ok": false
         },
         {
-          "fen": "k7/8/K7/8/8/8/8/1R6 w - - 0 1",
+          "fen": "2r3k1/q4ppp/p3p3/pnNp4/2rP4/2P2P2/4R1PP/2R1Q1K1 b - - 0 1",
           "bm": [
-            "Rb8"
+            "Nxd4"
           ],
-          "got": "b1c1",
+          "got": "c8c5",
           "ok": false
         },
         {
-          "fen": "6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1",
+          "fen": "r1bq3r/ppp2pk1/3p1pp1/8/2BbPQ2/2NP2P1/PPP4P/R4R1K b - - 0 1",
           "bm": [
-            "Qf8",
-            "Qxf7"
+            "Rxh2+"
           ],
-          "got": "f3a8",
+          "got": "d8d7",
           "ok": false
         },
         {
-          "fen": "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "fen": "r1b2r1k/pp4pp/3p4/3B4/8/1QN3Pn/PP3q1P/R3R2K b - - 0 1",
           "bm": [
-            "exd5"
+            "Qg1+"
           ],
-          "got": "e4d5",
-          "ok": true
-        },
-        {
-          "fen": "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
-          "bm": [
-            "dxe5"
-          ],
-          "got": "d4e5",
-          "ok": true
-        },
-        {
-          "fen": "2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1",
-          "bm": [
-            "Rxd8"
-          ],
-          "got": "h2h4",
+          "got": "c8g4",
           "ok": false
         },
         {
-          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5",
+          "fen": "1r2k1r1/5p2/b3p3/1p2b1B1/3p3P/3B4/PP2KP2/2R3R1 w - - 0 1",
           "bm": [
-            "Nxf7"
+            "Bf6"
           ],
-          "got": "g5f7",
-          "ok": true
-        },
-        {
-          "fen": "8/8/8/3k4/8/3K4/8/7R w - - 0 1",
-          "bm": [
-            "Rh5"
-          ],
-          "got": "h1h5",
-          "ok": true
-        },
-        {
-          "fen": "6k1/ppp2ppp/8/8/8/8/PPP2PPP/4Q1K1 w - - 0 1",
-          "bm": [
-            "Qe8"
-          ],
-          "got": "e1e8",
-          "ok": true
-        },
-        {
-          "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
-          "bm": [
-            "Nf3",
-            "Nc3"
-          ],
-          "got": "g1f3",
-          "ok": true
-        },
-        {
-          "fen": "8/5pk1/8/8/8/8/5PPP/6K1 w - - 0 1",
-          "bm": [
-            "h4",
-            "g4"
-          ],
-          "got": "g2g4",
-          "ok": true
-        },
-        {
-          "fen": "4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
-          "bm": [
-            "Rxe8"
-          ],
-          "got": "e1e8",
-          "ok": true
-        },
-        {
-          "fen": "2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 1",
-          "bm": [
-            "Rxc8"
-          ],
-          "got": "c1c8",
-          "ok": true
-        },
-        {
-          "fen": "8/8/8/2k5/8/2K5/8/R7 w - - 0 1",
-          "bm": [
-            "Ra5"
-          ],
-          "got": "a1d1",
+          "got": "f2f4",
           "ok": false
         },
         {
-          "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+          "fen": "1r1rb1k1/2p3pp/p2q1p2/3PpP1Q/Pp1bP2N/1B5R/1P4PP/2B4K w - - 0 1",
           "bm": [
-            "e5",
-            "c5",
-            "e6"
+            "Qxh7+"
           ],
-          "got": "e7e5",
-          "ok": true
+          "got": "h4g6",
+          "ok": false
         },
         {
-          "fen": "8/8/4k3/8/4K3/8/8/4R3 w - - 0 1",
+          "fen": "8/p2b2kp/1q1p2p1/1P1Pp3/4P3/3B2P1/P2Q3P/2Nn3K b - - 0 1",
           "bm": [
-            "Re6"
+            "Bh3"
           ],
-          "got": "e1a1",
+          "got": "d1f2",
+          "ok": false
+        },
+        {
+          "fen": "5bk1/p4ppp/Qp6/4B3/1P6/Pq2P1P1/2rr1P1P/R4RK1 b - - 0 1",
+          "bm": [
+            "Qxe3"
+          ],
+          "got": "b3d5",
+          "ok": false
+        },
+        {
+          "fen": "2br2k1/ppp2p1p/4p1p1/4P2q/2P1Bn2/2Q5/PP3P1P/4R1RK b - - 0 1",
+          "bm": [
+            "Rd3"
+          ],
+          "got": "f4d3",
+          "ok": false
+        },
+        {
+          "fen": "2rqrn1k/pb4pp/1p2pp2/n2P4/2P3N1/P2B2Q1/1B3PPP/2R1R1K1 w - - 0 1",
+          "bm": [
+            "Bxf6"
+          ],
+          "got": "d5e6",
+          "ok": false
+        },
+        {
+          "fen": "3r1bk1/ppq3pp/2p5/2P2Q1B/8/1P4P1/P6P/5RK1 w - - 0 1",
+          "bm": [
+            "Bf7+"
+          ],
+          "got": "b3b4",
+          "ok": false
+        },
+        {
+          "fen": "4kb1r/2q2p2/r2p4/pppBn1B1/P6P/6Q1/1PP5/2KRR3 w k - 0 1",
+          "bm": [
+            "Rxe5+"
+          ],
+          "got": "a4b5",
+          "ok": false
+        },
+        {
+          "fen": "r3kb1r/1pp3p1/p3bp1p/5q2/3QN3/1P6/PBP3P1/3RR1K1 w kq - 0 1",
+          "bm": [
+            "Qd7+"
+          ],
+          "got": "e4g3",
+          "ok": false
+        },
+        {
+          "fen": "6k1/pp5p/2p3q1/6BP/2nPr1Q1/8/PP3R1K/8 w - - 0 1",
+          "bm": [
+            "Bh6"
+          ],
+          "got": "g4f3",
+          "ok": false
+        },
+        {
+          "fen": "3rr1k1/ppp2ppp/8/5Q2/4n3/1B5R/PPP1qPP1/5RK1 b - - 0 1",
+          "bm": [
+            "Qxf1+"
+          ],
+          "got": "e4f6",
+          "ok": false
+        },
+        {
+          "fen": "r1bqk2r/pp3ppp/5n2/8/1b1npB2/2N5/PP1Q2PP/1K2RBNR w kq - 0 1",
+          "bm": [
+            "Nxe4"
+          ],
+          "got": "g1e2",
+          "ok": false
+        },
+        {
+          "fen": "2b2rk1/p1p4p/2p1p1p1/br2N1Q1/1p2q3/8/PB3PPP/3R1RK1 w - - 0 1",
+          "bm": [
+            "Nf7"
+          ],
+          "got": "d1d8",
+          "ok": false
+        },
+        {
+          "fen": "2k1rb1r/ppp3pp/2np1q2/5b2/2B2P2/2P1BQ2/PP1N1P1P/2KR3R b - - 0 1",
+          "bm": [
+            "d5"
+          ],
+          "got": "f5e6",
+          "ok": false
+        },
+        {
+          "fen": "2b5/1r6/2kBp1p1/p2pP1P1/2pP4/1pP3K1/1R3P2/8 b - - 0 1",
+          "bm": [
+            "Rb4"
+          ],
+          "got": "b7h7",
+          "ok": false
+        },
+        {
+          "fen": "5rk1/p1p2r1p/2pp2p1/4p3/PPPnP3/3Pq1P1/1Q1R1R1P/4NK2 b - - 0 1",
+          "bm": [
+            "Nb3"
+          ],
+          "got": "c6c5",
+          "ok": false
+        },
+        {
+          "fen": "1R6/p5pk/4p2p/4P3/8/2r3qP/P3R1b1/4Q1K1 b - - 0 1",
+          "bm": [
+            "Rc1"
+          ],
+          "got": "g3e1",
+          "ok": false
+        },
+        {
+          "fen": "2rq1rk1/pp3ppp/2n2b2/4NR2/3P4/PB5Q/1P4PP/3R2K1 w - - 0 1",
+          "bm": [
+            "Qxh7+"
+          ],
+          "got": "f5f6",
+          "ok": false
+        },
+        {
+          "fen": "r6r/pp3ppp/3k1b2/2pb4/B4Pq1/2P1Q3/P5PP/1RBR2K1 w - - 0 1",
+          "bm": [
+            "Qxc5+"
+          ],
+          "got": "d1d5",
+          "ok": false
+        },
+        {
+          "fen": "4rrn1/ppq3bk/3pPnpp/2p5/2PB4/2NQ1RPB/PP5P/5R1K w - - 0 1",
+          "bm": [
+            "Qxg6+"
+          ],
+          "got": "c3d5",
+          "ok": false
+        },
+        {
+          "fen": "2k1r3/1p2Bq2/p2Qp3/Pb1p1p1P/2pP1P2/2P5/2P2KP1/1R6 w - - 0 1",
+          "bm": [
+            "Rxb5"
+          ],
+          "got": "e7g5",
+          "ok": false
+        },
+        {
+          "fen": "1b5k/7P/p1p2np1/2P2p2/PP3P2/4RQ1R/q2r3P/6K1 w - - 0 1",
+          "bm": [
+            "Re8+"
+          ],
+          "got": "e3e1",
+          "ok": false
+        },
+        {
+          "fen": "1rb1r1k1/p1p2ppp/5n2/2pP4/5P2/2QB4/qNP3PP/2KRB2R b - - 0 1",
+          "bm": [
+            "Bg4",
+            "Re2"
+          ],
+          "got": "f6d5",
+          "ok": false
+        },
+        {
+          "fen": "2r2b1r/p1Nk2pp/3p1p2/N2Qn3/4P3/q6P/P4PP1/1R3K1R w - - 0 1",
+          "bm": [
+            "Qe6+"
+          ],
+          "got": "c7a6",
+          "ok": false
+        },
+        {
+          "fen": "r5k1/1bp3pp/p2p4/1p6/5p2/1PBP1nqP/1PP3Q1/R4R1K b - - 0 1",
+          "bm": [
+            "Nd4"
+          ],
+          "got": "a8e8",
+          "ok": false
+        },
+        {
+          "fen": "r3q2r/2p1k1p1/p5p1/1p2Nb2/1P2nB2/P7/2PNQbPP/R2R3K b - - 0 1",
+          "bm": [
+            "Rxh2+"
+          ],
+          "got": "f2g3",
+          "ok": false
+        },
+        {
+          "fen": "2r3kr/ppp2n1p/7B/5q1N/1bp5/2Pp4/PP2RPPP/R2Q2K1 w - - 0 1",
+          "bm": [
+            "Re8+"
+          ],
+          "got": "e2e3",
+          "ok": false
+        },
+        {
+          "fen": "2kr2nr/pp1n1ppp/2p1p3/q7/1b1P1B2/P1N2Q1P/1PP1BPP1/R3K2R w KQ - 0 1",
+          "bm": [
+            "axb4"
+          ],
+          "got": "e1g1",
+          "ok": false
+        },
+        {
+          "fen": "rn3k1r/pp2bBpp/2p2n2/q5N1/3P4/1P6/P1P3PP/R1BQ1RK1 w - - 0 1",
+          "bm": [
+            "Qg4",
+            "Qh5"
+          ],
+          "got": "f7c4",
           "ok": false
         }
       ]
@@ -1310,120 +2177,269 @@
   },
   "matches": [
     {
-      "raw_tail": "g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3\nWarning; Bestmove does not match beginning of last PV - move b1c3 from sf1320\nInfo; info depth 11 seldepth 27 multipv 1 score cp -100 nodes 123672 nps 772950 hashfull 39 tbhits 0 time 160 pv e3d4 d7d4 d1b3 e7e6 b1c3 d4c4 b3c4 b5c4 f1c1 f6d5\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4\nWarning; Bestmove does not match beginning of last PV - move d1b3 from sf1320\nInfo; info depth 10 seldepth 11 multipv 1 score cp 445 nodes 27383 nps 829787 hashfull 8 tbhits 0 time 33 pv d1f3 d7c7 c3b5 c7b6 a1c1 c8d7\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4\nWarning; Bestmove does not match beginning of last PV - move a1c1 from sf1320\nInfo; info depth 11 seldepth 18 multipv 1 score cp 324 nodes 55593 nps 942254 hashfull 13 tbhits 0 time 59 pv a4b5 e7e6 b5a6 d4b4 a6a7 c8c7 f1b1 b4b3 b1b3 f8c5 b3c3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4 d1b3 d4c3 a3a4 d7d4\nWarning; Bestmove does not match beginning of last PV - move c1d1 from sf1320\nInfo; info depth 14 seldepth 18 multipv 1 score cp -170 nodes 167491 nps 833288 hashfull 53 tbhits 0 time 201 pv f1d1 d4c5 b3f7 d8d6 d1d6 c5d6 f7c4 c8d8 g2f3 e7e6 c1d1 f6d5 f3d5 c3c2 c4c2 e6d5 c2f5\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4 d1b3 d4c3 a3a4 d7d4 a1c1 b5b4\nFinished game 16 (sf1320 vs blood-chess): 1-0 {White wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1320 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 470.44 +/- -nan, nElo: 649.99 +/- 170.24\nLOS: 100.00 %, DrawRatio: 12.50 %, PairsRatio: inf\nGames: 16, Wins: 15, Losses: 1, Draws: 0, Points: 15.0 (93.75 %)\nPtnml(0-2): [0, 0, 1, 0, 7], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:09 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
-      "engine": "blood-chess",
-      "opponent": "sf1320",
-      "games": 16,
-      "wins": 15,
-      "losses": 1,
-      "draws": 0,
-      "score": 0.9375,
-      "elo_diff": 470.43650362227254,
-      "elo_err_95": 351.65333116711497,
-      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
-      "ptnml": "0, 0, 1, 0, 7",
-      "crashes": 0,
-      "time_forfeits": 0,
-      "name": "vs_sf1320",
-      "tc": "0.8+0.08",
-      "rounds": 8,
-      "pgn": "bench/pgn/vs_sf1320.pgn",
-      "returncode": 0
-    },
-    {
-      "raw_tail": " pv b1d2 h8d8 a2a1 g7g5 a1d1 d7d4 g2g3 c7c5 f1g2 b7b6 f3f4\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7\nWarning; Bestmove does not match beginning of last PV - move a3a4 from sf1600\nInfo; info depth 11 seldepth 18 multipv 1 score cp -202 nodes 63651 nps 922478 hashfull 22 tbhits 0 time 69 pv b1d2 a7a6 h1h3 b7b5 h3g3 e5c6 b4b1 c6d4 g3g5 d4e2 c3b3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7\nWarning; Bestmove does not match beginning of last PV - move h1f1 from sf1600\nInfo; info depth 12 seldepth 16 multipv 1 score cp -594 nodes 125388 nps 928800 hashfull 48 tbhits 0 time 135 pv h1d1 d7d1 b4b7 b8a8 b1a3 c7c6 a3c2\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7 a3a4 d3d2 f1a6 d2d1q\nWarning; Bestmove does not match beginning of last PV - move a6d3 from sf1600\nInfo; info depth 13 seldepth 17 multipv 1 score cp -998 nodes 23997 nps 888777 hashfull 9 tbhits 0 time 27 pv c3b2 d1f1 b4b7 b8a8 b2a2 d3d2 b1d2 d8d2 b7b2 d2b2 a2b2 f1g2 b2a1 g2g1 a1a2\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7 a3a4 d3d2 f1a6 d2d1q h1f1 d7d3\nFinished game 16 (sf1600 vs blood-chess): 0-1 {Black wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1600 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 221.14 +/- 199.12, nElo: 298.14 +/- 170.24\nLOS: 99.97 %, DrawRatio: 37.50 %, PairsRatio: inf\nGames: 16, Wins: 12, Losses: 3, Draws: 1, Points: 12.5 (78.12 %)\nPtnml(0-2): [0, 0, 3, 1, 4], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:51 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
-      "engine": "blood-chess",
-      "opponent": "sf1600",
-      "games": 16,
-      "wins": 12,
-      "losses": 3,
+      "games": 40,
+      "wins": 26,
       "draws": 1,
-      "score": 0.78125,
-      "elo_diff": 221.1367874631123,
-      "elo_err_95": 215.11415847882256,
-      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
-      "fastchess_elo": 221.14,
-      "fastchess_elo_err": 199.12,
-      "ptnml": "0, 0, 3, 1, 4",
-      "crashes": 0,
-      "time_forfeits": 0,
-      "name": "vs_sf1600",
-      "tc": "0.8+0.08",
-      "rounds": 8,
-      "pgn": "bench/pgn/vs_sf1600.pgn",
-      "returncode": 0
-    },
-    {
-      "raw_tail": "ginning of last PV - move h4h5 from sf1900\nInfo; info depth 12 seldepth 27 multipv 1 score cp -367 nodes 48927 nps 858368 hashfull 15 tbhits 0 time 57 pv a3c5 a5c5 f2c5 b7b5 h1h2 f6d7 c5e3 f7f6 h2d2 h7h5 f3f4 e8e7 c3c1 h8c8 c1d1 a4a3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6\nWarning; Bestmove does not match beginning of last PV - move h1h2 from sf1900\nInfo; info depth 11 seldepth 19 multipv 1 score cp -147 nodes 87024 nps 784000 hashfull 36 tbhits 0 time 111 pv f2e3 f6e8 e3d2 a5a6\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7\nWarning; Bestmove does not match beginning of last PV - move b2b4 from sf1900\nInfo; info depth 10 seldepth 15 multipv 1 score cp -174 nodes 31527 nps 829657 hashfull 15 tbhits 0 time 38 pv g1c5 b7b5 c5b4 a5b6 b2b3 a4b3 a2b3 d8a8 h2d2 d7c6 a3c1 b6g1\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7 h1h2 h7h6 f2g1 a8d8\nWarning; Bestmove does not match beginning of last PV - move d3b5 from sf1900\nInfo; info depth 14 seldepth 14 multipv 1 score cp -989 nodes 96307 nps 1046815 hashfull 33 tbhits 0 time 92 pv d3f1 c8b8 f1e2 d8d6 f3f4 d6e6\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7 h1h2 h7h6 f2g1 a8d8 b2b4 c4b3 h2d2 d7c8 f1d3 a5c3 a3b2 c3b2 d2b2 b3a2 b2a2 e6a2\nFinished game 16 (sf1900 vs blood-chess): 0-1 {Black wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1900 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 221.14 +/- 325.86, nElo: 237.05 +/- 170.24\nLOS: 99.68 %, DrawRatio: 25.00 %, PairsRatio: 5.00\nGames: 16, Wins: 12, Losses: 3, Draws: 1, Points: 12.5 (78.12 %)\nPtnml(0-2): [0, 1, 2, 0, 5], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:42 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
-      "engine": "blood-chess",
+      "losses": 13,
+      "illegal_move_games": 0,
+      "score": 0.6625,
+      "elo_diff": 117.1648421767207,
+      "elo_err_95": 115.43222526215233,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf1900_scout",
       "opponent": "sf1900",
-      "games": 16,
-      "wins": 12,
-      "losses": 3,
-      "draws": 1,
-      "score": 0.78125,
-      "elo_diff": 221.1367874631123,
-      "elo_err_95": 215.11415847882256,
-      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
-      "fastchess_elo": 221.14,
-      "fastchess_elo_err": 325.86,
-      "ptnml": "0, 1, 2, 0, 5",
-      "crashes": 0,
-      "time_forfeits": 0,
+      "phase": "scout",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf1900_scout.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 40,
+      "wins": 22,
+      "draws": 2,
+      "losses": 16,
+      "illegal_move_games": 0,
+      "score": 0.575,
+      "elo_diff": 52.51156585572756,
+      "elo_err_95": 111.65406091118446,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf2200_scout",
+      "opponent": "sf2200",
+      "phase": "scout",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf2200_scout.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 40,
+      "wins": 8,
+      "draws": 5,
+      "losses": 27,
+      "illegal_move_games": 0,
+      "score": 0.2625,
+      "elo_diff": -179.45308676328997,
+      "elo_err_95": 131.86193846816514,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf2500_scout",
+      "opponent": "sf2500",
+      "phase": "scout",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf2500_scout.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 40,
+      "wins": 1,
+      "draws": 4,
+      "losses": 35,
+      "illegal_move_games": 0,
+      "score": 0.075,
+      "elo_diff": -436.43218773893307,
+      "elo_err_95": 238.39429850888197,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf2800_scout",
+      "opponent": "sf2800",
+      "phase": "scout",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf2800_scout.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 200,
+      "wins": 142,
+      "draws": 9,
+      "losses": 49,
+      "illegal_move_games": 0,
+      "score": 0.7325,
+      "elo_diff": 174.99353706755997,
+      "elo_err_95": 55.929673770194476,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
       "name": "vs_sf1900",
-      "tc": "0.8+0.08",
-      "rounds": 8,
+      "opponent": "sf1900",
+      "phase": "close",
+      "tc": "5+0.05",
+      "concurrency": 3,
       "pgn": "bench/pgn/vs_sf1900.pgn",
-      "returncode": 0
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
     },
     {
-      "raw_tail": "Started game 1 of 12 (blood-chess vs weiss)\nFinished game 1 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 2 of 12 (weiss vs blood-chess)\nFinished game 2 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 3 of 12 (blood-chess vs weiss)\nFinished game 3 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 4 of 12 (weiss vs blood-chess)\nFinished game 4 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 5 of 12 (blood-chess vs weiss)\nFinished game 5 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 6 of 12 (weiss vs blood-chess)\nFinished game 6 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 7 of 12 (blood-chess vs weiss)\nFinished game 7 (blood-chess vs weiss): 0-1 {Black mates}\nStarted game 8 of 12 (weiss vs blood-chess)\nFinished game 8 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 9 of 12 (blood-chess vs weiss)\nFinished game 9 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 10 of 12 (weiss vs blood-chess)\nFinished game 10 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 11 of 12 (blood-chess vs weiss)\nFinished game 11 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 12 of 12 (weiss vs blood-chess)\nFinished game 12 (weiss vs blood-chess): 1-0 {White mates}\n--------------------------------------------------\nResults of blood-chess vs weiss (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: -inf +/- -nan, nElo: -inf +/- -nan\nLOS: 0.00 %, DrawRatio: 0.00 %, PairsRatio: 0.00\nGames: 12, Wins: 0, Losses: 12, Draws: 0, Points: 0.0 (0.00 %)\nPtnml(0-2): [6, 0, 0, 0, 0], WL/DD Ratio: -nan\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:09 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
-      "engine": "blood-chess",
-      "opponent": "weiss",
-      "games": 12,
+      "games": 200,
+      "wins": 95,
+      "draws": 20,
+      "losses": 85,
+      "illegal_move_games": 0,
+      "score": 0.525,
+      "elo_diff": 17.386277512436138,
+      "elo_err_95": 50.57137150219182,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf2200",
+      "opponent": "sf2200",
+      "phase": "close",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf2200.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 200,
+      "wins": 43,
+      "draws": 26,
+      "losses": 131,
+      "illegal_move_games": 0,
+      "score": 0.28,
+      "elo_diff": -164.06978603561967,
+      "elo_err_95": 57.78239718780559,
+      "elo_source": "logistic from PGN WDL at this TC; Stockfish UCI_Elo calibration, not FIDE/CCRL",
+      "name": "vs_sf2500",
+      "opponent": "sf2500",
+      "phase": "close",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf2500.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
+    },
+    {
+      "games": 40,
       "wins": 0,
-      "losses": 12,
       "draws": 0,
+      "losses": 40,
+      "illegal_move_games": 0,
       "score": 0.0,
       "elo_diff": null,
       "elo_err_95": null,
       "elo_note": "no finite Elo: perfect or zero score in this sample",
-      "ptnml": "6, 0, 0, 0, 0",
-      "crashes": 0,
-      "time_forfeits": 0,
       "name": "vs_weiss",
-      "tc": "0.8+0.08",
-      "rounds": 6,
+      "opponent": "weiss",
+      "phase": "lopsided",
+      "tc": "5+0.05",
+      "concurrency": 3,
       "pgn": "bench/pgn/vs_weiss.pgn",
-      "returncode": 0
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
     },
     {
-      "raw_tail": "Started game 1 of 8 (blood-chess vs sf19)\nFinished game 1 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 2 of 8 (sf19 vs blood-chess)\nFinished game 2 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 3 of 8 (blood-chess vs sf19)\nFinished game 3 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 4 of 8 (sf19 vs blood-chess)\nFinished game 4 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 5 of 8 (blood-chess vs sf19)\nFinished game 5 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 6 of 8 (sf19 vs blood-chess)\nFinished game 6 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 7 of 8 (blood-chess vs sf19)\nFinished game 7 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 8 of 8 (sf19 vs blood-chess)\nFinished game 8 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf19 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: -inf +/- -nan, nElo: -inf +/- -nan\nLOS: 0.00 %, DrawRatio: 0.00 %, PairsRatio: 0.00\nGames: 8, Wins: 0, Losses: 8, Draws: 0, Points: 0.0 (0.00 %)\nPtnml(0-2): [4, 0, 0, 0, 0], WL/DD Ratio: -nan\n--------------------------------------------------\nFinished match\nTotal Time: 00:00:41 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
-      "engine": "blood-chess",
-      "opponent": "sf19",
-      "games": 8,
+      "games": 40,
       "wins": 0,
-      "losses": 8,
       "draws": 0,
+      "losses": 40,
+      "illegal_move_games": 0,
       "score": 0.0,
       "elo_diff": null,
       "elo_err_95": null,
       "elo_note": "no finite Elo: perfect or zero score in this sample",
-      "ptnml": "4, 0, 0, 0, 0",
-      "crashes": 0,
-      "time_forfeits": 0,
       "name": "vs_sf_full",
-      "tc": "0.8+0.08",
-      "rounds": 4,
-      "pgn": "/agent/repos/blood-experiments/blood-chess/bench/pgn/vs_sf_full.pgn",
-      "returncode": 0
+      "opponent": "sf19",
+      "phase": "lopsided",
+      "tc": "5+0.05",
+      "concurrency": 3,
+      "pgn": "bench/pgn/vs_sf_full.pgn",
+      "book": "8moves_v3.pgn (official-stockfish/books)",
+      "wdl_source": "pgn TimeControl=5+0.05 only"
     }
   ],
   "illegal_moves": {
-    "games": 68,
+    "games": 840,
     "illegal_move_games": 0,
-    "ok": true
+    "ok": true,
+    "tc": "5+0.05"
   },
-  "match_time_control": "0.8+0.08",
-  "match_note": "Elo is the fastchess logistic difference versus this opponent at this time control. Stockfish UCI_Elo uses Stockfish's own calibration, not FIDE or CCRL."
+  "profile": {
+    "tool": "blood profile --release --static/--alloc (linux perf not installed; --lines unavailable)",
+    "before_kiwi_d5_median_s": 6.248,
+    "after_kiwi_d5_median_s": 6.163,
+    "perft_speedup_after_over_before": 1.0137919844231704,
+    "changes": [
+      "embedded magics (startup, not perft)",
+      "@overflow(wrap) on eval/make/unmake/movegen hot paths (eval_side overflow traps 18 -> 0)",
+      "@inline(always) on pack_move, kind_is_*, MoveList.push, attacks, place/clear",
+      "hoist pawn bitboards in eval_side (identical in C++/Rust)",
+      "stop-flag poll every 2048 nodes (identical in C++/Rust)",
+      "position writes job.board so Hash/isready see the current position"
+    ],
+    "note": "Perft kiwi d5 improved ~1.4% (within noise band of some cells). Search benefits more from eval wrap. linux-tools/perf not available so line samples were not collected."
+  },
+  "search_nodes_vs_ports": {
+    "identical": false,
+    "mismatched_positions": [
+      {
+        "id": "kiwi",
+        "blood": 27887608,
+        "cpp": 27430499
+      },
+      {
+        "id": "pos4",
+        "blood": 5889347,
+        "cpp": 5889340
+      },
+      {
+        "id": "pos5",
+        "blood": 4175669,
+        "cpp": 4175665
+      },
+      {
+        "id": "pos6",
+        "blood": 15060948,
+        "cpp": 15060943
+      },
+      {
+        "id": "two-knights",
+        "blood": 12696559,
+        "cpp": 12696555
+      },
+      {
+        "id": "italian",
+        "blood": 23609042,
+        "cpp": 23609022
+      },
+      {
+        "id": "sicilian",
+        "blood": 6777477,
+        "cpp": 6777473
+      },
+      {
+        "id": "nimzo",
+        "blood": 4680570,
+        "cpp": 4680438
+      },
+      {
+        "id": "kings-indian",
+        "blood": 9497365,
+        "cpp": 9497354
+      },
+      {
+        "id": "giuoco",
+        "blood": 23764331,
+        "cpp": 23764309
+      },
+      {
+        "id": "closed-italian",
+        "blood": 4194905,
+        "cpp": 4194901
+      },
+      {
+        "id": "italian2",
+        "blood": 27382552,
+        "cpp": 27382576
+      },
+      {
+        "id": "qgd-castle",
+        "blood": 3090106,
+        "cpp": 3090100
+      }
+    ],
+    "note": "Startpos matches through depth 8. Kiwipete matches through depth 5; at depth 6 Blood is 224117 vs 224114 with identical score/PV. Hashes match. Gap remains with TT stores disabled. C++ and Rust match each other."
+  },
+  "match_time_control": "5+0.05",
+  "match_note": "Elo is a logistic transform of WDL at 5+0.05 against Stockfish UCI_Elo. Not FIDE. Not CCRL. Book is 8moves_v3.pgn from official-stockfish/books, colours reversed. Old 0.8+0.08 games in some PGN files are excluded. Blood scored 52.5% vs UCI_Elo 2200 (200 games, +17\u00b151). That is a toss-up at this calibration, not a rating."
 }

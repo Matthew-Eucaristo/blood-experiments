@@ -93,7 +93,7 @@ pub fn sq_rank(sq: u64) -> u64 {
     sq >> 3
 }
 
-@inline
+@inline(always)
 pub fn pop_lsb(b: u64) -> (u64, u64) {
     (std.u64.trailing_zeros(b), std.u64.clear_lowest(b))
 }
@@ -103,7 +103,7 @@ pub fn lsb(b: u64) -> u64 {
     std.u64.trailing_zeros(b)
 }
 
-@inline
+@inline(always)
 pub fn pack_move(from: u64, to: u64, kind: u16) -> u16 {
     from.to_u16() | (to.to_u16() << 6) | (kind << 12)
 }
@@ -123,10 +123,12 @@ pub fn move_kind(m: u16) -> u16 {
     m >> 12
 }
 
+@inline(always)
 pub fn kind_is_promo(k: u16) -> bool {
     k >= KIND_N
 }
 
+@inline(always)
 pub fn kind_is_capture(k: u16) -> bool {
     k == KIND_CAPTURE || k == KIND_EP || k == KIND_NC || k == KIND_BC || k == KIND_RC || k == KIND_QC
 }
@@ -152,6 +154,7 @@ pub fn MoveList.new() -> MoveList {
     MoveList { m: [0; 256], n: 0 }
 }
 
+@inline(always)
 pub fn MoveList.push(mut list: MoveList, mv: u16) {
     if list.n < MAX_MOVES {
         list.m[list.n] = mv

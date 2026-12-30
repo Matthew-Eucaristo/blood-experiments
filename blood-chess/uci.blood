@@ -21,6 +21,7 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     let job_mu = std.sync.Shared.new_mutex(GoJob {
         board: b,
         limits: SearchLimits { depth: 1, nodes: 0, movetime_ms: 0, time_ms: 0, inc_ms: 0, infinite: false },
+        tt: TT.new(16),
         hash_mb: 16,
     })
     scope {
@@ -74,15 +75,39 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
             continue
         }
         if text == "isready" {
+            std.sync.Shared.with_mutex(job_mu, { j =>
+                let msg = "info string hash_entries "
+                std.text.push_u64(mut msg, TT.entries(j.tt))
+                uci_print(msg)
+                let h = "info string hash "
+                std.text.push_u64(mut h, j.board.hash)
+                uci_print(h)
+            })
             uci_print("readyok")
             continue
         }
         if text == "ucinewgame" {
+            std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+            if have_search {
+                let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => {
+                    have_search = false
+                    continue
+                } }
+                std.tasks.Task.join_ok(move tsk)
+                have_search = false
+            }
             b = Board.startpos(t)
+            std.sync.Shared.with_mutex(job_mu, { mut j =>
+                j.board = b
+                TT.clear(mut j.tt)
+            })
             continue
         }
         if text.starts_with("position") {
             b = apply_position(text, t) ?? b
+            std.sync.Shared.with_mutex(job_mu, { mut j =>
+                j.board = b
+            })
             continue
         }
         if text.starts_with("go") {
@@ -103,25 +128,26 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
                 std.sync.Shared.with_mutex(job_mu, { mut j =>
                     j.board = b
                     j.limits = parsed.1
-                    j.hash_mb = hash_mb
                 })
                 tasks.push_linear(fork {
                     let st = stop.share()
                     let ts = tables_s.share()
                     let js = job_mu.share()
-                    let t_local = std.sync.Shared.with(ts, { x => x.clone() })
-                    let job = std.sync.Shared.with_mutex(js, { j => j })
+                    std.sync.Shared.with(ts, { t_local =>
+                        std.sync.Shared.with_mutex(js, { mut j =>
+                            let bb = j.board
+                            let res = search_root(mut bb, t_local, mut j.tt, j.limits, st)
+                            let bm = "bestmove "
+                            if res.best == 0 {
+                                bm.push("0000")
+                            } else {
+                                bm.push(move_uci(res.best))
+                            }
+                            uci_print(bm)
+                        })
+                    })
                     std.sync.Shared.release(move ts)
                     std.sync.Shared.release_mutex(move js)
-                    let bb = job.board
-                    let res = search_root(mut bb, t_local, job.limits, job.hash_mb, st)
-                    let bm = "bestmove "
-                    if res.best == 0 {
-                        bm.push("0000")
-                    } else {
-                        bm.push(move_uci(res.best))
-                    }
-                    uci_print(bm)
                     std.sync.Shared.release_atomic(move st)
                 })
                 have_search = true
@@ -133,7 +159,23 @@ pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
             continue
         }
         if text.starts_with("setoption") {
-            hash_mb = parse_hash_option(text, hash_mb)
+            let v = parse_hash_option(text, hash_mb)
+            if v != hash_mb {
+                std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+                if have_search {
+                    let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => {
+                        have_search = false
+                        continue
+                    } }
+                    std.tasks.Task.join_ok(move tsk)
+                    have_search = false
+                }
+                hash_mb = v
+                std.sync.Shared.with_mutex(job_mu, { mut j =>
+                    j.tt = TT.new(v)
+                    j.hash_mb = v
+                })
+            }
             continue
         }
         if text == "bench" || text.starts_with("bench ") {
@@ -344,7 +386,8 @@ fn run_bench(t: Tables) needs { std.sys.Stdio } {
             inc_ms: 0,
             infinite: false,
         }
-        let res = search_root(mut parsed, t, limits, 16, flag)
+        let mut_tt = TT.new(16)
+        let res = search_root(mut parsed, t, mut mut_tt, limits, flag)
         total += res.nodes
         i += 1
     }

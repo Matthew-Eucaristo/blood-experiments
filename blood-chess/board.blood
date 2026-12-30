@@ -1,5 +1,7 @@
 namespace blood_chess
 
+@inline(always)
+@overflow(wrap)
 pub fn Board.place(mut b: Board, t: Tables, sq: u64, piece: u8) {
     if piece == EMPTY {
         return
@@ -17,6 +19,8 @@ pub fn Board.place(mut b: Board, t: Tables, sq: u64, piece: u8) {
     b.hash ^= zob_piece(t, piece, sq)
 }
 
+@inline(always)
+@overflow(wrap)
 pub fn Board.clear_sq(mut b: Board, t: Tables, sq: u64) -> u8 {
     let piece = b.mailbox[sq]
     if piece == EMPTY {
@@ -33,6 +37,8 @@ pub fn Board.clear_sq(mut b: Board, t: Tables, sq: u64) -> u8 {
     piece
 }
 
+@inline(always)
+@overflow(wrap)
 pub fn Board.hash_extras(b: Board, t: Tables) -> u64 {
     let h = t.zob_castle[b.castle.to_u64()]
     if b.ep != EP_NONE {
@@ -309,6 +315,8 @@ pub const CASTLE_MASK: [u8; 64] = [
     0xF7, 0xFF, 0xFF, 0xFF, 0xF3, 0xFF, 0xFF, 0xFB,
 ]
 
+@inline
+@overflow(wrap)
 pub fn Board.square_attacked(b: Board, t: Tables, sq: u64, by: u8) -> bool {
     let them_pawns = b.bb[bb_index(by, PAWN)]
     if (them_pawns & pawn_attacks_sq(t, sq, other(by))) != 0 {
@@ -332,10 +340,13 @@ pub fn Board.square_attacked(b: Board, t: Tables, sq: u64, by: u8) -> bool {
     false
 }
 
+@inline
+@overflow(wrap)
 pub fn Board.in_check(b: Board, t: Tables) -> bool {
     Board.square_attacked(b, t, b.king[b.side.to_u64()].to_u64(), other(b.side))
 }
 
+@overflow(wrap)
 pub fn Board.make(mut b: Board, t: Tables, mv: u16) -> Undo {
     let from = move_from(mv)
     let to = move_to(mv)
@@ -404,6 +415,7 @@ pub fn Board.make(mut b: Board, t: Tables, mv: u16) -> Undo {
     undo
 }
 
+@overflow(wrap)
 pub fn Board.unmake(mut b: Board, t: Tables, mv: u16, undo: Undo) {
     let from = move_from(mv)
     let to = move_to(mv)

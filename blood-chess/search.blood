@@ -18,10 +18,10 @@ pub struct SearchResult {
     pub depth: u64,
 }
 
-@derive(Copy)
 pub struct GoJob {
     pub board: Board,
     pub limits: SearchLimits,
+    pub tt: TT,
     pub hash_mb: u64,
 }
 
@@ -80,18 +80,21 @@ fn flag_stopped(flag: Shared<Atomic<bool>>) -> bool {
 }
 
 fn Search.time_up(mut s: Search, flag: Shared<Atomic<bool>>) -> bool {
-    if s.stop || flag_stopped(flag) {
-        s.stop = true
+    if s.stop {
         return true
     }
     if s.node_limit > 0 && s.nodes >= s.node_limit {
         s.stop = true
         return true
     }
-    if s.limit_ns == 0 {
+    if (s.nodes & 2047) != 0 {
         return false
     }
-    if (s.nodes & 2047) != 0 {
+    if flag_stopped(flag) {
+        s.stop = true
+        return true
+    }
+    if s.limit_ns == 0 {
         return false
     }
     if std.perf.now_ns() >= s.limit_ns {
@@ -121,6 +124,7 @@ fn mvv_lva(b: Board, mv: u16) -> i32 {
     victim * 10 - av + promo
 }
 
+@inline
 fn score_move(b: Board, mv: u16, tt_mv: u16, s: Search) -> i32 {
     if mv == tt_mv && mv != 0 {
         return 1000000
@@ -155,6 +159,7 @@ fn pick_move(b: Board, mut list: MoveList, start: u64, tt_mv: u16, s: Search) ->
     mv
 }
 
+@inline
 fn mate_score(ply: u64, score: i32) -> i32 {
     if score > MATE_IN_MAX {
         score - ply.to_i32()
@@ -369,8 +374,7 @@ fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha
     best_sc
 }
 
-pub fn search_root(mut b: Board, t: Tables, limits: SearchLimits, hash_mb: u64, flag: Shared<Atomic<bool>>) -> SearchResult needs { std.sys.Stdio } {
-    let mut_tt = TT.new(hash_mb)
+pub fn search_root(mut b: Board, t: Tables, mut mut_tt: TT, limits: SearchLimits, flag: Shared<Atomic<bool>>) -> SearchResult needs { std.sys.Stdio } {
     let s = Search.new(limits, b.hash)
     let max_d = if limits.depth == 0 { 64 } else { limits.depth }
     let best: u16 = 0

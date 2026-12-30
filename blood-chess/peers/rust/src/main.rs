@@ -2,7 +2,7 @@
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -33,6 +33,140 @@ const KIND_NC: u16 = 9;
 const KIND_BC: u16 = 10;
 const KIND_RC: u16 = 11;
 const KIND_QC: u16 = 12;
+const ROOK_MAGIC: [u64; 64] = [
+    0x0080008040002010,
+    0x0180200140008032,
+    0x0880100220008881,
+    0x0480040801100080,
+    0x0480040102800800,
+    0x5200010402001008,
+    0x9280010012000080,
+    0x08800140ba800100,
+    0x0074800026804000,
+    0x2048401000402000,
+    0x0002801000802001,
+    0x00020010200c4200,
+    0x0009001100080005,
+    0x0200800400800200,
+    0x4004009002214408,
+    0x400100004e228300,
+    0x1100228000400380,
+    0x007001c000200240,
+    0x0020048020100480,
+    0x0008210010000900,
+    0x4008008004008008,
+    0x1082008004000280,
+    0x4224040001484210,
+    0x0004020000412084,
+    0x0040400080208004,
+    0x0440200880400081,
+    0x1081001100402000,
+    0x8901000900100020,
+    0x0988001100090500,
+    0x2022000200040810,
+    0x0804280400025081,
+    0x0160050200044094,
+    0x1000400082800024,
+    0x6020201000c00040,
+    0x0810002400200800,
+    0x4100250009001000,
+    0x0818000880800402,
+    0x0900800200800400,
+    0x000a100224008801,
+    0x8900040846000081,
+    0x0480008140018028,
+    0x0840004100810022,
+    0x00c0200011010040,
+    0x23d0000800828010,
+    0x50020020100a0004,
+    0x1440401004080120,
+    0x0021000200010004,
+    0x4011035902820014,
+    0x2010800040002080,
+    0x0004211048820200,
+    0x0200801000200880,
+    0x8281782500100100,
+    0x0402002010048a00,
+    0x4422020080040080,
+    0x0a000802a1100400,
+    0x10f000804c090a00,
+    0x00428200410015a2,
+    0x2000241201024082,
+    0x0802a0100a014082,
+    0x1000100020080501,
+    0x010b001048000403,
+    0x000200283023040a,
+    0x0100215000880204,
+    0x40080402854110a2,
+];
+
+const BISHOP_MAGIC: [u64; 64] = [
+    0x4010c20220420202,
+    0x020d210a04150101,
+    0x0441110921021202,
+    0x0204040086080222,
+    0x0446161000819a00,
+    0x0401046004006000,
+    0x0801010120200020,
+    0x8400802908201408,
+    0x10000a6004040040,
+    0x4000108400808208,
+    0x0000448404004208,
+    0x040008c200300000,
+    0x0420811040200010,
+    0xc08028282410020c,
+    0x0000008410021000,
+    0x240c8d0241308800,
+    0x4020001044012801,
+    0x4044140810040451,
+    0x0808004400440008,
+    0x4080800802004100,
+    0x0102100401040280,
+    0x0400408e02422020,
+    0x4000881108011040,
+    0x01008222004d4800,
+    0x1818200004609284,
+    0x1004040021010400,
+    0xa403480004080a30,
+    0x000100418c040002,
+    0x8400840008802008,
+    0xb0010e0063080100,
+    0x080208801c00b820,
+    0x000a002800440220,
+    0x2010048408101020,
+    0x0008111101082200,
+    0x1000403001020400,
+    0x0000042008240100,
+    0x2440004100401100,
+    0x2004a40100019000,
+    0x02024a4c00044404,
+    0x0001040080102225,
+    0x0014108405081020,
+    0x80120110020988c0,
+    0x0801016901003000,
+    0x0000004200800800,
+    0x0000012012000100,
+    0x0044009002102500,
+    0x0010040120500400,
+    0x0202008106021108,
+    0x0886009088090002,
+    0x0000421090090001,
+    0x0008210241300000,
+    0x0103800084042228,
+    0x4000022830a4104a,
+    0x0080401022908008,
+    0x0040024202020540,
+    0x0028029812082040,
+    0x0008450041104050,
+    0x0008342101101000,
+    0x080420042c020803,
+    0xa0000040520a0200,
+    0x18001004306a0220,
+    0xc000000810108080,
+    0x420020041020c900,
+    0x0004045004002080,
+];
+
 const A_FILE: u64 = 0x0101010101010101;
 const H_FILE: u64 = 0x8080808080808080;
 const RANK_2: u64 = 0x000000000000FF00;
@@ -124,11 +258,11 @@ fn move_to(m: u16) -> u64 {
 fn move_kind(m: u16) -> u16 {
     m >> 12
 }
-#[inline]
+#[inline(always)]
 fn kind_is_promo(k: u16) -> bool {
     k >= KIND_N
 }
-#[inline]
+#[inline(always)]
 fn kind_is_capture(k: u16) -> bool {
     k == KIND_CAPTURE || k == KIND_EP || k == KIND_NC || k == KIND_BC || k == KIND_RC || k == KIND_QC
 }
@@ -323,6 +457,7 @@ fn magic_index(occ: u64, magic: u64, shift: u8) -> u64 {
     occ.wrapping_mul(magic) >> shift
 }
 
+#[allow(dead_code)]
 fn find_magic(rng: &mut Rng64, sq: u64, mask: u64, bishop: bool) -> u64 {
     let bits = popc(mask) as u32;
     let n = 1u64 << bits;
@@ -376,10 +511,38 @@ struct Tables {
     bishop_off: [u32; 64],
     rook_att: Vec<u64>,
     bishop_att: Vec<u64>,
+    passed: [u64; 128],
+    adj_file: [u64; 8],
     zob_piece: [u64; 768],
     zob_castle: [u64; 16],
     zob_ep: [u64; 8],
     zob_side: u64,
+}
+
+fn passed_mask_of(sq: u64, color: u8) -> u64 {
+    let file = sq_file(sq);
+    let mut mask = A_FILE << file;
+    if file > 0 {
+        mask |= A_FILE << (file - 1);
+    }
+    if file < 7 {
+        mask |= A_FILE << (file + 1);
+    }
+    let mut ahead = 0u64;
+    if color == WHITE {
+        let mut i = sq_rank(sq) + 1;
+        while i < 8 {
+            ahead |= 0xFFu64 << (i * 8);
+            i += 1;
+        }
+    } else {
+        let mut i = 0u64;
+        while i < sq_rank(sq) {
+            ahead |= 0xFFu64 << (i * 8);
+            i += 1;
+        }
+    }
+    mask & ahead
 }
 
 fn make_tables() -> Tables {
@@ -397,6 +560,8 @@ fn make_tables() -> Tables {
         bishop_off: [0; 64],
         rook_att: Vec::new(),
         bishop_att: Vec::new(),
+        passed: [0; 128],
+        adj_file: [0; 8],
         zob_piece: [0; 768],
         zob_castle: [0; 16],
         zob_ep: [0; 8],
@@ -411,13 +576,25 @@ fn make_tables() -> Tables {
             ray_mask(sq, 1, 0) | ray_mask(sq, -1, 0) | ray_mask(sq, 0, 1) | ray_mask(sq, 0, -1);
         t.bishop_mask[sq as usize] =
             ray_mask(sq, 1, 1) | ray_mask(sq, 1, -1) | ray_mask(sq, -1, 1) | ray_mask(sq, -1, -1);
+        t.passed[sq as usize] = passed_mask_of(sq, WHITE);
+        t.passed[64 + sq as usize] = passed_mask_of(sq, BLACK);
+    }
+    for f in 0..8u64 {
+        let mut adj = 0u64;
+        if f > 0 {
+            adj |= A_FILE << (f - 1);
+        }
+        if f < 7 {
+            adj |= A_FILE << (f + 1);
+        }
+        t.adj_file[f as usize] = adj;
     }
     let mut rng = Rng64::new(0xC0FFEE_F00D_BEEF);
     for sq in 0..64u64 {
         let rm = t.rook_mask[sq as usize];
         let rbits = popc(rm) as u32;
         t.rook_shift[sq as usize] = (64 - rbits) as u8;
-        t.rook_magic[sq as usize] = find_magic(&mut rng, sq, rm, false);
+        t.rook_magic[sq as usize] = ROOK_MAGIC[sq as usize];
         t.rook_off[sq as usize] = t.rook_att.len() as u32;
         let rn = 1u64 << rbits;
         t.rook_att.resize(t.rook_att.len() + rn as usize, 0);
@@ -430,7 +607,7 @@ fn make_tables() -> Tables {
         let bm = t.bishop_mask[sq as usize];
         let bbits = popc(bm) as u32;
         t.bishop_shift[sq as usize] = (64 - bbits) as u8;
-        t.bishop_magic[sq as usize] = find_magic(&mut rng, sq, bm, true);
+        t.bishop_magic[sq as usize] = BISHOP_MAGIC[sq as usize];
         t.bishop_off[sq as usize] = t.bishop_att.len() as u32;
         let bn = 1u64 << bbits;
         t.bishop_att.resize(t.bishop_att.len() + bn as usize, 0);
@@ -454,14 +631,14 @@ fn make_tables() -> Tables {
     t
 }
 
-#[inline]
+#[inline(always)]
 fn rook_attacks(t: &Tables, sq: u64, occ: u64) -> u64 {
     let mask = t.rook_mask[sq as usize];
     let idx = t.rook_off[sq as usize] as u64
         + magic_index(occ & mask, t.rook_magic[sq as usize], t.rook_shift[sq as usize]);
     t.rook_att[idx as usize]
 }
-#[inline]
+#[inline(always)]
 fn bishop_attacks(t: &Tables, sq: u64, occ: u64) -> u64 {
     let mask = t.bishop_mask[sq as usize];
     let idx = t.bishop_off[sq as usize] as u64
@@ -1173,45 +1350,18 @@ fn phase_of(b: &Board) -> i32 {
         p
     }
 }
-fn isolated(pawns: u64, file: u64) -> bool {
-    let mut adj = 0u64;
-    if file > 0 {
-        adj |= A_FILE << (file - 1);
-    }
-    if file < 7 {
-        adj |= A_FILE << (file + 1);
-    }
-    pawns & adj == 0
+fn isolated(pawns: u64, t: &Tables, file: u64) -> bool {
+    pawns & t.adj_file[file as usize] == 0
 }
-fn passed(enemy: u64, sq: u64, color: u8) -> bool {
-    let file = sq_file(sq);
-    let mut mask = A_FILE << file;
-    if file > 0 {
-        mask |= A_FILE << (file - 1);
-    }
-    if file < 7 {
-        mask |= A_FILE << (file + 1);
-    }
-    let mut ahead = 0u64;
-    if color == WHITE {
-        let mut i = sq_rank(sq) + 1;
-        while i < 8 {
-            ahead |= 0xFFu64 << (i * 8);
-            i += 1;
-        }
-    } else {
-        let mut i = 0u64;
-        while i < sq_rank(sq) {
-            ahead |= 0xFFu64 << (i * 8);
-            i += 1;
-        }
-    }
-    enemy & mask & ahead == 0
+fn passed(enemy: u64, t: &Tables, sq: u64, color: u8) -> bool {
+    enemy & t.passed[color as usize * 64 + sq as usize] == 0
 }
 
 fn eval_side(b: &Board, t: &Tables, color: u8) -> (i32, i32) {
     let mut mg = 0i32;
     let mut eg = 0i32;
+    let ours_pawns = b.bb[bb_index(color, PAWN)];
+    let theirs_pawns = b.bb[bb_index(other(color), PAWN)];
     for pt in 0..6u8 {
         let mut bits = b.bb[bb_index(color, pt)];
         while bits != 0 {
@@ -1223,18 +1373,16 @@ fn eval_side(b: &Board, t: &Tables, color: u8) -> (i32, i32) {
             mg += PST_MG[idx];
             eg += PST_EG[idx];
             if pt == PAWN {
-                let ours = b.bb[bb_index(color, PAWN)];
-                let theirs = b.bb[bb_index(other(color), PAWN)];
                 let f = sq_file(sq);
-                if isolated(ours, f) {
+                if isolated(ours_pawns, t, f) {
                     mg -= 12;
                     eg -= 18;
                 }
-                if ours & (A_FILE << f) & (sq_bb(sq).wrapping_sub(1)) != 0 {
+                if ours_pawns & (A_FILE << f) & (sq_bb(sq).wrapping_sub(1)) != 0 {
                     mg -= 8;
                     eg -= 12;
                 }
-                if passed(theirs, sq, color) {
+                if passed(theirs_pawns, t, sq, color) {
                     let rr = if color == WHITE {
                         sq_rank(sq)
                     } else {
@@ -1245,11 +1393,28 @@ fn eval_side(b: &Board, t: &Tables, color: u8) -> (i32, i32) {
                 }
             } else if pt == KING {
                 let shield = if color == WHITE {
-                    popc(b.bb[bb_index(WHITE, PAWN)] & t.king[sq as usize] & RANK_2)
+                    popc(ours_pawns & t.king[sq as usize] & RANK_2)
                 } else {
-                    popc(b.bb[bb_index(BLACK, PAWN)] & t.king[sq as usize] & RANK_7)
+                    popc(ours_pawns & t.king[sq as usize] & RANK_7)
                 };
                 mg += shield * 8;
+                if ours_pawns & (A_FILE << sq_file(sq)) == 0 {
+                    mg -= 16;
+                }
+                let mut eq = b.bb[bb_index(other(color), QUEEN)];
+                while eq != 0 {
+                    let qsq = pop_lsb(&mut eq);
+                    let mut df = sq_file(sq) as i64 - sq_file(qsq) as i64;
+                    let mut dr = sq_rank(sq) as i64 - sq_rank(qsq) as i64;
+                    if df < 0 {
+                        df = -df;
+                    }
+                    if dr < 0 {
+                        dr = -dr;
+                    }
+                    let cheb = if df > dr { df } else { dr };
+                    mg -= ((7 - cheb) * 4) as i32;
+                }
             } else {
                 let att = if pt == KNIGHT {
                     t.knight[sq as usize]
@@ -1265,6 +1430,10 @@ fn eval_side(b: &Board, t: &Tables, color: u8) -> (i32, i32) {
                 eg += mob;
             }
         }
+    }
+    if popc(b.bb[bb_index(color, BISHOP)]) >= 2 {
+        mg += 28;
+        eg += 42;
     }
     (mg, eg)
 }
@@ -1353,6 +1522,20 @@ impl TT {
             mask: p - 1,
         }
     }
+    fn clear(&mut self) {
+        for e in self.entries.iter_mut() {
+            *e = TTEntry {
+                key: 0,
+                mv: 0,
+                score: 0,
+                depth: 0,
+                flag: 0,
+            };
+        }
+    }
+    fn size(&self) -> u64 {
+        self.mask + 1
+    }
     fn probe(&self, key: u64) -> TTEntry {
         self.entries[(key & self.mask) as usize]
     }
@@ -1435,18 +1618,21 @@ fn make_search(limits: SearchLimits, hash: u64) -> Search {
 }
 
 fn time_up(s: &mut Search, flag: &AtomicBool) -> bool {
-    if s.stop || flag.load(Ordering::Relaxed) {
-        s.stop = true;
+    if s.stop {
         return true;
     }
     if s.node_limit > 0 && s.nodes >= s.node_limit {
         s.stop = true;
         return true;
     }
-    if s.limit_ms == 0 {
+    if s.nodes & 2047 != 0 {
         return false;
     }
-    if s.nodes & 2047 != 0 {
+    if flag.load(Ordering::Relaxed) {
+        s.stop = true;
+        return true;
+    }
+    if s.limit_ms == 0 {
         return false;
     }
     if s.start.elapsed().as_millis() as u64 >= s.limit_ms {
@@ -1750,11 +1936,10 @@ fn search_root(
     b: &mut Board,
     t: &Tables,
     limits: SearchLimits,
-    hash_mb: u64,
+    tt: &mut TT,
     flag: &AtomicBool,
     print_info: bool,
 ) -> SearchResult {
-    let mut tt = TT::new(hash_mb);
     let mut s = make_search(limits, b.hash);
     let max_d = if limits.depth == 0 { 64 } else { limits.depth };
     let mut list = MoveList::new();
@@ -1775,7 +1960,7 @@ fn search_root(
             s.stop = true;
             break;
         }
-        let sc = search(b, t, &mut s, &mut tt, d as i32, -MATE, MATE, true, flag);
+        let sc = search(b, t, &mut s, tt, d as i32, -MATE, MATE, true, flag);
         if s.stop && d > 1 {
             break;
         }
@@ -1927,6 +2112,7 @@ fn run_bench(t: &Tables) {
     ];
     let mut total = 0u64;
     let t0 = Instant::now();
+    let mut tt = TT::new(16);
     for fen in fens {
         let mut b = parse_fen(fen, t).unwrap_or_else(|| startpos(t));
         let lim = SearchLimits {
@@ -1937,7 +2123,8 @@ fn run_bench(t: &Tables) {
             inc_ms: 0,
             infinite: false,
         };
-        let res = search_root(&mut b, t, lim, 16, &flag, false);
+        tt.clear();
+        let res = search_root(&mut b, t, lim, &mut tt, &flag, false);
         total += res.nodes;
     }
     let ms = t0.elapsed().as_millis().max(1) as u64;
@@ -1948,6 +2135,7 @@ fn run_bench(t: &Tables) {
 fn uci_loop(t: Arc<Tables>) {
     let mut b = startpos(&t);
     let mut hash_mb = 16u64;
+    let tt = Arc::new(Mutex::new(TT::new(16)));
     let stop = Arc::new(AtomicBool::new(false));
     let mut handle: Option<thread::JoinHandle<()>> = None;
     let stdin = io::stdin();
@@ -1971,11 +2159,19 @@ fn uci_loop(t: Arc<Tables>) {
             continue;
         }
         if line == "isready" {
+            let n = tt.lock().unwrap().size();
+            println!("info string hash_entries {n}");
+            println!("info string hash {}", b.hash);
             println!("readyok");
             continue;
         }
         if line == "ucinewgame" {
+            stop.store(true, Ordering::Relaxed);
+            if let Some(h) = handle.take() {
+                let _ = h.join();
+            }
             b = startpos(&t);
+            tt.lock().unwrap().clear();
             continue;
         }
         if line.starts_with("position") {
@@ -1996,11 +2192,12 @@ fn uci_loop(t: Arc<Tables>) {
             } else {
                 let mut bb = b;
                 let lim = parsed.1;
-                let hm = hash_mb;
                 let st = stop.clone();
                 let ts = t.clone();
+                let tts = tt.clone();
                 handle = Some(thread::spawn(move || {
-                    let res = search_root(&mut bb, &ts, lim, hm, &st, true);
+                    let mut guard = tts.lock().unwrap();
+                    let res = search_root(&mut bb, &ts, lim, &mut guard, &st, true);
                     let mv = if res.best == 0 {
                         "0000".to_string()
                     } else {
@@ -2025,7 +2222,14 @@ fn uci_loop(t: Arc<Tables>) {
                 if v > 1024 {
                     v = 1024;
                 }
-                hash_mb = v;
+                if v != hash_mb {
+                    stop.store(true, Ordering::Relaxed);
+                    if let Some(h) = handle.take() {
+                        let _ = h.join();
+                    }
+                    hash_mb = v;
+                    *tt.lock().unwrap() = TT::new(v);
+                }
             }
             continue;
         }
@@ -2071,7 +2275,8 @@ fn main() {
             infinite: false,
         };
         let flag = AtomicBool::new(false);
-        let res = search_root(&mut b, &t, lim, 16, &flag, true);
+        let mut tt = TT::new(16);
+        let res = search_root(&mut b, &t, lim, &mut tt, &flag, true);
         println!("bestmove {} nodes {}", move_uci(res.best), res.nodes);
         return;
     }

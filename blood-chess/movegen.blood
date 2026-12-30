@@ -133,6 +133,8 @@ fn gen_pawns(b: Board, mut list: MoveList, us: u8, them_occ: u64, empty: u64) {
     }
 }
 
+@inline
+@overflow(wrap)
 fn gen_from_map(mut list: MoveList, from: u64, targets: u64, them_occ: u64) {
     let bits = targets
     while bits != 0 {
@@ -143,6 +145,7 @@ fn gen_from_map(mut list: MoveList, from: u64, targets: u64, them_occ: u64) {
     }
 }
 
+@overflow(wrap)
 fn gen_castles(b: Board, t: Tables, mut list: MoveList, us: u8) {
     if Board.square_attacked(b, t, b.king[us.to_u64()].to_u64(), other(us)) {
         return
@@ -172,6 +175,7 @@ fn gen_castles(b: Board, t: Tables, mut list: MoveList, us: u8) {
     }
 }
 
+@overflow(wrap)
 pub fn gen_pseudo(b: Board, t: Tables, mut list: MoveList) {
     let us = b.side
     let them = other(us)
@@ -208,6 +212,7 @@ pub fn gen_pseudo(b: Board, t: Tables, mut list: MoveList) {
     gen_castles(b, t, mut list, us)
 }
 
+@overflow(wrap)
 pub fn gen_captures(b: Board, t: Tables, mut list: MoveList) {
     let us = b.side
     let them = other(us)
@@ -241,6 +246,7 @@ pub fn gen_captures(b: Board, t: Tables, mut list: MoveList) {
     gen_from_map(mut list, ks, t.king[ks] & them_occ, them_occ)
 }
 
+@overflow(wrap)
 pub fn is_legal_move(mut b: Board, t: Tables, mv: u16) -> bool {
     let us = b.side
     let them = other(us)
@@ -255,6 +261,7 @@ pub fn is_legal_move(mut b: Board, t: Tables, mv: u16) -> bool {
     ok
 }
 
+@overflow(wrap)
 pub fn gen_legal(mut b: Board, t: Tables, mut list: MoveList) {
     let raw = MoveList.new()
     gen_pseudo(b, t, mut raw)

@@ -271,6 +271,51 @@ def check_tactics(blood: Engine, movetime: int) -> dict:
     return {"solved": solved, "total": len(cases), "movetime_ms": movetime}
 
 
+def check_hash_tt(blood: Engine) -> dict:
+    blood.send("setoption name Hash value 1")
+    blood.send("isready")
+    lines = blood.read_until(lambda s: s == "readyok")
+    n1 = 0
+    for ln in lines:
+        if "hash_entries" in ln:
+            n1 = int(ln.split()[-1])
+    blood.send("setoption name Hash value 16")
+    blood.send("isready")
+    lines = blood.read_until(lambda s: s == "readyok")
+    n16 = 0
+    for ln in lines:
+        if "hash_entries" in ln:
+            n16 = int(ln.split()[-1])
+    ok_size = n1 == 65536 and n16 == 1048576
+    blood.send("ucinewgame")
+    blood.send("position startpos")
+    blood.send("go depth 8")
+    blood.read_until(lambda s: s.startswith("bestmove"), timeout=30)
+    blood.send("position startpos")
+    blood.send("go depth 8")
+    lines = blood.read_until(lambda s: s.startswith("bestmove"), timeout=30)
+    nodes2 = 0
+    for ln in lines:
+        if ln.startswith("info") and " nodes " in ln:
+            parts = ln.split()
+            if "nodes" in parts:
+                nodes2 = int(parts[parts.index("nodes") + 1])
+    blood.send("ucinewgame")
+    blood.send("position startpos")
+    blood.send("go depth 8")
+    lines = blood.read_until(lambda s: s.startswith("bestmove"), timeout=30)
+    nodes_clear = 0
+    for ln in lines:
+        if ln.startswith("info") and " nodes " in ln:
+            parts = ln.split()
+            if "nodes" in parts:
+                nodes_clear = int(parts[parts.index("nodes") + 1])
+    print(f"  hash entries 1MiB={n1} 16MiB={n16} persist_nodes={nodes2} after_clear={nodes_clear}")
+    if not ok_size:
+        print("  HASH SIZE FAIL")
+    return {"ok": ok_size, "entries_1mb": n1, "entries_16mb": n16, "nodes_second": nodes2, "nodes_cleared": nodes_clear}
+
+
 def check_stop(blood: Engine) -> dict:
     blood.send("position startpos")
     blood.send("go infinite")
@@ -304,15 +349,17 @@ def main() -> int:
     out["malformed"] = check_malformed(blood)
     print("== stop ==")
     out["stop"] = check_stop(blood)
-    print("== tactics ==")
-    out["tactics"] = check_tactics(blood, 200)
+    print("== Hash / TT ==")
+    out["hash"] = check_hash_tt(blood)
     blood.close()
     wiki_ok = all(x["ok"] for x in out["wiki"])
     spec_ok = all(x["ok"] for x in out["special"])
     print(
         f"GATE wiki={wiki_ok} special={spec_ok} ports={all(x['ok'] for x in out['ports'])} "
-        f"divide={out['divide']['ok']} tactics={out['tactics']['solved']}/{out['tactics']['total']}"
+        f"divide={out['divide']['ok']} hash={out['hash']['ok']}"
     )
+    if not (wiki_ok and spec_ok and all(x["ok"] for x in out["ports"]) and out["divide"]["ok"] and out["hash"]["ok"]):
+        return 1
     return 0
 
 

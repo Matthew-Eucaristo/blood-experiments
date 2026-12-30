@@ -57,3 +57,7 @@ pub fn TT.clear(mut tt: TT) {
         i += 1
     }
 }
+
+pub fn TT.entries(tt: TT) -> u64 {
+    tt.mask + 1
+}

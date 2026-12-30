@@ -109,6 +109,8 @@ pub const PST_EG: [i32; 384] = [
     -50, -30, -30, -30, -30, -30, -30, -50,
 ]
 
+@inline(always)
+@overflow(wrap)
 pub fn rel_sq(sq: u64, color: u8) -> u64 {
     if color == WHITE {
         sq ^ 56
@@ -117,6 +119,7 @@ pub fn rel_sq(sq: u64, color: u8) -> u64 {
     }
 }
 
+@overflow(wrap)
 pub fn phase_of(b: Board) -> i32 {
     let n = std.u64.popcount(b.bb[bb_index(WHITE, KNIGHT)] | b.bb[bb_index(BLACK, KNIGHT)]).to_i32()
     let bi = std.u64.popcount(b.bb[bb_index(WHITE, BISHOP)] | b.bb[bb_index(BLACK, BISHOP)]).to_i32()
@@ -126,48 +129,21 @@ pub fn phase_of(b: Board) -> i32 {
     if p > 24 { 24 } else { p }
 }
 
-pub fn isolated(pawns: u64, file: u64) -> bool {
-    let adj: u64 = 0
-    if file > 0 {
-        adj |= A_FILE << (file - 1)
-    }
-    if file < 7 {
-        adj |= A_FILE << (file + 1)
-    }
-    (pawns & adj) == 0
+pub fn isolated(pawns: u64, t: Tables, file: u64) -> bool {
+    (pawns & t.adj_file[file]) == 0
+}
+
+pub fn passed(enemy: u64, t: Tables, sq: u64, color: u8) -> bool {
+    (enemy & t.passed[color.to_u64() * 64 + sq]) == 0
 }
 
 @overflow(wrap)
-pub fn passed(enemy: u64, sq: u64, color: u8) -> bool {
-    let file = sq_file(sq)
-    let mask = A_FILE << file
-    if file > 0 {
-        mask |= A_FILE << (file - 1)
-    }
-    if file < 7 {
-        mask |= A_FILE << (file + 1)
-    }
-    let ahead: u64 = 0
-    if color == WHITE {
-        let i = sq_rank(sq) + 1
-        while i < 8 {
-            ahead |= 0xFFu64 << (i * 8)
-            i += 1
-        }
-    } else {
-        let i: u64 = 0
-        while i < sq_rank(sq) {
-            ahead |= 0xFFu64 << (i * 8)
-            i += 1
-        }
-    }
-    (enemy & mask & ahead) == 0
-}
-
 pub fn eval_side(b: Board, t: Tables, color: u8) -> (i32, i32) {
     let mg: i32 = 0
     let eg: i32 = 0
     let pt: u8 = 0
+    let ours_pawns = b.bb[bb_index(color, PAWN)]
+    let theirs_pawns = b.bb[bb_index(other(color), PAWN)]
     while pt < 6 {
         let mut_bb = b.bb[bb_index(color, pt)]
         let bits = mut_bb
@@ -181,18 +157,16 @@ pub fn eval_side(b: Board, t: Tables, color: u8) -> (i32, i32) {
             mg += PST_MG[idx]
             eg += PST_EG[idx]
             if pt == PAWN {
-                let ours = b.bb[bb_index(color, PAWN)]
-                let theirs = b.bb[bb_index(other(color), PAWN)]
                 let f = sq_file(sq)
-                if isolated(ours, f) {
+                if isolated(ours_pawns, t, f) {
                     mg -= 12
                     eg -= 18
                 }
-                if (ours & (A_FILE << f) & (sq_bb(sq) - 1)) != 0 {
+                if (ours_pawns & (A_FILE << f) & (sq_bb(sq) - 1)) != 0 {
                     mg -= 8
                     eg -= 12
                 }
-                if passed(theirs, sq, color) {
+                if passed(theirs_pawns, t, sq, color) {
                     let rr = if color == WHITE { sq_rank(sq) } else { 7 - sq_rank(sq) }
                     mg += (rr * 8).to_i32()
                     eg += (rr * 14).to_i32()
@@ -201,11 +175,25 @@ pub fn eval_side(b: Board, t: Tables, color: u8) -> (i32, i32) {
                 let shield = 0
                 let ks = sq
                 if color == WHITE {
-                    shield = std.u64.popcount(b.bb[bb_index(WHITE, PAWN)] & t.king[ks] & RANK_2).to_i32()
+                    shield = std.u64.popcount(ours_pawns & t.king[ks] & RANK_2).to_i32()
                 } else {
-                    shield = std.u64.popcount(b.bb[bb_index(BLACK, PAWN)] & t.king[ks] & RANK_7).to_i32()
+                    shield = std.u64.popcount(ours_pawns & t.king[ks] & RANK_7).to_i32()
                 }
                 mg += shield * 8
+                if (ours_pawns & (A_FILE << sq_file(ks))) == 0 {
+                    mg -= 16
+                }
+                let eq = b.bb[bb_index(other(color), QUEEN)]
+                while eq != 0 {
+                    let (qsq, rest) = pop_lsb(eq)
+                    eq = rest
+                    let df = sq_file(ks).to_i64() - sq_file(qsq).to_i64()
+                    let dr = sq_rank(ks).to_i64() - sq_rank(qsq).to_i64()
+                    if df < 0 { df = -df }
+                    if dr < 0 { dr = -dr }
+                    let cheb = if df > dr { df } else { dr }
+                    mg -= ((7 - cheb) * 4).to_i32()
+                }
             } else {
                 let att = if pt == KNIGHT {
                     t.knight[sq]
@@ -223,9 +211,14 @@ pub fn eval_side(b: Board, t: Tables, color: u8) -> (i32, i32) {
         }
         pt += 1
     }
+    if std.u64.popcount(b.bb[bb_index(color, BISHOP)]) >= 2 {
+        mg += 28
+        eg += 42
+    }
     (mg, eg)
 }
 
+@overflow(wrap)
 pub fn eval(b: Board, t: Tables) -> i32 {
     let (wmg, weg) = eval_side(b, t, WHITE)
     let (bmg, beg) = eval_side(b, t, BLACK)

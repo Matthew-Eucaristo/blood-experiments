@@ -1,4 +1,4 @@
-CXX ?= g++
+CXX ?= clang++
 CXXFLAGS ?= -O3 -DNDEBUG -std=c++17 -pthread -Wall -Wextra -march=native
 
 engine: engine.cpp

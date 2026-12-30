@@ -2,282 +2,235 @@
 [Site "?"]
 [Date "2026.12.30"]
 [Round "1"]
+[White "sf2200"]
+[Black "blood-chess"]
+[Result "0-1"]
+[EngineWhiteName "Stockfish 19"]
+[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
+[EngineBlackName "blood-chess 0.1.0"]
+[EngineBlackAuthor "blood-experiments"]
+[GameDuration "00:00:11"]
+[GameStartTime "2026-12-30T19:58:05 +0000"]
+[GameEndTime "2026-12-30T19:58:17 +0000"]
+[PlyCount "89"]
+[Termination "adjudication"]
+[TimeControl "5+0.05"]
+[ECO "E10"]
+[Opening "Indian Defense: Anti-Nimzo-Indian"]
+
+1. d4 {book} e6 {book} 2. c4 {book} Nf6 {book} 3. Nf3 {book} c5 {book}
+4. Nc3 {book} cxd4 {book} 5. Nxd4 {book} Bb4 {book} 6. Bd2 {book} Nc6 {book}
+7. a3 {book} Be7 {book} 8. Bf4 {book} d6 {book} 9. e3 {+0.09/15 0.482s}
+e5 {+0.22/9 0.205s} 10. Nxc6 {-0.09/15 0.198s} bxc6 {+0.20/9 0.199s}
+11. Bg5 {-0.10/16 0.658s} Rb8 {+0.04/8 0.195s} 12. Qc2 {-0.05/12 0.082s}
+h6 {+0.20/9 0.188s} 13. Bh4 {-0.04/16 0.195s} Be6 {+0.01/8 0.185s}
+14. Rd1 {-0.17/14 0.238s} O-O {+0.18/7 0.181s} 15. Bxf6 {0.00/16 0.880s}
+Bxf6 {+0.34/9 0.176s} 16. b4 {-0.48/12 0.147s} Qc7 {+0.62/7 0.172s}
+17. Bd3 {-0.26/11 0.127s} a5 {+0.48/8 0.168s} 18. Rb1 {-0.28/13 0.246s}
+axb4 {+0.60/7 0.164s} 19. axb4 {-0.18/14 0.177s} Ra8 {+0.37/8 0.160s}
+20. h3 {+0.12/11 0.077s} Be7 {+0.51/7 0.157s} 21. Na4 {+0.08/12 0.187s}
+f5 {+0.89/7 0.149s} 22. Be2 {-0.79/13 0.337s} Bf6 {+0.89/7 0.150s}
+23. Nc3 {-0.69/11 0.133s} d5 {+0.92/8 0.147s} 24. b5 {-0.32/12 0.133s}
+dxc4 {+1.39/8 0.143s} 25. b6 {-0.36/14 0.341s} Qf7 {+1.22/7 0.140s}
+26. e4 {-0.29/13 0.259s} Bd8 {+1.06/8 0.137s} 27. b7 {-0.32/13 0.211s}
+Rb8 {+1.06/8 0.134s} 28. Qa2 {-0.23/14 0.295s} fxe4 {+1.71/7 0.129s}
+29. O-O {-0.28/14 0.219s} Bd5 {+1.67/7 0.129s} 30. Qa7 {-0.31/11 0.157s}
+Bg5 {+1.68/8 0.126s} 31. Bg4 {-0.38/10 0.060s} Bd2 {+2.28/8 0.122s}
+32. Bc8 {-0.43/10 0.053s} Rbxc8 {+2.63/8 0.121s} 33. Nxd5 {-1.55/11 0.051s}
+cxd5 {+2.80/9 0.119s} 34. bxc8=N {-1.19/12 0.172s} Rxc8 {+2.50/10 0.117s}
+35. Qa2 {-1.19/10 0.031s} e3 {+3.29/8 0.114s} 36. Qa6 {-3.88/12 0.094s}
+Qf5 {+3.06/7 0.112s} 37. fxe3 {-1.34/12 0.021s} Bxe3+ {+3.12/8 0.110s}
+38. Kh2 {-1.38/11 0.036s} Qd7 {+3.02/8 0.108s} 39. Rfe1 {-0.85/10 0.034s}
+d4 {+3.24/7 0.104s} 40. Rf1 {-2.18/9 0.026s} d3 {+3.53/6 0.104s}
+41. Rb8 {-0.44/11 0.086s} Rxb8 {+7.22/8 0.103s} 42. Qxc4+ {-7.73/13 0.106s}
+Kh8 {+7.23/7 0.101s} 43. Rf3 {-8.03/13 0.098s} d2 {+9.78/9 0.099s}
+44. Qe2 {-9.19/11 0.027s} Bg1+ {+11.66/9 0.098s}
+45. Kh1 {-16.63/13 0.083s, Black wins by adjudication} 0-1
+
+[Event "Fastchess Tournament"]
+[Site "?"]
+[Date "2026.12.30"]
+[Round "2"]
 [White "blood-chess"]
-[Black "sf1320"]
-[Result "1-0"]
+[Black "sf2200"]
+[Result "0-1"]
 [EngineWhiteName "blood-chess 0.1.0"]
 [EngineWhiteAuthor "blood-experiments"]
 [EngineBlackName "Stockfish 19"]
 [EngineBlackAuthor "the Stockfish developers (see AUTHORS file)"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"]
-[GameDuration "00:00:05"]
-[GameStartTime "2026-12-30T18:32:51 +0000"]
-[GameEndTime "2026-12-30T18:32:56 +0000"]
-[PlyCount "51"]
+[GameDuration "00:00:12"]
+[GameStartTime "2026-12-30T19:58:05 +0000"]
+[GameEndTime "2026-12-30T19:58:18 +0000"]
+[PlyCount "99"]
 [Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "B00"]
-[Opening "Nimzowitsch Defense"]
+[TimeControl "5+0.05"]
+[ECO "B12"]
+[Opening "Caro-Kann Defense: Advance Variation"]
 
-1... Nc6 {0.00/13 0.171s} 2. Nc3 {+0.11/8 0.089s} a6 {0.00/10 0.046s}
-3. d4 {+0.68/8 0.090s} d6 {-0.97/14 0.191s} 4. Nf3 {+0.86/7 0.089s}
-e5 {-0.75/11 0.059s} 5. d5 {+1.04/8 0.089s} Na5 {-0.59/14 0.077s}
-6. b4 {+2.56/7 0.089s} Nc4 {0.00/12 0.213s} 7. Bxc4 {+3.99/8 0.088s}
-Be7 {-7.65/14 0.189s} 8. O-O {+4.00/7 0.089s} Nf6 {0.00/12 0.156s}
-9. Be3 {+3.91/6 0.088s} h5 {-7.12/11 0.140s} 10. Qe2 {+4.11/6 0.087s}
-h4 {-6.64/12 0.122s} 11. a3 {+4.18/6 0.087s} b5 {-6.36/12 0.088s}
-12. Bb3 {+4.15/7 0.087s} h3 {-6.35/12 0.087s} 13. Rfd1 {+3.98/6 0.087s}
-hxg2 {-2.22/9 0.043s} 14. Kxg2 {+3.87/7 0.088s} Nh5 {-2.25/11 0.095s}
-15. a4 {+4.74/6 0.087s} Qd7 {-3.23/12 0.149s} 16. Kh1 {+4.48/6 0.086s}
-Qh3 {-2.67/12 0.113s} 17. Ng1 {+4.67/6 0.086s} Qh4 {-2.88/11 0.026s}
-18. Nf3 {+3.96/6 0.086s} Qf6 {-2.88/10 0.048s} 19. Bg5 {+4.60/6 0.085s}
-Qg6 {-3.01/9 0.017s} 20. Rg1 {+4.86/6 0.086s} Bf6 {-2.43/12 0.075s}
-21. axb5 {+5.23/6 0.085s} a5 {-3.29/13 0.092s} 22. Qc4 {+6.89/6 0.085s}
-a4 {-3.63/13 0.133s} 23. Qxc7 {+8.26/6 0.086s} Bd7 {-5.79/13 0.104s}
-24. Qxd6 {+9.98/6 0.085s} Nf4 {-8.10/14 0.179s} 25. Bxf4 {+12.40/6 0.084s}
-Rxh2+ {-8.56/14 0.069s} 26. Bxh2 {+16.87/6 0.084s}
-Qh5 {-11.26/13 0.109s, White wins by adjudication} 1-0
+1. e4 {book} c6 {book} 2. d4 {book} d5 {book} 3. e5 {book} Bf5 {book}
+4. c3 {book} e6 {book} 5. Be3 {book} Nd7 {book} 6. Nd2 {book} c5 {book}
+7. f4 {book} Nh6 {book} 8. Ngf3 {book} Be7 {book} 9. h3 {-0.20/8 0.205s}
+O-O {-0.30/16 0.802s} 10. Be2 {-0.20/7 0.196s} Kh8 {+0.09/13 0.105s}
+11. O-O {+0.17/7 0.195s} Bg6 {-0.58/14 0.378s} 12. Bf2 {+0.04/7 0.190s}
+f6 {-0.27/11 0.096s} 13. Bb5 {+0.27/7 0.181s} c4 {-0.24/13 0.192s}
+14. exf6 {+0.16/8 0.181s} Rxf6 {+0.01/15 0.433s} 15. Bxd7 {+0.58/9 0.172s}
+Qxd7 {-1.24/15 0.281s} 16. Ne5 {+0.56/10 0.172s} Qe8 {-1.11/14 0.294s}
+17. Bh4 {+0.35/9 0.164s} Rf5 {-1.41/14 0.175s} 18. Nxg6+ {+0.50/9 0.165s}
+hxg6 {-1.25/15 0.350s} 19. Bxe7 {+0.57/9 0.161s} Qxe7 {-1.27/15 0.157s}
+20. g4 {+0.49/9 0.157s} Rf7 {-0.99/16 0.458s} 21. Qe2 {+0.47/8 0.154s}
+Raf8 {-1.15/14 0.193s} 22. b3 {+0.71/7 0.150s} cxb3 {-0.02/13 0.153s}
+23. axb3 {+0.67/8 0.147s} a6 {0.00/13 0.216s} 24. Qe3 {+0.69/8 0.144s}
+Qc7 {-0.33/11 0.138s} 25. g5 {+0.21/7 0.140s} Nf5 {+1.46/14 0.126s}
+26. Qd3 {-0.25/9 0.137s} Kg8 {+2.32/12 0.084s} 27. c4 {+0.18/8 0.131s}
+Ne7 {+2.80/15 0.349s} 28. Qe3 {+0.34/8 0.132s} dxc4 {+2.22/15 0.423s}
+29. bxc4 {+0.07/8 0.129s} Qd8 {+1.92/12 0.169s} 30. Nf3 {+0.57/7 0.124s}
+Rxf4 {+2.83/12 0.057s} 31. Qxe6+ {+0.53/7 0.124s} Kh7 {+2.60/13 0.113s}
+32. Kg2 {-0.63/8 0.121s} a5 {+3.60/13 0.152s} 33. Rab1 {+0.86/6 0.119s}
+b5 {+3.20/12 0.089s} 34. Rxb5 {+2.14/7 0.117s} a4 {+3.97/12 0.068s}
+35. Rbb1 {+2.06/6 0.115s} a3 {+2.53/11 0.063s} 36. Ra1 {+2.00/6 0.112s}
+Qa8 {+3.68/12 0.094s} 37. Qxe7 {+2.53/7 0.108s} Rxf3 {+5.13/12 0.068s}
+38. Rxf3 {0.00/8 0.106s} Qxf3+ {+5.26/14 0.048s} 39. Kh2 {-2.45/10 0.105s}
+Qf4+ {+5.50/12 0.044s} 40. Kh1 {0.00/8 0.105s} Rf5 {+7.60/14 0.097s}
+41. Qe2 {+0.36/7 0.103s} Ra5 {+6.40/11 0.024s} 42. Qg4 {+0.80/9 0.101s}
+Qf2 {+3.72/11 0.026s} 43. d5 {+1.13/9 0.099s} a2 {+4.82/10 0.039s}
+44. Qe4 {+0.07/9 0.098s} Qb2 {+5.96/12 0.059s} 45. Qe1 {-3.56/9 0.096s}
+Kg8 {+7.35/12 0.015s} 46. d6 {-0.02/7 0.095s} Ra3 {+8.06/13 0.144s}
+47. Qf1 {-6.69/8 0.093s} Rxh3+ {+9.67/13 0.082s} 48. Qxh3 {-8.37/9 0.092s}
+Qxa1+ {+9.48/11 0.018s} 49. Kh2 {-8.37/9 0.090s} Qb2+ {+9.24/13 0.033s}
+50. Kg3 {-10.23/9 0.089s, Black wins by adjudication} 0-1
+
+[Event "Fastchess Tournament"]
+[Site "?"]
+[Date "2026.12.30"]
+[Round "3"]
+[White "blood-chess"]
+[Black "sf2200"]
+[Result "0-1"]
+[EngineWhiteName "blood-chess 0.1.0"]
+[EngineWhiteAuthor "blood-experiments"]
+[EngineBlackName "Stockfish 19"]
+[EngineBlackAuthor "the Stockfish developers (see AUTHORS file)"]
+[GameDuration "00:00:06"]
+[GameStartTime "2026-12-30T19:58:18 +0000"]
+[GameEndTime "2026-12-30T19:58:24 +0000"]
+[PlyCount "44"]
+[Termination "normal"]
+[TimeControl "5+0.05"]
+[ECO "B33"]
+[Opening "Sicilian Defense: Lasker-Pelikan Variation"]
+
+1. e4 {book} c5 {book} 2. Nf3 {book} Nc6 {book} 3. d4 {book} cxd4 {book}
+4. Nxd4 {book} Nf6 {book} 5. Nc3 {book} e5 {book} 6. Ndb5 {book} d6 {book}
+7. Bg5 {book} a6 {book} 8. Bxf6 {book} gxf6 {book} 9. Na3 {-0.14/9 0.205s}
+f5 {-0.18/16 1.017s} 10. Bc4 {-0.25/7 0.200s} b5 {-0.11/12 0.189s}
+11. Bxf7+ {+0.78/8 0.195s} Kxf7 {+2.04/14 0.231s} 12. Qd5+ {+0.71/8 0.190s}
+Be6 {+2.85/14 0.542s} 13. Qxc6 {+0.47/10 0.185s} Qc8 {+1.73/14 0.157s}
+14. Qb6 {-0.33/10 0.181s} Rg8 {+3.59/14 0.184s} 15. O-O {+0.87/7 0.176s}
+f4 {+3.86/16 0.804s} 16. Rfc1 {+0.35/7 0.172s} Rg6 {+5.51/12 0.059s}
+17. Nd5 {+0.65/7 0.168s} Bxd5 {+6.57/14 0.186s} 18. exd5 {-1.20/7 0.164s}
+Be7 {+7.97/12 0.116s} 19. g3 {+0.43/8 0.160s} Qh3 {+11.13/13 0.043s}
+20. Kh1 {-0.44/6 0.157s} f3 {+M5/14 0.168s} 21. Rg1 {-299.96/19 0.153s}
+Rh6 {+M3/14 0.178s} 22. Qe3 {-299.98/20 0.150s}
+Qxh2# {+M1/13 0.226s, Black mates} 0-1
+
+[Event "Fastchess Tournament"]
+[Site "?"]
+[Date "2026.12.30"]
+[Round "2"]
+[White "sf2200"]
+[Black "blood-chess"]
+[Result "0-1"]
+[EngineWhiteName "Stockfish 19"]
+[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
+[EngineBlackName "blood-chess 0.1.0"]
+[EngineBlackAuthor "blood-experiments"]
+[GameDuration "00:00:11"]
+[GameStartTime "2026-12-30T19:58:17 +0000"]
+[GameEndTime "2026-12-30T19:58:29 +0000"]
+[PlyCount "85"]
+[Termination "adjudication"]
+[TimeControl "5+0.05"]
+[ECO "B12"]
+[Opening "Caro-Kann Defense: Advance Variation"]
+
+1. e4 {book} c6 {book} 2. d4 {book} d5 {book} 3. e5 {book} Bf5 {book}
+4. c3 {book} e6 {book} 5. Be3 {book} Nd7 {book} 6. Nd2 {book} c5 {book}
+7. f4 {book} Nh6 {book} 8. Ngf3 {book} Be7 {book} 9. dxc5 {+0.19/16 0.683s}
+Ng4 {+0.37/8 0.205s} 10. Bg1 {+0.62/17 0.583s} Bxc5 {+0.41/7 0.200s}
+11. Nd4 {+0.62/14 0.205s} O-O {+0.28/7 0.194s} 12. Bb5 {+0.73/17 0.533s}
+Bxd4 {+0.30/7 0.190s} 13. Bxd4 {+0.47/14 0.157s} a6 {-0.09/8 0.185s}
+14. Bxd7 {+1.39/13 0.186s} Qxd7 {-0.03/9 0.181s} 15. Qe2 {+1.66/14 0.307s}
+Nh6 {0.00/8 0.176s} 16. a3 {+1.12/11 0.083s} Bc2 {+0.16/7 0.172s}
+17. Nf1 {+0.89/12 0.184s} Bg6 {+0.16/10 0.168s} 18. Ne3 {+0.29/18 0.674s}
+Nf5 {+0.14/11 0.164s} 19. Rd1 {-0.01/13 0.150s} Nxe3 {+0.21/9 0.160s}
+20. Qxe3 {+0.14/16 0.292s} Qb5 {+0.24/8 0.157s} 21. Qf2 {+0.66/13 0.122s}
+Be4 {+0.66/7 0.153s} 22. h4 {-0.08/15 0.344s} h5 {+0.61/7 0.150s}
+23. Rd2 {-0.06/16 0.260s} Bg6 {+0.14/8 0.146s} 24. Qf1 {0.00/10 0.091s}
+Qd7 {+0.24/9 0.143s} 25. Qf2 {+0.11/12 0.144s} Rfd8 {+0.16/8 0.140s}
+26. Bb6 {+0.53/13 0.157s} Rdc8 {+0.21/10 0.137s} 27. g4 {-0.07/14 0.187s}
+hxg4 {+2.00/9 0.134s} 28. Qg3 {-0.41/10 0.078s} Qb5 {+2.08/9 0.131s}
+29. Bd4 {-1.01/12 0.065s} Be4 {+2.00/8 0.129s} 30. Rf1 {-1.11/14 0.323s}
+Bf5 {+1.94/8 0.126s} 31. Rh1 {-1.35/13 0.118s} Qc4 {+2.01/8 0.123s}
+32. Kf2 {-0.64/9 0.012s} a5 {+2.02/7 0.121s} 33. Rg1 {-1.17/13 0.052s}
+b5 {+2.02/7 0.119s} 34. Rg2 {-2.04/13 0.127s} b4 {+2.24/8 0.116s}
+35. h5 {-3.88/12 0.038s} bxa3 {+3.26/9 0.114s} 36. Qh4 {-4.05/12 0.042s}
+a2 {+3.84/7 0.112s} 37. Rg1 {-4.83/12 0.031s} a4 {+3.64/6 0.110s}
+38. Qg5 {-1.88/9 0.022s} Kh7 {+3.71/6 0.108s} 39. h6 {-3.85/13 0.139s}
+gxh6 {+4.12/7 0.106s} 40. Rh1 {+14.02/12 0.071s} Qf1+ {+4.20/9 0.104s}
+41. Kxf1 {-8.89/12 0.089s} a1=Q+ {+7.64/8 0.102s} 42. Kg2 {-9.01/11 0.069s}
+Be4+ {+8.79/9 0.101s} 43. Kg3 {-11.76/11 0.054s, Black wins by adjudication} 0-1
 
 [Event "Fastchess Tournament"]
 [Site "?"]
 [Date "2026.12.30"]
 [Round "1"]
-[White "sf1320"]
-[Black "blood-chess"]
-[Result "0-1"]
-[EngineWhiteName "Stockfish 19"]
-[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
-[EngineBlackName "blood-chess 0.1.0"]
-[EngineBlackAuthor "blood-experiments"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"]
-[GameDuration "00:00:05"]
-[GameStartTime "2026-12-30T18:32:56 +0000"]
-[GameEndTime "2026-12-30T18:33:02 +0000"]
-[PlyCount "58"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "B00"]
-[Opening "Nimzowitsch Defense: Declined Variation"]
-
-1... Nc6 {-0.18/8 0.090s} 2. Nf3 {+0.39/12 0.111s} d5 {-0.17/8 0.090s}
-3. exd5 {+0.95/12 0.106s} Qxd5 {-0.21/8 0.089s} 4. h3 {+1.08/12 0.099s}
-Qe4+ {+0.44/6 0.089s} 5. Qe2 {+0.89/13 0.110s} Qxc2 {+0.77/8 0.089s}
-6. Na3 {-0.61/13 0.183s} Qc5 {+0.82/7 0.088s} 7. b3 {-0.65/13 0.201s}
-Nf6 {+1.24/6 0.088s} 8. Nc4 {-0.32/10 0.075s} Bf5 {+1.37/6 0.088s}
-9. g4 {0.00/11 0.186s} Be4 {+1.57/6 0.087s} 10. Bb2 {-2.44/12 0.149s}
-e5 {+1.47/6 0.087s} 11. Bg2 {-0.45/9 0.024s} Nd4 {+1.48/5 0.087s}
-12. Bxd4 {+2.85/13 0.059s} exd4 {+0.27/7 0.088s} 13. d3 {+3.20/13 0.121s}
-b5 {0.00/6 0.087s} 14. Ncd2 {+3.98/12 0.064s} Qc3 {+0.54/7 0.087s}
-15. O-O {+5.22/12 0.063s} Qxd3 {-0.44/8 0.086s} 16. Rfe1 {+5.15/13 0.088s}
-Qxe2 {+1.09/10 0.086s} 17. Rxe2 {+3.31/13 0.131s} d3 {+1.16/9 0.086s}
-18. Re3 {+2.55/13 0.195s} Bc5 {+0.10/9 0.085s} 19. Rxe4+ {+2.83/10 0.045s}
-Nxe4 {+0.32/8 0.087s} 20. Rc1 {+0.16/12 0.077s} Bxf2+ {+6.33/8 0.085s}
-21. Kf1 {-7.52/11 0.173s} Be3 {+6.54/8 0.085s} 22. a3 {-7.44/11 0.064s}
-Bxd2 {+7.23/7 0.085s} 23. Nxd2 {-6.96/14 0.067s} Nxd2+ {+8.04/9 0.085s}
-24. Kf2 {-7.31/12 0.044s} O-O-O {+9.98/9 0.084s} 25. Bd5 {0.00/12 0.178s}
-Rxd5 {+14.44/9 0.084s} 26. Ke3 {-10.21/13 0.081s} Nxb3 {+14.94/8 0.084s}
-27. Rf1 {0.00/11 0.093s} d2 {+15.24/8 0.084s} 28. Rd1 {-10.58/10 0.008s}
-Re8+ {+16.19/9 0.084s} 29. Kf2 {-11.30/12 0.039s} c5 {+16.19/8 0.084s}
-30. h4 {-12.28/13 0.185s, Black wins by adjudication} 0-1
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "2"]
 [White "blood-chess"]
-[Black "sf1320"]
-[Result "1-0"]
+[Black "sf2200"]
+[Result "1/2-1/2"]
 [EngineWhiteName "blood-chess 0.1.0"]
 [EngineWhiteAuthor "blood-experiments"]
 [EngineBlackName "Stockfish 19"]
 [EngineBlackAuthor "the Stockfish developers (see AUTHORS file)"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"]
-[GameDuration "00:00:03"]
-[GameStartTime "2026-12-30T18:33:02 +0000"]
-[GameEndTime "2026-12-30T18:33:05 +0000"]
-[PlyCount "34"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C43"]
-[Opening "Petrov's Defense: Modern Attack, Center Variation"]
+[GameDuration "00:00:24"]
+[GameStartTime "2026-12-30T19:58:05 +0000"]
+[GameEndTime "2026-12-30T19:58:30 +0000"]
+[PlyCount "313"]
+[Termination "normal"]
+[TimeControl "5+0.05"]
+[ECO "E10"]
+[Opening "Indian Defense: Anti-Nimzo-Indian"]
 
-2. Nf3 {+0.11/8 0.090s} Nf6 {-0.27/12 0.194s} 3. d4 {+0.12/7 0.090s}
-Nxe4 {-0.29/12 0.105s} 4. Bd3 {-0.03/6 0.089s} d5 {-0.29/13 0.132s}
-5. Nxe5 {+0.09/6 0.089s} Be6 {-0.25/12 0.049s} 6. Nd2 {+0.58/5 0.089s}
-Nd7 {-0.37/13 0.082s} 7. Nxe4 {+1.08/7 0.088s} dxe4 {-0.64/14 0.189s}
-8. Bxe4 {+1.29/7 0.088s} Nxe5 {-0.80/11 0.069s} 9. dxe5 {+1.04/6 0.088s}
-Qh4 {-0.82/13 0.090s} 10. Qf3 {+1.96/5 0.088s} Bb4+ {-3.32/12 0.224s}
-11. c3 {+2.35/6 0.088s} Bc5 {-3.43/12 0.061s} 12. Bxb7 {+2.57/7 0.087s}
-Rd8 {-4.55/13 0.069s} 13. Qc6+ {+6.16/7 0.087s} Rd7 {-8.50/12 0.207s}
-14. Qxc5 {+6.21/7 0.086s} Qe7 {-8.15/13 0.152s} 15. Qxa7 {+6.55/7 0.086s}
-Bd5 {0.00/12 0.127s} 16. Qa8+ {+6.93/7 0.087s} Qd8 {-8.29/12 0.113s}
-17. Bxd5 {+7.26/10 0.086s} Rxd5 {-8.36/11 0.033s} 18. Qxd8+ {+7.19/9 0.086s}
-Rxd8 {-8.13/14 0.031s, White wins by adjudication} 1-0
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "2"]
-[White "sf1320"]
-[Black "blood-chess"]
-[Result "0-1"]
-[EngineWhiteName "Stockfish 19"]
-[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
-[EngineBlackName "blood-chess 0.1.0"]
-[EngineBlackAuthor "blood-experiments"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"]
-[GameDuration "00:00:04"]
-[GameStartTime "2026-12-30T18:33:05 +0000"]
-[GameEndTime "2026-12-30T18:33:10 +0000"]
-[PlyCount "41"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C25"]
-[Opening "Vienna Game: Max Lange Defense"]
-
-2. Nc3 {+0.19/15 0.182s} Nc6 {-0.10/9 0.090s} 3. Be2 {0.00/12 0.170s}
-Nf6 {+0.11/8 0.091s} 4. Nf3 {-0.12/11 0.073s} Bb4 {+0.10/7 0.089s}
-5. d3 {+0.29/10 0.030s} Bxc3+ {+0.75/8 0.089s} 6. Kf1 {+0.02/14 0.074s}
-Bd4 {+3.15/8 0.089s} 7. Nxd4 {-7.78/14 0.227s} Nxd4 {+3.23/8 0.088s}
-8. c4 {0.00/13 0.193s} O-O {+3.21/8 0.088s} 9. a4 {-7.71/13 0.121s}
-c5 {+3.38/8 0.088s} 10. b3 {-8.06/13 0.156s} Qb6 {+3.90/7 0.087s}
-11. Bg5 {0.00/12 0.133s} Qxb3 {+4.05/9 0.087s} 12. Bxf6 {-6.66/13 0.067s}
-Qxd1+ {+4.35/10 0.087s} 13. Bxd1 {-6.69/12 0.015s} gxf6 {+4.33/10 0.088s}
-14. a5 {0.00/13 0.167s} d6 {+4.48/9 0.086s} 15. g4 {-6.83/13 0.136s}
-Bd7 {+4.28/8 0.086s} 16. Ke1 {-7.01/13 0.112s} Be6 {+4.46/7 0.086s}
-17. Be2 {-6.61/12 0.052s} Nc2+ {+5.93/10 0.086s} 18. Kd2 {-7.82/13 0.074s}
-Nxa1 {+5.92/11 0.086s} 19. h4 {0.00/12 0.121s} Nb3+ {+10.10/9 0.086s}
-20. Kc2 {-9.02/13 0.106s} Nxa5 {+10.38/9 0.085s} 21. Ra1 {-9.01/12 0.095s}
-Nc6 {+10.98/9 0.085s} 22. f4 {-9.38/11 0.085s, Black wins by adjudication} 0-1
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "3"]
-[White "blood-chess"]
-[Black "sf1320"]
-[Result "1-0"]
-[EngineWhiteName "blood-chess 0.1.0"]
-[EngineWhiteAuthor "blood-experiments"]
-[EngineBlackName "Stockfish 19"]
-[EngineBlackAuthor "the Stockfish developers (see AUTHORS file)"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"]
-[GameDuration "00:00:02"]
-[GameStartTime "2026-12-30T18:33:10 +0000"]
-[GameEndTime "2026-12-30T18:33:12 +0000"]
-[PlyCount "25"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C41"]
-[Opening "Philidor Defense"]
-
-2... d6 {-0.44/12 0.193s} 3. d4 {+0.78/7 0.091s} Nc6 {-0.54/13 0.160s}
-4. Bb5 {+0.77/7 0.089s} Ne7 {-0.49/11 0.049s} 5. dxe5 {+0.89/7 0.089s}
-d5 {-0.62/13 0.149s} 6. Bxc6+ {+1.89/7 0.089s} Nxc6 {-1.67/14 0.074s}
-7. exd5 {+2.30/7 0.089s} Ne7 {-5.44/13 0.187s} 8. Nc3 {+2.79/8 0.089s}
-a6 {-6.10/13 0.178s} 9. O-O {+3.20/7 0.088s} Ng6 {-6.01/14 0.153s}
-10. Bg5 {+3.29/7 0.088s} Qxg5 {0.00/13 0.132s} 11. Nxg5 {+8.60/8 0.087s}
-h6 {0.00/12 0.122s} 12. Nf3 {+8.81/8 0.087s} Nxe5 {-8.42/13 0.035s}
-13. Nxe5 {+10.98/8 0.087s} f6 {-8.93/13 0.096s} 14. Qh5+ {+16.24/7 0.087s}
-Kd8 {-15.97/14 0.128s, White wins by adjudication} 1-0
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "3"]
-[White "sf1320"]
-[Black "blood-chess"]
-[Result "0-1"]
-[EngineWhiteName "Stockfish 19"]
-[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
-[EngineBlackName "blood-chess 0.1.0"]
-[EngineBlackAuthor "blood-experiments"]
-[SetUp "1"]
-[FEN "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"]
-[GameDuration "00:00:03"]
-[GameStartTime "2026-12-30T18:33:12 +0000"]
-[GameEndTime "2026-12-30T18:33:16 +0000"]
-[PlyCount "34"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C42"]
-[Opening "Petrov's Defense: Three Knights Game"]
-
-2... Nf6 {-0.11/7 0.091s} 3. Nc3 {+0.40/11 0.202s} Bb4 {-0.22/7 0.090s}
-4. Bc4 {+0.25/12 0.058s} Nc6 {0.00/7 0.090s} 5. d3 {+0.45/10 0.043s}
-Bxc3+ {+0.47/7 0.089s} 6. bxc3 {+0.19/14 0.134s} d5 {+0.47/7 0.090s}
-7. Bb3 {+0.35/12 0.117s} Bg4 {+0.81/7 0.089s} 8. exd5 {+0.21/10 0.073s}
-Nxd5 {+0.65/8 0.089s} 9. Qd2 {0.00/12 0.253s} Bxf3 {+1.48/7 0.089s}
-10. gxf3 {-0.54/13 0.057s} O-O {+1.38/7 0.088s} 11. Bb2 {-0.30/12 0.162s}
-Qd6 {+1.57/7 0.087s} 12. Rg1 {+0.02/10 0.032s} Nf4 {+1.36/6 0.087s}
-13. Qe3 {-0.36/10 0.091s} Qh6 {+2.13/6 0.087s} 14. Rg4 {-0.95/12 0.230s}
-Qxh2 {+2.41/7 0.086s} 15. Rg3 {-0.31/10 0.052s} Ng2+ {+3.46/7 0.086s}
-16. Ke2 {-4.31/13 0.082s} Nxe3 {+8.14/7 0.086s} 17. Rxg7+ {-9.93/13 0.200s}
-Kxg7 {+12.11/7 0.086s} 18. Kxe3 {-9.91/12 0.138s} Rfd8 {+12.26/7 0.087s}
-19. Rf1 {-9.76/13 0.110s, Black wins by adjudication} 0-1
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "4"]
-[White "blood-chess"]
-[Black "sf1320"]
-[Result "1-0"]
-[EngineWhiteName "blood-chess 0.1.0"]
-[EngineWhiteAuthor "blood-experiments"]
-[EngineBlackName "Stockfish 19"]
-[EngineBlackAuthor "the Stockfish developers (see AUTHORS file)"]
-[SetUp "1"]
-[FEN "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"]
-[GameDuration "00:00:03"]
-[GameStartTime "2026-12-30T18:33:16 +0000"]
-[GameEndTime "2026-12-30T18:33:19 +0000"]
-[PlyCount "28"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C45"]
-[Opening "Scotch Game: Schmidt Variation"]
-
-3. d4 {+0.12/7 0.090s} exd4 {-0.22/12 0.102s} 4. Nxd4 {+0.17/6 0.091s}
-Nf6 {-0.21/9 0.049s} 5. Nxc6 {+0.12/7 0.089s} dxc6 {-0.11/13 0.113s}
-6. Qxd8+ {+0.32/9 0.089s} Kxd8 {-0.41/13 0.046s} 7. Bg5 {+0.33/8 0.089s}
-Bd7 {-0.05/10 0.048s} 8. e5 {+0.94/8 0.088s} Bb4+ {-0.33/13 0.110s}
-9. c3 {+2.03/7 0.088s} Re8 {-5.65/14 0.146s} 10. Bxf6+ {+2.04/8 0.088s}
-Be7 {-5.17/15 0.208s} 11. Bxg7 {+4.32/9 0.088s} f6 {0.00/13 0.271s}
-12. Bc4 {+5.01/10 0.087s} b5 {0.00/13 0.205s} 13. Bf7 {+6.67/11 0.087s}
-Be6 {0.00/12 0.160s} 14. Bxe8 {+8.29/9 0.087s} Bd5 {-9.03/13 0.128s}
-15. Bxc6 {+8.99/9 0.087s} Rb8 {-8.93/12 0.056s} 16. Bxd5 {+14.15/10 0.086s}
-f5 {-10.53/13 0.124s, White wins by adjudication} 1-0
-
-[Event "Fastchess Tournament"]
-[Site "?"]
-[Date "2026.12.30"]
-[Round "4"]
-[White "sf1320"]
-[Black "blood-chess"]
-[Result "0-1"]
-[EngineWhiteName "Stockfish 19"]
-[EngineWhiteAuthor "the Stockfish developers (see AUTHORS file)"]
-[EngineBlackName "blood-chess 0.1.0"]
-[EngineBlackAuthor "blood-experiments"]
-[SetUp "1"]
-[FEN "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"]
-[GameDuration "00:00:04"]
-[GameStartTime "2026-12-30T18:33:19 +0000"]
-[GameEndTime "2026-12-30T18:33:24 +0000"]
-[PlyCount "47"]
-[Termination "adjudication"]
-[TimeControl "0.8+0.08"]
-[ECO "C44"]
-[Opening "Scotch Game: Scotch Gambit, Advance Variation"]
-
-3. Bc4 {+0.29/12 0.202s} Nf6 {-0.11/8 0.090s} 4. d4 {+0.08/14 0.182s}
-exd4 {+0.64/7 0.091s} 5. e5 {+0.12/11 0.135s} Qe7 {+0.80/7 0.090s}
-6. Bf4 {0.00/10 0.048s} Qb4+ {+1.41/6 0.089s} 7. Nbd2 {-0.12/11 0.076s}
-Nh5 {+1.55/7 0.090s} 8. Bg3 {-0.18/12 0.202s} Nxg3 {+1.88/7 0.088s}
-9. Bxf7+ {-0.14/10 0.071s} Kxf7 {+4.22/6 0.088s} 10. e6+ {0.00/12 0.189s}
+1. d4 {book} e6 {book} 2. c4 {book} Nf6 {book} 3. Nf3 {book} c5 {book}
+4. Nc3 {book} cxd4 {book} 5. Nxd4 {book} Bb4 {book} 6. Bd2 {book} Nc6 {book}
+7. a3 {book} Be7 {book} 8. Bf4 {book} d6 {book} 9. Nxc6 {+0.14/8 0.206s}
+bxc6 {+0.10/15 0.250s} 10. e4 {-0.01/8 0.200s} e5 {-0.10/15 0.481s}
+11. Bg5 {-0.06/8 0.195s} Be6 {-0.02/14 0.211s} 12. Qc2 {+0.17/7 0.188s}
+O-O {+0.12/14 0.117s} 13. O-O-O {-0.13/8 0.185s} h6 {+1.70/13 0.207s}
+14. Bh4 {-0.15/8 0.181s} Nd7 {+1.84/16 0.595s} 15. Bxe7 {+0.77/10 0.176s}
+Qxe7 {+1.57/15 0.215s} 16. Qd2 {+0.56/9 0.172s} Rad8 {+1.67/13 0.265s}
+17. Qxd6 {+1.14/8 0.168s} Qf6 {+1.20/13 0.200s} 18. f3 {+1.22/8 0.164s}
+Qg5+ {+1.53/14 0.192s} 19. Kc2 {+1.13/7 0.160s} Nb6 {+1.11/12 0.078s}
+20. Qxc6 {+0.62/8 0.157s} Rd4 {+4.26/12 0.106s} 21. h4 {+2.01/7 0.153s}
+Qe3 {+2.88/15 0.391s} 22. Rxd4 {+1.89/7 0.150s} exd4 {+5.21/14 0.154s}
+23. Nd1 {+1.03/8 0.146s} Qe1 {+5.52/15 0.229s} 24. b3 {+0.63/7 0.143s}
+Nxc4 {+6.69/15 0.277s} 25. bxc4 {-0.57/8 0.140s} d3+ {+4.73/15 0.184s}
+26. Bxd3 {-0.55/9 0.136s} Qxh1 {+4.85/15 0.224s} 27. Qc5 {-0.53/9 0.134s}
+Rc8 {+6.15/14 0.185s} 28. Qxa7 {-0.71/9 0.131s} Bxc4 {+5.81/15 0.301s}
+29. Bxc4 {-1.14/9 0.129s} Rxc4+ {+5.55/15 0.173s} 30. Kb3 {-1.00/8 0.126s}
+Rc8 {+6.62/14 0.172s} 31. Nc3 {-1.10/8 0.124s} Qf1 {+6.50/15 0.194s}
+32. Qe3 {-1.98/8 0.121s} Rb8+ {+6.47/17 0.265s} 33. Kc2 {-1.95/8 0.119s}
+Qxg2+ {+6.42/14 0.069s} 34. Kd3 {-1.95/7 0.116s} Qg3 {+6.77/17 0.218s}
+35. h5 {-1.98/9 0.113s} Ra8 {+6.62/14 0.092s} 36. a4 {-1.87/9 0.112s}
+Qh3 {+6.08/15 0.185s} 37. e5 {-1.85/7 0.110s} Re8 {+6.11/14 0.109s}
+38. Qe4 {-1.90/7 0.108s} Qe6 {+6.41/13 0.022s} 39. Kd4 {-1.64/7 0.106s}
+Qb6+ {+5.93/13 0.075s} 40. Kd3 {-1.61/7 0.104s} Rd8+ {+5.87/13 0.069s}
+41. Kc2 {-0.88/7 0.102s} Re8 {+5.88/13 0.050s} 42. f4 {-0.78/8 0.101s}
+Rc8 {+5.84/11 0.015s} 43. Kd3 {-0.73/7 0.099s} Qb3 {+5.42/14 0.089s}
+44. Qd4 {-1.40/8 0.097s} Qb7 {+5.32/13 0.072s} 45. Nd5 {-1.40/7 0.096s}
+Qb1+ {+5.78/13 0.048s} 46. Ke3 {-1.28/7 0.094s} Qg1+ {+6.17/13 0.032s}
+47. Kd3 {-1.40/7 0.093s} Qf1+ {+5.78/12 0.022s} 48. Kd2 {-1.84/7 0.091s}
+Qg2+ {+5.86/11 0.021s} 49. Ke3 {-1.48/6 0.090s} Qh3+ {+5.88/13 0.071s}
+50. Ke4 {-1.48/6 0.089s} Kh8 {+5.74/14 0.082s} 51. Ne3 {-1.50/6 0.087s}
+Rb8 {+5.83/12 0.020s} 52. a5 {-1.40/6 0.086s} Qh1+ {+5.45/10 0.008s}
+53. Kd3 {-1.47/7 0.085s} Qb1+ {+5.32/10 0.023s} 54. Ke2 {-1.45/8 0.084s}
+Qa2+ {+5.32/13 0.052s} 55. Kf
