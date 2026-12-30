@@ -1,0 +1,455 @@
+namespace blood_chess
+
+pub fn Board.place(mut b: Board, t: Tables, sq: u64, piece: u8) {
+    if piece == EMPTY {
+        return
+    }
+    let color = piece_color(piece)
+    let ptype = piece_type(piece)
+    let bit = sq_bb(sq)
+    b.bb[bb_index(color, ptype)] |= bit
+    b.occ[color.to_u64()] |= bit
+    b.all |= bit
+    b.mailbox[sq] = piece
+    if ptype == KING {
+        b.king[color.to_u64()] = sq.to_u8()
+    }
+    b.hash ^= zob_piece(t, piece, sq)
+}
+
+pub fn Board.clear_sq(mut b: Board, t: Tables, sq: u64) -> u8 {
+    let piece = b.mailbox[sq]
+    if piece == EMPTY {
+        return EMPTY
+    }
+    let color = piece_color(piece)
+    let ptype = piece_type(piece)
+    let bit = sq_bb(sq)
+    b.bb[bb_index(color, ptype)] ^= bit
+    b.occ[color.to_u64()] ^= bit
+    b.all ^= bit
+    b.mailbox[sq] = EMPTY
+    b.hash ^= zob_piece(t, piece, sq)
+    piece
+}
+
+pub fn Board.hash_extras(b: Board, t: Tables) -> u64 {
+    let h = t.zob_castle[b.castle.to_u64()]
+    if b.ep != EP_NONE {
+        h ^= t.zob_ep[sq_file(b.ep.to_u64())]
+    }
+    if b.side == BLACK {
+        h ^= t.zob_side
+    }
+    h
+}
+
+pub fn Board.recompute_hash(mut b: Board, t: Tables) {
+    b.hash = 0
+    let sq: u64 = 0
+    while sq < 64 {
+        let p = b.mailbox[sq]
+        if p != EMPTY {
+            b.hash ^= zob_piece(t, p, sq)
+        }
+        sq += 1
+    }
+    b.hash ^= Board.hash_extras(b, t)
+}
+
+pub fn piece_from_fen(ch: u8) -> u8 {
+    if ch == 'P' { return piece_of(WHITE, PAWN) }
+    if ch == 'N' { return piece_of(WHITE, KNIGHT) }
+    if ch == 'B' { return piece_of(WHITE, BISHOP) }
+    if ch == 'R' { return piece_of(WHITE, ROOK) }
+    if ch == 'Q' { return piece_of(WHITE, QUEEN) }
+    if ch == 'K' { return piece_of(WHITE, KING) }
+    if ch == 'p' { return piece_of(BLACK, PAWN) }
+    if ch == 'n' { return piece_of(BLACK, KNIGHT) }
+    if ch == 'b' { return piece_of(BLACK, BISHOP) }
+    if ch == 'r' { return piece_of(BLACK, ROOK) }
+    if ch == 'q' { return piece_of(BLACK, QUEEN) }
+    if ch == 'k' { return piece_of(BLACK, KING) }
+    EMPTY
+}
+
+pub fn fen_char(p: u8) -> str {
+    if p == piece_of(WHITE, PAWN) { return "P" }
+    if p == piece_of(WHITE, KNIGHT) { return "N" }
+    if p == piece_of(WHITE, BISHOP) { return "B" }
+    if p == piece_of(WHITE, ROOK) { return "R" }
+    if p == piece_of(WHITE, QUEEN) { return "Q" }
+    if p == piece_of(WHITE, KING) { return "K" }
+    if p == piece_of(BLACK, PAWN) { return "p" }
+    if p == piece_of(BLACK, KNIGHT) { return "n" }
+    if p == piece_of(BLACK, BISHOP) { return "b" }
+    if p == piece_of(BLACK, ROOK) { return "r" }
+    if p == piece_of(BLACK, QUEEN) { return "q" }
+    if p == piece_of(BLACK, KING) { return "k" }
+    " "
+}
+
+fn skip_spaces(s: str, i0: u64) -> u64 {
+    let i = i0
+    while i < s.len() && s.byte(i) == ' ' {
+        i += 1
+    }
+    i
+}
+
+fn read_token(s: str, i0: u64) -> (str, u64) {
+    let i = skip_spaces(s, i0)
+    let start = i
+    while i < s.len() && s.byte(i) != ' ' {
+        i += 1
+    }
+    (s[start..i].clone(), i)
+}
+
+pub fn parse_fen(fen: str, t: Tables) -> Option<Board> {
+    let b = Board.empty()
+    let i: u64 = 0
+    let rank: i64 = 7
+    let file: i64 = 0
+    while i < fen.len() {
+        let ch = fen.byte(i)
+        if ch == ' ' {
+            break
+        }
+        if ch == '/' {
+            if file != 8 || rank <= 0 {
+                return .None
+            }
+            rank -= 1
+            file = 0
+            i += 1
+            continue
+        }
+        if ch >= '1' && ch <= '8' {
+            file += (ch - '0').to_i64()
+            if file > 8 {
+                return .None
+            }
+            i += 1
+            continue
+        }
+        let p = piece_from_fen(ch)
+        if p == EMPTY || file < 0 || file > 7 || rank < 0 || rank > 7 {
+            return .None
+        }
+        let sq = (rank * 8 + file).to_u64()
+        Board.place(mut b, t, sq, p)
+        file += 1
+        i += 1
+    }
+    if rank != 0 || file != 8 {
+        return .None
+    }
+    let (side_tok, i2) = read_token(fen, i)
+    i = i2
+    if side_tok == "w" {
+        b.side = WHITE
+    } else if side_tok == "b" {
+        b.side = BLACK
+    } else {
+        return .None
+    }
+    let (cast_tok, i3) = read_token(fen, i)
+    i = i3
+    b.castle = 0
+    if cast_tok != "-" {
+        for ci in 0..cast_tok.len() {
+            let c = cast_tok.byte(ci)
+            if c == 'K' {
+                b.castle |= WK_CASTLE
+            } else if c == 'Q' {
+                b.castle |= WQ_CASTLE
+            } else if c == 'k' {
+                b.castle |= BK_CASTLE
+            } else if c == 'q' {
+                b.castle |= BQ_CASTLE
+            } else {
+                return .None
+            }
+        }
+    }
+    let (ep_tok, i4) = read_token(fen, i)
+    i = i4
+    if ep_tok == "-" || ep_tok.len() == 0 {
+        b.ep = EP_NONE
+    } else {
+        let sq = parse_sq(ep_tok)
+        if sq is .None {
+            return .None
+        }
+        b.ep = sq.unwrap_or(0).to_u8()
+    }
+    let (hm_tok, i5) = read_token(fen, i)
+    i = i5
+    if hm_tok.len() == 0 {
+        b.halfmove = 0
+        b.fullmove = 1
+    } else {
+        let hm = try { std.num.parse_u64(hm_tok)? } catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+        if hm > 255 {
+            return .None
+        }
+        b.halfmove = hm.to_u8()
+        let (fm_tok, _) = read_token(fen, i)
+        if fm_tok.len() == 0 {
+            b.fullmove = 1
+        } else {
+            let fm = try { std.num.parse_u64(fm_tok)? } catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+            if fm == 0 || fm > 65535 {
+                return .None
+            }
+            b.fullmove = fm.to_u16()
+        }
+    }
+    if b.king[0] == 0 && b.mailbox[0] != piece_of(WHITE, KING) {
+        let found = false
+        let s: u64 = 0
+        while s < 64 {
+            if b.mailbox[s] == piece_of(WHITE, KING) {
+                b.king[0] = s.to_u8()
+                found = true
+                break
+            }
+            s += 1
+        }
+        if !found {
+            return .None
+        }
+    }
+    if b.mailbox[b.king[1].to_u64()] != piece_of(BLACK, KING) {
+        let found = false
+        let s: u64 = 0
+        while s < 64 {
+            if b.mailbox[s] == piece_of(BLACK, KING) {
+                b.king[1] = s.to_u8()
+                found = true
+                break
+            }
+            s += 1
+        }
+        if !found {
+            return .None
+        }
+    }
+    Board.recompute_hash(mut b, t)
+    .Some(b)
+}
+
+pub fn Board.startpos(t: Tables) -> Board {
+    parse_fen(START_FEN, t) ?? Board.empty()
+}
+
+pub fn Board.to_fen(b: Board) -> str {
+    let out = ""
+    let rank: i64 = 7
+    while rank >= 0 {
+        let empty: u64 = 0
+        let file: i64 = 0
+        while file < 8 {
+            let sq = (rank * 8 + file).to_u64()
+            let p = b.mailbox[sq]
+            if p == EMPTY {
+                empty += 1
+            } else {
+                if empty > 0 {
+                    std.text.push_u64(mut out, empty)
+                    empty = 0
+                }
+                out.push(fen_char(p))
+            }
+            file += 1
+        }
+        if empty > 0 {
+            std.text.push_u64(mut out, empty)
+        }
+        if rank > 0 {
+            out.push("/")
+        }
+        rank -= 1
+    }
+    if b.side == WHITE {
+        out.push(" w ")
+    } else {
+        out.push(" b ")
+    }
+    if b.castle == 0 {
+        out.push("-")
+    } else {
+        if (b.castle & WK_CASTLE) != 0 { out.push("K") }
+        if (b.castle & WQ_CASTLE) != 0 { out.push("Q") }
+        if (b.castle & BK_CASTLE) != 0 { out.push("k") }
+        if (b.castle & BQ_CASTLE) != 0 { out.push("q") }
+    }
+    out.push(" ")
+    if b.ep == EP_NONE {
+        out.push("-")
+    } else {
+        out.push(sq_name(b.ep.to_u64()))
+    }
+    out.push(" ")
+    std.text.push_u64(mut out, b.halfmove.to_u64())
+    out.push(" ")
+    std.text.push_u64(mut out, b.fullmove.to_u64())
+    out
+}
+
+pub const CASTLE_MASK: [u8; 64] = [
+    0xFD, 0xFF, 0xFF, 0xFF, 0xFC, 0xFF, 0xFF, 0xFE,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xF7, 0xFF, 0xFF, 0xFF, 0xF3, 0xFF, 0xFF, 0xFB,
+]
+
+pub fn Board.square_attacked(b: Board, t: Tables, sq: u64, by: u8) -> bool {
+    let them_pawns = b.bb[bb_index(by, PAWN)]
+    if (them_pawns & pawn_attacks_sq(t, sq, other(by))) != 0 {
+        return true
+    }
+    if (b.bb[bb_index(by, KNIGHT)] & t.knight[sq]) != 0 {
+        return true
+    }
+    if (b.bb[bb_index(by, KING)] & t.king[sq]) != 0 {
+        return true
+    }
+    let occ = b.all
+    let bishops = b.bb[bb_index(by, BISHOP)] | b.bb[bb_index(by, QUEEN)]
+    if (bishops & bishop_attacks(t, sq, occ)) != 0 {
+        return true
+    }
+    let rooks = b.bb[bb_index(by, ROOK)] | b.bb[bb_index(by, QUEEN)]
+    if (rooks & rook_attacks(t, sq, occ)) != 0 {
+        return true
+    }
+    false
+}
+
+pub fn Board.in_check(b: Board, t: Tables) -> bool {
+    Board.square_attacked(b, t, b.king[b.side.to_u64()].to_u64(), other(b.side))
+}
+
+pub fn Board.make(mut b: Board, t: Tables, mv: u16) -> Undo {
+    let from = move_from(mv)
+    let to = move_to(mv)
+    let kind = move_kind(mv)
+    let us = b.side
+    let them = other(us)
+    let undo = Undo {
+        captured: EMPTY,
+        castle: b.castle,
+        ep: b.ep,
+        halfmove: b.halfmove,
+        hash: b.hash,
+    }
+    b.hash ^= Board.hash_extras(b, t)
+    if b.ep != EP_NONE {
+        b.ep = EP_NONE
+    }
+    let piece = b.mailbox[from]
+    if piece_type(piece) == PAWN || kind_is_capture(kind) {
+        b.halfmove = 0
+    } else {
+        b.halfmove += 1
+    }
+    if kind == KIND_EP {
+        let cap_sq = if us == WHITE { to - 8 } else { to + 8 }
+        undo.captured = Board.clear_sq(mut b, t, cap_sq)
+        let _ = Board.clear_sq(mut b, t, from)
+        Board.place(mut b, t, to, piece)
+    } else if kind == KIND_CASTLE {
+        let _ = Board.clear_sq(mut b, t, from)
+        Board.place(mut b, t, to, piece)
+        if to == 6 {
+            let _ = Board.clear_sq(mut b, t, 7)
+            Board.place(mut b, t, 5, piece_of(WHITE, ROOK))
+        } else if to == 2 {
+            let _ = Board.clear_sq(mut b, t, 0)
+            Board.place(mut b, t, 3, piece_of(WHITE, ROOK))
+        } else if to == 62 {
+            let _ = Board.clear_sq(mut b, t, 63)
+            Board.place(mut b, t, 61, piece_of(BLACK, ROOK))
+        } else {
+            let _ = Board.clear_sq(mut b, t, 56)
+            Board.place(mut b, t, 59, piece_of(BLACK, ROOK))
+        }
+    } else {
+        if kind_is_capture(kind) {
+            undo.captured = Board.clear_sq(mut b, t, to)
+        }
+        let _ = Board.clear_sq(mut b, t, from)
+        if kind_is_promo(kind) {
+            Board.place(mut b, t, to, piece_of(us, promo_type(kind)))
+        } else {
+            Board.place(mut b, t, to, piece)
+        }
+        if kind == KIND_DOUBLE {
+            b.ep = if us == WHITE { (from + 8).to_u8() } else { (from - 8).to_u8() }
+        }
+    }
+    b.castle &= CASTLE_MASK[from]
+    b.castle &= CASTLE_MASK[to]
+    if us == BLACK {
+        b.fullmove += 1
+    }
+    b.side = them
+    b.hash ^= Board.hash_extras(b, t)
+    undo
+}
+
+pub fn Board.unmake(mut b: Board, t: Tables, mv: u16, undo: Undo) {
+    let from = move_from(mv)
+    let to = move_to(mv)
+    let kind = move_kind(mv)
+    let us = other(b.side)
+    if us == BLACK {
+        b.fullmove -= 1
+    }
+    b.side = us
+    b.castle = undo.castle
+    b.ep = undo.ep
+    b.halfmove = undo.halfmove
+    if kind == KIND_CASTLE {
+        let piece = b.mailbox[to]
+        let _ = Board.clear_sq(mut b, t, to)
+        Board.place(mut b, t, from, piece)
+        if to == 6 {
+            let _ = Board.clear_sq(mut b, t, 5)
+            Board.place(mut b, t, 7, piece_of(WHITE, ROOK))
+        } else if to == 2 {
+            let _ = Board.clear_sq(mut b, t, 3)
+            Board.place(mut b, t, 0, piece_of(WHITE, ROOK))
+        } else if to == 62 {
+            let _ = Board.clear_sq(mut b, t, 61)
+            Board.place(mut b, t, 63, piece_of(BLACK, ROOK))
+        } else {
+            let _ = Board.clear_sq(mut b, t, 59)
+            Board.place(mut b, t, 56, piece_of(BLACK, ROOK))
+        }
+    } else if kind == KIND_EP {
+        let piece = b.mailbox[to]
+        let _ = Board.clear_sq(mut b, t, to)
+        Board.place(mut b, t, from, piece)
+        let cap_sq = if us == WHITE { to - 8 } else { to + 8 }
+        Board.place(mut b, t, cap_sq, undo.captured)
+    } else {
+        let mover = b.mailbox[to]
+        let _ = Board.clear_sq(mut b, t, to)
+        if kind_is_promo(kind) {
+            Board.place(mut b, t, from, piece_of(us, PAWN))
+        } else {
+            Board.place(mut b, t, from, mover)
+        }
+        if undo.captured != EMPTY {
+            Board.place(mut b, t, to, undo.captured)
+        }
+    }
+    b.hash = undo.hash
+}

@@ -1,0 +1,21 @@
+namespace blood_chess
+
+test "knight from a1 has two squares" {
+    let a = knight_from(0)
+    assert std.u64.popcount(a) == 2
+    assert (a & sq_bb(17)) != 0
+    assert (a & sq_bb(10)) != 0
+}
+
+test "magic bishop and rook attacks match ray walks on random occupancies" {
+    let t = Tables.new()
+    let rng = Rng64.new(1)
+    let n: u64 = 0
+    while n < 64 {
+        let occ = rng.next()
+        let sq = n
+        assert rook_attacks(t, sq, occ) == slider_attacks_slow(sq, occ, false)
+        assert bishop_attacks(t, sq, occ) == slider_attacks_slow(sq, occ, true)
+        n += 1
+    }
+}

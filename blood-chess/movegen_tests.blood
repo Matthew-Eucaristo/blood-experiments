@@ -1,0 +1,27 @@
+namespace blood_chess
+
+test "startpos perft 1 to 4" {
+    let t = Tables.new()
+    let b = Board.startpos(t)
+    assert perft(mut b, t, 1) == 20
+    assert perft(mut b, t, 2) == 400
+    assert perft(mut b, t, 3) == 8902
+    assert perft(mut b, t, 4) == 197281
+}
+
+test "kiwipete perft 1 to 3" {
+    let t = Tables.new()
+    let b = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", t) ?? Board.empty()
+    assert perft(mut b, t, 1) == 48
+    assert perft(mut b, t, 2) == 2039
+    assert perft(mut b, t, 3) == 97862
+}
+
+test "position 3 perft 1 to 4" {
+    let t = Tables.new()
+    let b = parse_fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", t) ?? Board.empty()
+    assert perft(mut b, t, 1) == 14
+    assert perft(mut b, t, 2) == 191
+    assert perft(mut b, t, 3) == 2812
+    assert perft(mut b, t, 4) == 43238
+}

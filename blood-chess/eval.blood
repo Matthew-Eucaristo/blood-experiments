@@ -1,0 +1,270 @@
+namespace blood_chess
+
+pub const MATE: i32 = 30000
+pub const MATE_IN_MAX: i32 = 29000
+pub const DRAW: i32 = 0
+
+pub const PIECE_VAL: [i32; 6] = [100, 320, 330, 500, 900, 0]
+pub const PIECE_VAL_EG: [i32; 6] = [120, 300, 310, 520, 950, 0]
+
+pub const PST_MG: [i32; 384] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5, 5, 10, 25, 25, 10, 5, 5,
+    0, 0, 0, 20, 20, 0, 0, 0,
+    5, -5, -10, 0, 0, -10, -5, 5,
+    5, 10, 10, -20, -20, 10, 10, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    -50, -40, -30, -30, -30, -30, -40, -50,
+    -40, -20, 0, 0, 0, 0, -20, -40,
+    -30, 0, 10, 15, 15, 10, 0, -30,
+    -30, 5, 15, 20, 20, 15, 5, -30,
+    -30, 0, 15, 20, 20, 15, 0, -30,
+    -30, 5, 10, 15, 15, 10, 5, -30,
+    -40, -20, 0, 5, 5, 0, -20, -40,
+    -50, -40, -30, -30, -30, -30, -40, -50,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10,
+    -10, 0, 10, 10, 10, 10, 0, -10,
+    -10, 10, 10, 10, 10, 10, 10, -10,
+    -10, 5, 0, 0, 0, 0, 5, -10,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    5, 10, 10, 10, 10, 10, 10, 5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    0, 0, 0, 5, 5, 0, 0, 0,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 5, 5, 5, 0, -10,
+    -5, 0, 5, 5, 5, 5, 0, -5,
+    0, 0, 5, 5, 5, 5, 0, 0,
+    -10, 5, 5, 5, 5, 5, 0, -10,
+    -10, 0, 5, 0, 0, 0, 0, -10,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -20, -30, -30, -40, -40, -30, -30, -20,
+    -10, -20, -20, -20, -20, -20, -20, -10,
+    20, 20, 0, 0, 0, 0, 20, 20,
+    20, 30, 10, 0, 0, 10, 30, 20,
+]
+
+pub const PST_EG: [i32; 384] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    80, 80, 80, 80, 80, 80, 80, 80,
+    30, 30, 40, 50, 50, 40, 30, 30,
+    20, 20, 20, 30, 30, 20, 20, 20,
+    10, 10, 10, 20, 20, 10, 10, 10,
+    5, 5, 5, 10, 10, 5, 5, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    -40, -30, -20, -20, -20, -20, -30, -40,
+    -30, -10, 0, 5, 5, 0, -10, -30,
+    -20, 0, 10, 15, 15, 10, 0, -20,
+    -20, 5, 15, 20, 20, 15, 5, -20,
+    -20, 0, 15, 20, 20, 15, 0, -20,
+    -20, 5, 10, 15, 15, 10, 5, -20,
+    -30, -10, 0, 5, 5, 0, -10, -30,
+    -40, -30, -20, -20, -20, -20, -30, -40,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10,
+    -10, 0, 10, 10, 10, 10, 0, -10,
+    -10, 10, 10, 10, 10, 10, 10, -10,
+    -10, 5, 0, 0, 0, 0, 5, -10,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    5, 10, 10, 10, 10, 10, 10, 5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    0, 0, 0, 5, 5, 0, 0, 0,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -10, 0, 5, 5, 5, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10,
+    0, 0, 10, 15, 15, 10, 0, 0,
+    -5, 0, 10, 15, 15, 10, 0, -5,
+    -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -50, -40, -30, -20, -20, -30, -40, -50,
+    -30, -20, -10, 0, 0, -10, -20, -30,
+    -30, -10, 20, 30, 30, 20, -10, -30,
+    -30, -10, 30, 40, 40, 30, -10, -30,
+    -30, -10, 20, 30, 30, 20, -10, -30,
+    -30, -10, 10, 20, 20, 10, -10, -30,
+    -30, -30, 0, 0, 0, 0, -30, -30,
+    -50, -30, -30, -30, -30, -30, -30, -50,
+]
+
+pub fn rel_sq(sq: u64, color: u8) -> u64 {
+    if color == WHITE {
+        sq ^ 56
+    } else {
+        sq
+    }
+}
+
+pub fn phase_of(b: Board) -> i32 {
+    let n = std.u64.popcount(b.bb[bb_index(WHITE, KNIGHT)] | b.bb[bb_index(BLACK, KNIGHT)]).to_i32()
+    let bi = std.u64.popcount(b.bb[bb_index(WHITE, BISHOP)] | b.bb[bb_index(BLACK, BISHOP)]).to_i32()
+    let r = std.u64.popcount(b.bb[bb_index(WHITE, ROOK)] | b.bb[bb_index(BLACK, ROOK)]).to_i32()
+    let q = std.u64.popcount(b.bb[bb_index(WHITE, QUEEN)] | b.bb[bb_index(BLACK, QUEEN)]).to_i32()
+    let p = n + bi + r * 2 + q * 4
+    if p > 24 { 24 } else { p }
+}
+
+pub fn isolated(pawns: u64, file: u64) -> bool {
+    let adj: u64 = 0
+    if file > 0 {
+        adj |= A_FILE << (file - 1)
+    }
+    if file < 7 {
+        adj |= A_FILE << (file + 1)
+    }
+    (pawns & adj) == 0
+}
+
+@overflow(wrap)
+pub fn passed(enemy: u64, sq: u64, color: u8) -> bool {
+    let file = sq_file(sq)
+    let mask = A_FILE << file
+    if file > 0 {
+        mask |= A_FILE << (file - 1)
+    }
+    if file < 7 {
+        mask |= A_FILE << (file + 1)
+    }
+    let ahead: u64 = 0
+    if color == WHITE {
+        let i = sq_rank(sq) + 1
+        while i < 8 {
+            ahead |= 0xFFu64 << (i * 8)
+            i += 1
+        }
+    } else {
+        let i: u64 = 0
+        while i < sq_rank(sq) {
+            ahead |= 0xFFu64 << (i * 8)
+            i += 1
+        }
+    }
+    (enemy & mask & ahead) == 0
+}
+
+pub fn eval_side(b: Board, t: Tables, color: u8) -> (i32, i32) {
+    let mg: i32 = 0
+    let eg: i32 = 0
+    let pt: u8 = 0
+    while pt < 6 {
+        let mut_bb = b.bb[bb_index(color, pt)]
+        let bits = mut_bb
+        while bits != 0 {
+            let (sq, rest) = pop_lsb(bits)
+            bits = rest
+            mg += PIECE_VAL[pt.to_u64()]
+            eg += PIECE_VAL_EG[pt.to_u64()]
+            let rs = rel_sq(sq, color)
+            let idx = pt.to_u64() * 64 + rs
+            mg += PST_MG[idx]
+            eg += PST_EG[idx]
+            if pt == PAWN {
+                let ours = b.bb[bb_index(color, PAWN)]
+                let theirs = b.bb[bb_index(other(color), PAWN)]
+                let f = sq_file(sq)
+                if isolated(ours, f) {
+                    mg -= 12
+                    eg -= 18
+                }
+                if (ours & (A_FILE << f) & (sq_bb(sq) - 1)) != 0 {
+                    mg -= 8
+                    eg -= 12
+                }
+                if passed(theirs, sq, color) {
+                    let rr = if color == WHITE { sq_rank(sq) } else { 7 - sq_rank(sq) }
+                    mg += (rr * 8).to_i32()
+                    eg += (rr * 14).to_i32()
+                }
+            } else if pt == KING {
+                let shield = 0
+                let ks = sq
+                if color == WHITE {
+                    shield = std.u64.popcount(b.bb[bb_index(WHITE, PAWN)] & t.king[ks] & RANK_2).to_i32()
+                } else {
+                    shield = std.u64.popcount(b.bb[bb_index(BLACK, PAWN)] & t.king[ks] & RANK_7).to_i32()
+                }
+                mg += shield * 8
+            } else {
+                let att = if pt == KNIGHT {
+                    t.knight[sq]
+                } else if pt == BISHOP {
+                    bishop_attacks(t, sq, b.all)
+                } else if pt == ROOK {
+                    rook_attacks(t, sq, b.all)
+                } else {
+                    queen_attacks(t, sq, b.all)
+                }
+                let mob = std.u64.popcount(att & ~b.occ[color.to_u64()]).to_i32()
+                mg += mob * 2
+                eg += mob
+            }
+        }
+        pt += 1
+    }
+    (mg, eg)
+}
+
+pub fn eval(b: Board, t: Tables) -> i32 {
+    let (wmg, weg) = eval_side(b, t, WHITE)
+    let (bmg, beg) = eval_side(b, t, BLACK)
+    let ph = phase_of(b)
+    let mg = wmg - bmg
+    let eg = weg - beg
+    let mix = (mg * ph + eg * (24 - ph)) / 24
+    if b.side == WHITE { mix } else { -mix }
+}
+
+pub fn insufficient_material(b: Board) -> bool {
+    if (b.bb[bb_index(WHITE, PAWN)] | b.bb[bb_index(BLACK, PAWN)] | b.bb[bb_index(WHITE, ROOK)] | b.bb[bb_index(BLACK, ROOK)] | b.bb[bb_index(WHITE, QUEEN)] | b.bb[bb_index(BLACK, QUEEN)]) != 0 {
+        return false
+    }
+    let wn = std.u64.popcount(b.bb[bb_index(WHITE, KNIGHT)])
+    let bn = std.u64.popcount(b.bb[bb_index(BLACK, KNIGHT)])
+    let wb = std.u64.popcount(b.bb[bb_index(WHITE, BISHOP)])
+    let bb_n = std.u64.popcount(b.bb[bb_index(BLACK, BISHOP)])
+    let minors = wn + bn + wb + bb_n
+    minors <= 1 || (minors == 2 && wn + bn == 2)
+}
+
+pub fn is_draw(b: Board, hist: [u64; 128], hist_n: u64) -> bool {
+    if b.halfmove >= 100 {
+        return true
+    }
+    if insufficient_material(b) {
+        return true
+    }
+    let reps: u64 = 0
+    let i: u64 = 0
+    while i < hist_n {
+        if hist[i] == b.hash {
+            reps += 1
+            if reps >= 2 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}

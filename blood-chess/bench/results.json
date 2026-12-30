@@ -1,0 +1,1429 @@
+{
+  "experiment": "blood-chess",
+  "blood": "0.0.28",
+  "algorithm": "from-scratch UCI chess engine: magic bitboards, legal movegen, handwritten eval, single-thread PVS",
+  "speedup_definition": "peer_median_wall_s / blood_median_wall_s for perft/search wall time; >1 means Blood finished sooner. Match Elo is blood minus opponent.",
+  "bulk_leaf_count": "Blood, C++, and Rust bulk-count depth-1 leaves (return legal move count without walking into them). Stockfish 19 `go perft` also bulk-counts; it is an established-engine reference, not a same-algorithm port.",
+  "nps_caveat": "Nodes/second and time-to-depth are not comparable across engines with different search and evaluation. Do not read Blood NPS vs Stockfish as a like-for-like win.",
+  "tie_band": "speedup inside 0.95\u20131.05 is a tie",
+  "machine": {
+    "os": "Linux 6.12.120+ x86_64",
+    "kernel": "6.12.120+",
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "cores": 4,
+    "ram": "16387336 kB",
+    "python": "3.12.3",
+    "hostname_omitted": true
+  },
+  "tools": {
+    "blood": "blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)",
+    "g++": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "rustc": "rustc 1.83.0 (90b35a623 2024-11-26)",
+    "stockfish": "id name Stockfish 19",
+    "weiss": "Weiss 2.0 (built -O3 -flto -march=native, PGO skipped)",
+    "fastchess": "fastchess alpha 1.8.3 compiled for ubuntu-22.04 20261107-d7b47e8 (CI) ",
+    "python": "3.12.3"
+  },
+  "compile": {
+    "blood": {
+      "seconds": 0.02401218399973004,
+      "binary": "/agent/repos/blood-experiments/blood-chess/blood-chess",
+      "bytes": 547232,
+      "cmd": "env BLOOD_TOOLCHAIN=0.0.28 blood build --release -o blood-chess",
+      "note": "package rebuild; toolchain cache in ~/.blood is not deleted"
+    },
+    "cpp": {
+      "seconds": 2.119353117999708,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/cpp/engine",
+      "bytes": 108920,
+      "cmd": "make -B"
+    },
+    "rust": {
+      "seconds": 1.1877334820001124,
+      "binary": "/agent/repos/blood-experiments/blood-chess/peers/rust/target/release/engine",
+      "bytes": 549448,
+      "cmd": "env CARGO_INCREMENTAL=0 RUSTFLAGS=-C target-cpu=native cargo build --release",
+      "note": "cargo clean then --release; crates already downloaded"
+    }
+  },
+  "jobs": [
+    {
+      "engine": "blood",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 4865609,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.37713498000084655,
+        "mean": 0.3792137054000705,
+        "stdev": 0.010863410723781735,
+        "min": 0.36855142599961255,
+        "max": 0.39953600599983474,
+        "q1": 0.3715288800003691,
+        "q3": 0.3793172349996894,
+        "iqr": 0.0077883549993202905,
+        "samples": [
+          0.36855142599961255,
+          0.3715288800003691,
+          0.37713498000084655,
+          0.3793172349996894,
+          0.39953600599983474
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "light"
+    },
+    {
+      "engine": "cpp",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 4865609,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.30925649700020585,
+        "mean": 0.3087071484000262,
+        "stdev": 0.008130008407798518,
+        "min": 0.29870802699952037,
+        "max": 0.319031711000207,
+        "q1": 0.30042049399980897,
+        "q3": 0.3161190130003888,
+        "iqr": 0.015698519000579836,
+        "samples": [
+          0.29870802699952037,
+          0.30042049399980897,
+          0.30925649700020585,
+          0.3161190130003888,
+          0.319031711000207
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "light"
+    },
+    {
+      "engine": "rust",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 4865609,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.3402749439992476,
+        "mean": 0.3399803261998386,
+        "stdev": 0.003924047489635315,
+        "min": 0.3327651719991991,
+        "max": 0.34421328300049936,
+        "q1": 0.34003647700046713,
+        "q3": 0.3426117549997798,
+        "iqr": 0.002575277999312675,
+        "samples": [
+          0.3327651719991991,
+          0.34003647700046713,
+          0.3402749439992476,
+          0.3426117549997798,
+          0.34421328300049936
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "light"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 4865609,
+      "bulk_leaf_count": true,
+      "warmup": 2,
+      "repeats": 7,
+      "wall_s": {
+        "n": 7,
+        "median": 0.4388258999997561,
+        "mean": 0.45081508742857423,
+        "stdev": 0.02970848408381322,
+        "min": 0.4355318290008654,
+        "max": 0.523307233000196,
+        "q1": 0.4369508619993212,
+        "q3": 0.4443951299999753,
+        "iqr": 0.0074442680006541195,
+        "samples": [
+          0.4355318290008654,
+          0.4369508619993212,
+          0.4375089340001068,
+          0.4388258999997561,
+          0.43918572399979894,
+          0.4443951299999753,
+          0.523307233000196
+        ]
+      },
+      "noisy": true,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "light"
+    },
+    {
+      "engine": "blood",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 6,
+      "nodes": 119060324,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 4.058381806000398,
+        "mean": 4.075981948000117,
+        "stdev": 0.03598534830235344,
+        "min": 4.051430960999824,
+        "max": 4.146732727000199,
+        "q1": 4.053092367999852,
+        "q3": 4.070271878000312,
+        "iqr": 0.01717951000046014,
+        "samples": [
+          4.051430960999824,
+          4.053092367999852,
+          4.058381806000398,
+          4.070271878000312,
+          4.146732727000199
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium"
+    },
+    {
+      "engine": "cpp",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 6,
+      "nodes": 119060324,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 3.2229251250000743,
+        "mean": 3.2377700922001167,
+        "stdev": 0.02777703001074341,
+        "min": 3.214224323000053,
+        "max": 3.2909047449993523,
+        "q1": 3.2217073970005004,
+        "q3": 3.239088871000604,
+        "iqr": 0.01738147400010348,
+        "samples": [
+          3.214224323000053,
+          3.2217073970005004,
+          3.2229251250000743,
+          3.239088871000604,
+          3.2909047449993523
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium"
+    },
+    {
+      "engine": "rust",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 6,
+      "nodes": 119060324,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 3.7696702929997628,
+        "mean": 3.7825278552001693,
+        "stdev": 0.05152205418361767,
+        "min": 3.7030272880001576,
+        "max": 3.849020577000374,
+        "q1": 3.763592381000308,
+        "q3": 3.8273287370002436,
+        "iqr": 0.06373635599993577,
+        "samples": [
+          3.7030272880001576,
+          3.763592381000308,
+          3.7696702929997628,
+          3.8273287370002436,
+          3.849020577000374
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "depth": 6,
+      "nodes": 119060324,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 1.0181287890000021,
+        "mean": 1.0240414394000255,
+        "stdev": 0.014501999638184077,
+        "min": 1.009329940000498,
+        "max": 1.050114580999434,
+        "q1": 1.0140540980000878,
+        "q3": 1.028579789000105,
+        "iqr": 0.014525691000017105,
+        "samples": [
+          1.009329940000498,
+          1.0140540980000878,
+          1.0181287890000021,
+          1.028579789000105,
+          1.050114580999434
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium"
+    },
+    {
+      "engine": "blood",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 4,
+      "nodes": 4085603,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.34220068299964623,
+        "mean": 0.3476648961999672,
+        "stdev": 0.012280522809189036,
+        "min": 0.33816819000003306,
+        "max": 0.3718026810001902,
+        "q1": 0.34092343500014977,
+        "q3": 0.3452294919998167,
+        "iqr": 0.004306056999666907,
+        "samples": [
+          0.33816819000003306,
+          0.34092343500014977,
+          0.34220068299964623,
+          0.3452294919998167,
+          0.3718026810001902
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium-kiwi"
+    },
+    {
+      "engine": "cpp",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 4,
+      "nodes": 4085603,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.31821674699949654,
+        "mean": 0.3130707065998649,
+        "stdev": 0.013378437077444093,
+        "min": 0.2962881869998455,
+        "max": 0.3299581629999011,
+        "q1": 0.29844926799978566,
+        "q3": 0.3224411680002959,
+        "iqr": 0.023991900000510213,
+        "samples": [
+          0.2962881869998455,
+          0.29844926799978566,
+          0.31821674699949654,
+          0.3224411680002959,
+          0.3299581629999011
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium-kiwi"
+    },
+    {
+      "engine": "rust",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 4,
+      "nodes": 4085603,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.31415963000017655,
+        "mean": 0.31521917280024353,
+        "stdev": 0.004316643791388145,
+        "min": 0.30979063599988876,
+        "max": 0.32304943000053754,
+        "q1": 0.3141227739997703,
+        "q3": 0.31497339400084456,
+        "iqr": 0.0008506200010742759,
+        "samples": [
+          0.30979063599988876,
+          0.3141227739997703,
+          0.31415963000017655,
+          0.31497339400084456,
+          0.32304943000053754
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium-kiwi"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 4,
+      "nodes": 4085603,
+      "bulk_leaf_count": true,
+      "warmup": 2,
+      "repeats": 7,
+      "wall_s": {
+        "n": 7,
+        "median": 0.4335741560007591,
+        "mean": 0.44475819100028147,
+        "stdev": 0.027337917796078807,
+        "min": 0.43157792200054246,
+        "max": 0.5115544520003823,
+        "q1": 0.43175644799976,
+        "q3": 0.43706318000022293,
+        "iqr": 0.005306732000462944,
+        "samples": [
+          0.43157792200054246,
+          0.43175644799976,
+          0.43208482199952414,
+          0.4335741560007591,
+          0.43569635700077924,
+          0.43706318000022293,
+          0.5115544520003823
+        ]
+      },
+      "noisy": true,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "medium-kiwi"
+    },
+    {
+      "engine": "blood",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.6654110700001183,
+        "mean": 0.6690757512000346,
+        "stdev": 0.022162702725162686,
+        "min": 0.6431826540001566,
+        "max": 0.6989497240001583,
+        "q1": 0.6479469559999416,
+        "q3": 0.689888351999798,
+        "iqr": 0.04194139599985647,
+        "samples": [
+          0.6431826540001566,
+          0.6479469559999416,
+          0.6654110700001183,
+          0.689888351999798,
+          0.6989497240001583
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3"
+    },
+    {
+      "engine": "cpp",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.5693531460001395,
+        "mean": 0.5797963986000468,
+        "stdev": 0.018214600287220137,
+        "min": 0.5621305659997233,
+        "max": 0.6089397040004769,
+        "q1": 0.5653536270001496,
+        "q3": 0.5932049499997447,
+        "iqr": 0.02785132299959514,
+        "samples": [
+          0.5621305659997233,
+          0.5653536270001496,
+          0.5693531460001395,
+          0.5932049499997447,
+          0.6089397040004769
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3"
+    },
+    {
+      "engine": "rust",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 0.5954978270001448,
+        "mean": 0.5965346829998452,
+        "stdev": 0.003663519977053434,
+        "min": 0.5925347109996437,
+        "max": 0.6019506749998982,
+        "q1": 0.5931336220000958,
+        "q3": 0.5995565799994438,
+        "iqr": 0.006422957999348,
+        "samples": [
+          0.5925347109996437,
+          0.5931336220000958,
+          0.5954978270001448,
+          0.5995565799994438,
+          0.6019506749998982
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "depth": 6,
+      "nodes": 11030083,
+      "bulk_leaf_count": true,
+      "warmup": 2,
+      "repeats": 7,
+      "wall_s": {
+        "n": 7,
+        "median": 0.5138505080003597,
+        "mean": 0.5263695465711342,
+        "stdev": 0.0284741236172571,
+        "min": 0.5108629259993904,
+        "max": 0.5953468419993442,
+        "q1": 0.5116961819994685,
+        "q3": 0.5245729839998603,
+        "iqr": 0.012876802000391763,
+        "samples": [
+          0.5108629259993904,
+          0.5116961819994685,
+          0.5130873440002688,
+          0.5138505080003597,
+          0.5151700399992478,
+          0.5245729839998603,
+          0.5953468419993442
+        ]
+      },
+      "noisy": true,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-pos3"
+    },
+    {
+      "engine": "blood",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 6.648231709000356,
+        "mean": 6.673475048600267,
+        "stdev": 0.10822491766054088,
+        "min": 6.566450966000048,
+        "max": 6.8514023630004885,
+        "q1": 6.56766546200015,
+        "q3": 6.733624743000291,
+        "iqr": 0.16595928100014135,
+        "samples": [
+          6.566450966000048,
+          6.56766546200015,
+          6.648231709000356,
+          6.733624743000291,
+          6.8514023630004885
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-kiwi"
+    },
+    {
+      "engine": "cpp",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 5.425266735999685,
+        "mean": 5.5863411482001535,
+        "stdev": 0.25576255204013715,
+        "min": 5.416432752999754,
+        "max": 6.08237355700021,
+        "q1": 5.424476099000458,
+        "q3": 5.583156596000663,
+        "iqr": 0.15868049700020492,
+        "samples": [
+          5.416432752999754,
+          5.424476099000458,
+          5.425266735999685,
+          5.583156596000663,
+          6.08237355700021
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-kiwi"
+    },
+    {
+      "engine": "rust",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 5.696657158000562,
+        "mean": 5.730438088399933,
+        "stdev": 0.05655792007603173,
+        "min": 5.695729352999479,
+        "max": 5.841824578000342,
+        "q1": 5.696318345999316,
+        "q3": 5.721661006999966,
+        "iqr": 0.02534266100064997,
+        "samples": [
+          5.695729352999479,
+          5.696318345999316,
+          5.696657158000562,
+          5.721661006999966,
+          5.841824578000342
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-kiwi"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "depth": 5,
+      "nodes": 193690690,
+      "bulk_leaf_count": true,
+      "warmup": 1,
+      "repeats": 5,
+      "wall_s": {
+        "n": 5,
+        "median": 1.2365059849998943,
+        "mean": 1.2365269932002776,
+        "stdev": 0.01723230218947061,
+        "min": 1.2074351270002808,
+        "max": 1.2564636030001566,
+        "q1": 1.2311438230008207,
+        "q3": 1.2510864280002352,
+        "iqr": 0.01994260499941447,
+        "samples": [
+          1.2074351270002808,
+          1.2311438230008207,
+          1.2365059849998943,
+          1.2510864280002352,
+          1.2564636030001566
+        ]
+      },
+      "noisy": false,
+      "pinned_core": "0",
+      "group": "perft",
+      "label": "heavy-kiwi"
+    }
+  ],
+  "search": [
+    {
+      "engine": "blood",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "target_depth": 8,
+      "reached_depth": 8,
+      "nodes_median": 91477.0,
+      "wall_s": {
+        "n": 5,
+        "median": 0.03831592299957265,
+        "mean": 0.038286788999903364,
+        "stdev": 0.00017722355145634693,
+        "min": 0.03804316399964591,
+        "max": 0.038573171999814804,
+        "q1": 0.03817261400035932,
+        "q3": 0.03832907200012414,
+        "iqr": 0.00015645799976482522,
+        "samples": [
+          0.03804316399964591,
+          0.03817261400035932,
+          0.03831592299957265,
+          0.03832907200012414,
+          0.038573171999814804
+        ]
+      },
+      "nps": {
+        "n": 5,
+        "median": 2472351.0,
+        "mean": 2472351.0,
+        "stdev": 0.0,
+        "min": 2472351.0,
+        "max": 2472351.0,
+        "q1": 2472351.0,
+        "q3": 2472351.0,
+        "iqr": 0.0,
+        "samples": [
+          2472351.0,
+          2472351.0,
+          2472351.0,
+          2472351.0,
+          2472351.0
+        ]
+      },
+      "noisy": false,
+      "note": "same-algorithm search kernel as Blood"
+    },
+    {
+      "engine": "cpp",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "target_depth": 8,
+      "reached_depth": 8,
+      "nodes_median": 91477.0,
+      "wall_s": {
+        "n": 7,
+        "median": 0.02840051500061236,
+        "mean": 0.03145870742875039,
+        "stdev": 0.007114158555810996,
+        "min": 0.028257865000341553,
+        "max": 0.04885127899979125,
+        "q1": 0.028306756999882055,
+        "q3": 0.02961772500020743,
+        "iqr": 0.0013109680003253743,
+        "samples": [
+          0.028257865000341553,
+          0.028306756999882055,
+          0.028358665000268957,
+          0.02840051500061236,
+          0.028418146000149136,
+          0.02961772500020743,
+          0.04885127899979125
+        ]
+      },
+      "nps": {
+        "n": 7,
+        "median": 4356047.0,
+        "mean": 4032172.1428571427,
+        "stdev": 715761.9497792801,
+        "min": 2286925.0,
+        "max": 4356047.0,
+        "q1": 4158045.0,
+        "q3": 4356047.0,
+        "iqr": 198002.0,
+        "samples": [
+          2286925.0,
+          4158045.0,
+          4356047.0,
+          4356047.0,
+          4356047.0,
+          4356047.0,
+          4356047.0
+        ]
+      },
+      "noisy": true,
+      "note": "same-algorithm search kernel as Blood"
+    },
+    {
+      "engine": "rust",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "target_depth": 8,
+      "reached_depth": 8,
+      "nodes_median": 91477.0,
+      "wall_s": {
+        "n": 5,
+        "median": 0.033858261999739625,
+        "mean": 0.03383372019980015,
+        "stdev": 0.0017231034716628552,
+        "min": 0.03181387999939034,
+        "max": 0.0359595050003918,
+        "q1": 0.03200246500000503,
+        "q3": 0.03553448899947398,
+        "iqr": 0.0035320239994689473,
+        "samples": [
+          0.03181387999939034,
+          0.03200246500000503,
+          0.033858261999739625,
+          0.03553448899947398,
+          0.0359595050003918
+        ]
+      },
+      "nps": {
+        "n": 5,
+        "median": 3659080.0,
+        "mean": 3611647.2,
+        "stdev": 190875.86340907536,
+        "min": 3388037.0,
+        "max": 3811541.0,
+        "q1": 3388037.0,
+        "q3": 3811541.0,
+        "iqr": 423504.0,
+        "samples": [
+          3388037.0,
+          3388037.0,
+          3659080.0,
+          3811541.0,
+          3811541.0
+        ]
+      },
+      "noisy": false,
+      "note": "same-algorithm search kernel as Blood"
+    },
+    {
+      "engine": "stockfish",
+      "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "target_depth": 8,
+      "reached_depth": 8,
+      "nodes_median": 2712.0,
+      "wall_s": {
+        "n": 5,
+        "median": 0.003210688999388367,
+        "mean": 0.0032717413996579126,
+        "stdev": 0.00014899696676133834,
+        "min": 0.0031258379995051655,
+        "max": 0.003534953999405843,
+        "q1": 0.003156658999614592,
+        "q3": 0.003330567000375595,
+        "iqr": 0.00017390800076100277,
+        "samples": [
+          0.0031258379995051655,
+          0.003156658999614592,
+          0.003210688999388367,
+          0.003330567000375595,
+          0.003534953999405843
+        ]
+      },
+      "nps": {
+        "n": 5,
+        "median": 904000.0,
+        "mean": 904000.0,
+        "stdev": 0.0,
+        "min": 904000.0,
+        "max": 904000.0,
+        "q1": 904000.0,
+        "q3": 904000.0,
+        "iqr": 0.0,
+        "samples": [
+          904000.0,
+          904000.0,
+          904000.0,
+          904000.0,
+          904000.0
+        ]
+      },
+      "noisy": false,
+      "note": "NPS and depth are not comparable across engines with different search/eval"
+    }
+  ],
+  "startup": {
+    "blood": {
+      "n": 5,
+      "median": 0.20916671400027553,
+      "mean": 0.20992766899998969,
+      "stdev": 0.002110639887038403,
+      "min": 0.20792317500036006,
+      "max": 0.21348403799947846,
+      "q1": 0.20799656300005154,
+      "q3": 0.21106785499978287,
+      "iqr": 0.0030712919997313293,
+      "samples": [
+        0.20792317500036006,
+        0.20799656300005154,
+        0.20916671400027553,
+        0.21106785499978287,
+        0.21348403799947846
+      ]
+    },
+    "cpp": {
+      "n": 5,
+      "median": 0.17523343100037891,
+      "mean": 0.1747824488000333,
+      "stdev": 0.0012045040317707697,
+      "min": 0.17283121699983894,
+      "max": 0.17640857100013818,
+      "q1": 0.1741757919999145,
+      "q3": 0.175263232999896,
+      "iqr": 0.0010874409999814816,
+      "samples": [
+        0.17283121699983894,
+        0.1741757919999145,
+        0.17523343100037891,
+        0.175263232999896,
+        0.17640857100013818
+      ]
+    },
+    "rust": {
+      "n": 5,
+      "median": 0.19689893400027358,
+      "mean": 0.1978164520001883,
+      "stdev": 0.004165301046495774,
+      "min": 0.1923686780000935,
+      "max": 0.2049652320001769,
+      "q1": 0.19587283800046862,
+      "q3": 0.19897657799992885,
+      "iqr": 0.003103739999460231,
+      "samples": [
+        0.1923686780000935,
+        0.19587283800046862,
+        0.19689893400027358,
+        0.19897657799992885,
+        0.2049652320001769
+      ]
+    },
+    "stockfish": {
+      "n": 5,
+      "median": 0.41626486600034696,
+      "mean": 0.4308392184000695,
+      "stdev": 0.02834883399544198,
+      "min": 0.4155819990000964,
+      "max": 0.4874758710002425,
+      "q1": 0.41568726999958017,
+      "q3": 0.41918608600008156,
+      "iqr": 0.0034988160005013924,
+      "samples": [
+        0.4155819990000964,
+        0.41568726999958017,
+        0.41626486600034696,
+        0.41918608600008156,
+        0.4874758710002425
+      ]
+    }
+  },
+  "rss": {
+    "blood": {
+      "rss_kib": 6732,
+      "peak_sum_rss_kib": 6732,
+      "waited_bestmove": true,
+      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+    },
+    "cpp": {
+      "rss_kib": 5968,
+      "peak_sum_rss_kib": 5968,
+      "waited_bestmove": true,
+      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+    },
+    "rust": {
+      "rss_kib": 4484,
+      "peak_sum_rss_kib": 4484,
+      "waited_bestmove": true,
+      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+    },
+    "stockfish": {
+      "rss_kib": 325332,
+      "peak_sum_rss_kib": 325212,
+      "waited_bestmove": true,
+      "note": "max VmHWM in process tree during go depth 6 Hash=16; Blood search is a fork so parent-only HWM undercounts"
+    }
+  },
+  "tactics": {
+    "blood": {
+      "solved": 13,
+      "total": 20,
+      "movetime_ms": 200,
+      "rate": 0.65,
+      "cases": [
+        {
+          "fen": "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "6k1/4Rppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e7e8",
+          "ok": true
+        },
+        {
+          "fen": "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+          "bm": [
+            "Ra8"
+          ],
+          "got": "a1a8",
+          "ok": true
+        },
+        {
+          "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 4",
+          "bm": [
+            "Qxf7"
+          ],
+          "got": "f3f7",
+          "ok": true
+        },
+        {
+          "fen": "4k3/8/4K3/8/8/8/8/4R3 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e1f1",
+          "ok": false
+        },
+        {
+          "fen": "k7/8/K7/8/8/8/8/1R6 w - - 0 1",
+          "bm": [
+            "Rb8"
+          ],
+          "got": "a6b6",
+          "ok": false
+        },
+        {
+          "fen": "6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "Qf8",
+            "Qxf7"
+          ],
+          "got": "f3a8",
+          "ok": false
+        },
+        {
+          "fen": "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "exd5"
+          ],
+          "got": "e4d5",
+          "ok": true
+        },
+        {
+          "fen": "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "dxe5"
+          ],
+          "got": "d4e5",
+          "ok": true
+        },
+        {
+          "fen": "2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1",
+          "bm": [
+            "Rxd8"
+          ],
+          "got": "c2c4",
+          "ok": false
+        },
+        {
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5",
+          "bm": [
+            "Nxf7"
+          ],
+          "got": "g5f7",
+          "ok": true
+        },
+        {
+          "fen": "8/8/8/3k4/8/3K4/8/7R w - - 0 1",
+          "bm": [
+            "Rh5"
+          ],
+          "got": "h1h5",
+          "ok": true
+        },
+        {
+          "fen": "6k1/ppp2ppp/8/8/8/8/PPP2PPP/4Q1K1 w - - 0 1",
+          "bm": [
+            "Qe8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "Nf3",
+            "Nc3"
+          ],
+          "got": "g1f3",
+          "ok": true
+        },
+        {
+          "fen": "8/5pk1/8/8/8/8/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "h4",
+            "g4"
+          ],
+          "got": "g2g4",
+          "ok": true
+        },
+        {
+          "fen": "4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "bm": [
+            "Rxe8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 1",
+          "bm": [
+            "Rxc8"
+          ],
+          "got": "c1c8",
+          "ok": true
+        },
+        {
+          "fen": "8/8/8/2k5/8/2K5/8/R7 w - - 0 1",
+          "bm": [
+            "Ra5"
+          ],
+          "got": "a1d1",
+          "ok": false
+        },
+        {
+          "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+          "bm": [
+            "e5",
+            "c5",
+            "e6"
+          ],
+          "got": "b8c6",
+          "ok": false
+        },
+        {
+          "fen": "8/8/4k3/8/4K3/8/8/4R3 w - - 0 1",
+          "bm": [
+            "Re6"
+          ],
+          "got": "e1d1",
+          "ok": false
+        }
+      ]
+    },
+    "stockfish": {
+      "solved": 14,
+      "total": 20,
+      "movetime_ms": 200,
+      "rate": 0.7,
+      "cases": [
+        {
+          "fen": "6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "6k1/4Rppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e7e8",
+          "ok": true
+        },
+        {
+          "fen": "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+          "bm": [
+            "Ra8"
+          ],
+          "got": "a1a8",
+          "ok": true
+        },
+        {
+          "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 4",
+          "bm": [
+            "Qxf7"
+          ],
+          "got": "f3f7",
+          "ok": true
+        },
+        {
+          "fen": "4k3/8/4K3/8/8/8/8/4R3 w - - 0 1",
+          "bm": [
+            "Re8"
+          ],
+          "got": "e1d1",
+          "ok": false
+        },
+        {
+          "fen": "k7/8/K7/8/8/8/8/1R6 w - - 0 1",
+          "bm": [
+            "Rb8"
+          ],
+          "got": "b1c1",
+          "ok": false
+        },
+        {
+          "fen": "6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "Qf8",
+            "Qxf7"
+          ],
+          "got": "f3a8",
+          "ok": false
+        },
+        {
+          "fen": "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "exd5"
+          ],
+          "got": "e4d5",
+          "ok": true
+        },
+        {
+          "fen": "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "dxe5"
+          ],
+          "got": "d4e5",
+          "ok": true
+        },
+        {
+          "fen": "2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1",
+          "bm": [
+            "Rxd8"
+          ],
+          "got": "h2h4",
+          "ok": false
+        },
+        {
+          "fen": "r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5",
+          "bm": [
+            "Nxf7"
+          ],
+          "got": "g5f7",
+          "ok": true
+        },
+        {
+          "fen": "8/8/8/3k4/8/3K4/8/7R w - - 0 1",
+          "bm": [
+            "Rh5"
+          ],
+          "got": "h1h5",
+          "ok": true
+        },
+        {
+          "fen": "6k1/ppp2ppp/8/8/8/8/PPP2PPP/4Q1K1 w - - 0 1",
+          "bm": [
+            "Qe8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+          "bm": [
+            "Nf3",
+            "Nc3"
+          ],
+          "got": "g1f3",
+          "ok": true
+        },
+        {
+          "fen": "8/5pk1/8/8/8/8/5PPP/6K1 w - - 0 1",
+          "bm": [
+            "h4",
+            "g4"
+          ],
+          "got": "g2g4",
+          "ok": true
+        },
+        {
+          "fen": "4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1",
+          "bm": [
+            "Rxe8"
+          ],
+          "got": "e1e8",
+          "ok": true
+        },
+        {
+          "fen": "2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 1",
+          "bm": [
+            "Rxc8"
+          ],
+          "got": "c1c8",
+          "ok": true
+        },
+        {
+          "fen": "8/8/8/2k5/8/2K5/8/R7 w - - 0 1",
+          "bm": [
+            "Ra5"
+          ],
+          "got": "a1d1",
+          "ok": false
+        },
+        {
+          "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+          "bm": [
+            "e5",
+            "c5",
+            "e6"
+          ],
+          "got": "e7e5",
+          "ok": true
+        },
+        {
+          "fen": "8/8/4k3/8/4K3/8/8/4R3 w - - 0 1",
+          "bm": [
+            "Re6"
+          ],
+          "got": "e1a1",
+          "ok": false
+        }
+      ]
+    }
+  },
+  "matches": [
+    {
+      "raw_tail": "g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3\nWarning; Bestmove does not match beginning of last PV - move b1c3 from sf1320\nInfo; info depth 11 seldepth 27 multipv 1 score cp -100 nodes 123672 nps 772950 hashfull 39 tbhits 0 time 160 pv e3d4 d7d4 d1b3 e7e6 b1c3 d4c4 b3c4 b5c4 f1c1 f6d5\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4\nWarning; Bestmove does not match beginning of last PV - move d1b3 from sf1320\nInfo; info depth 10 seldepth 11 multipv 1 score cp 445 nodes 27383 nps 829787 hashfull 8 tbhits 0 time 33 pv d1f3 d7c7 c3b5 c7b6 a1c1 c8d7\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4\nWarning; Bestmove does not match beginning of last PV - move a1c1 from sf1320\nInfo; info depth 11 seldepth 18 multipv 1 score cp 324 nodes 55593 nps 942254 hashfull 13 tbhits 0 time 59 pv a4b5 e7e6 b5a6 d4b4 a6a7 c8c7 f1b1 b4b3 b1b3 f8c5 b3c3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4 d1b3 d4c3 a3a4 d7d4\nWarning; Bestmove does not match beginning of last PV - move c1d1 from sf1320\nInfo; info depth 14 seldepth 18 multipv 1 score cp -170 nodes 167491 nps 833288 hashfull 53 tbhits 0 time 201 pv f1d1 d4c5 b3f7 d8d6 d1d6 c5d6 f7c4 c8d8 g2f3 e7e6 c1d1 f6d5 f3d5 c3c2 c4c2 e6d5 c2f5\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 g1f3 g8f6 d1a4 b8c6 a2a3 c8e6 g2g3 e6g4 c1e3 g4f3 e2f3 a7a6 f1g2 b7b5 a4d1 d8d7 f3f4 e8c8 b2b3 c4b3 e1g1 c6d4 b1c3 c7c5 e3d4 c5d4 d1b3 d4c3 a3a4 d7d4 a1c1 b5b4\nFinished game 16 (sf1320 vs blood-chess): 1-0 {White wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1320 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 470.44 +/- -nan, nElo: 649.99 +/- 170.24\nLOS: 100.00 %, DrawRatio: 12.50 %, PairsRatio: inf\nGames: 16, Wins: 15, Losses: 1, Draws: 0, Points: 15.0 (93.75 %)\nPtnml(0-2): [0, 0, 1, 0, 7], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:09 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
+      "engine": "blood-chess",
+      "opponent": "sf1320",
+      "games": 16,
+      "wins": 15,
+      "losses": 1,
+      "draws": 0,
+      "score": 0.9375,
+      "elo_diff": 470.43650362227254,
+      "elo_err_95": 351.65333116711497,
+      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
+      "ptnml": "0, 0, 1, 0, 7",
+      "crashes": 0,
+      "time_forfeits": 0,
+      "name": "vs_sf1320",
+      "tc": "0.8+0.08",
+      "rounds": 8,
+      "pgn": "bench/pgn/vs_sf1320.pgn",
+      "returncode": 0
+    },
+    {
+      "raw_tail": " pv b1d2 h8d8 a2a1 g7g5 a1d1 d7d4 g2g3 c7c5 f1g2 b7b6 f3f4\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7\nWarning; Bestmove does not match beginning of last PV - move a3a4 from sf1600\nInfo; info depth 11 seldepth 18 multipv 1 score cp -202 nodes 63651 nps 922478 hashfull 22 tbhits 0 time 69 pv b1d2 a7a6 h1h3 b7b5 h3g3 e5c6 b4b1 c6d4 g3g5 d4e2 c3b3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7\nWarning; Bestmove does not match beginning of last PV - move h1f1 from sf1600\nInfo; info depth 12 seldepth 16 multipv 1 score cp -594 nodes 125388 nps 928800 hashfull 48 tbhits 0 time 135 pv h1d1 d7d1 b4b7 b8a8 b1a3 c7c6 a3c2\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7 a3a4 d3d2 f1a6 d2d1q\nWarning; Bestmove does not match beginning of last PV - move a6d3 from sf1600\nInfo; info depth 13 seldepth 17 multipv 1 score cp -998 nodes 23997 nps 888777 hashfull 9 tbhits 0 time 27 pv c3b2 d1f1 b4b7 b8a8 b2a2 d3d2 b1d2 d8d2 b7b2 d2b2 a2b2 f1g2 b2a1 g2g1 a1a2\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 e2e4 e7e5 d1a4 d8d7 a4d1 d7d4 d1d4 e5d4 g1f3 d4d3 b2b3 c8e6 f3g5 f8b4 c1d2 b8c6 g5e6 f7e6 b3c4 e8c8 f2f3 g8f6 a2a3 b4d2 e1d2 c6e5 d2c3 c8b8 a1a2 d8d7 c4c5 h8d8 a2b2 h7h5 h2h4 d7d4 b2b4 d4d7 a3a4 d3d2 f1a6 d2d1q h1f1 d7d3\nFinished game 16 (sf1600 vs blood-chess): 0-1 {Black wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1600 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 221.14 +/- 199.12, nElo: 298.14 +/- 170.24\nLOS: 99.97 %, DrawRatio: 37.50 %, PairsRatio: inf\nGames: 16, Wins: 12, Losses: 3, Draws: 1, Points: 12.5 (78.12 %)\nPtnml(0-2): [0, 0, 3, 1, 4], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:51 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
+      "engine": "blood-chess",
+      "opponent": "sf1600",
+      "games": 16,
+      "wins": 12,
+      "losses": 3,
+      "draws": 1,
+      "score": 0.78125,
+      "elo_diff": 221.1367874631123,
+      "elo_err_95": 215.11415847882256,
+      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
+      "fastchess_elo": 221.14,
+      "fastchess_elo_err": 199.12,
+      "ptnml": "0, 0, 3, 1, 4",
+      "crashes": 0,
+      "time_forfeits": 0,
+      "name": "vs_sf1600",
+      "tc": "0.8+0.08",
+      "rounds": 8,
+      "pgn": "bench/pgn/vs_sf1600.pgn",
+      "returncode": 0
+    },
+    {
+      "raw_tail": "ginning of last PV - move h4h5 from sf1900\nInfo; info depth 12 seldepth 27 multipv 1 score cp -367 nodes 48927 nps 858368 hashfull 15 tbhits 0 time 57 pv a3c5 a5c5 f2c5 b7b5 h1h2 f6d7 c5e3 f7f6 h2d2 h7h5 f3f4 e8e7 c3c1 h8c8 c1d1 a4a3\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6\nWarning; Bestmove does not match beginning of last PV - move h1h2 from sf1900\nInfo; info depth 11 seldepth 19 multipv 1 score cp -147 nodes 87024 nps 784000 hashfull 36 tbhits 0 time 111 pv f2e3 f6e8 e3d2 a5a6\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7\nWarning; Bestmove does not match beginning of last PV - move b2b4 from sf1900\nInfo; info depth 10 seldepth 15 multipv 1 score cp -174 nodes 31527 nps 829657 hashfull 15 tbhits 0 time 38 pv g1c5 b7b5 c5b4 a5b6 b2b3 a4b3 a2b3 d8a8 h2d2 d7c6 a3c1 b6g1\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7 h1h2 h7h6 f2g1 a8d8\nWarning; Bestmove does not match beginning of last PV - move d3b5 from sf1900\nInfo; info depth 14 seldepth 14 multipv 1 score cp -989 nodes 96307 nps 1046815 hashfull 33 tbhits 0 time 92 pv d3f1 c8b8 f1e2 d8d6 f3f4 d6e6\nPosition; fen rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2\nMoves; d5c4 b1a3 e7e6 g1f3 f8a3 d1a4 b8c6 a4a3 c6d4 f3d4 d8d4 f2f3 a7a5 c1e3 d4e5 g2g3 e5b5 e3f2 g8f6 a1c1 a5a4 h2h4 e6e5 e2e4 b5a5 c1c3 c8e6 h4h5 e8d7 h1h2 h7h6 f2g1 a8d8 b2b4 c4b3 h2d2 d7c8 f1d3 a5c3 a3b2 c3b2 d2b2 b3a2 b2a2 e6a2\nFinished game 16 (sf1900 vs blood-chess): 0-1 {Black wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf1900 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: 221.14 +/- 325.86, nElo: 237.05 +/- 170.24\nLOS: 99.68 %, DrawRatio: 25.00 %, PairsRatio: 5.00\nGames: 16, Wins: 12, Losses: 3, Draws: 1, Points: 12.5 (78.12 %)\nPtnml(0-2): [0, 1, 2, 0, 5], WL/DD Ratio: inf\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:42 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
+      "engine": "blood-chess",
+      "opponent": "sf1900",
+      "games": 16,
+      "wins": 12,
+      "losses": 3,
+      "draws": 1,
+      "score": 0.78125,
+      "elo_diff": 221.1367874631123,
+      "elo_err_95": 215.11415847882256,
+      "elo_source": "logistic from WDL (fastchess inf/nan when score is 0 or 1)",
+      "fastchess_elo": 221.14,
+      "fastchess_elo_err": 325.86,
+      "ptnml": "0, 1, 2, 0, 5",
+      "crashes": 0,
+      "time_forfeits": 0,
+      "name": "vs_sf1900",
+      "tc": "0.8+0.08",
+      "rounds": 8,
+      "pgn": "bench/pgn/vs_sf1900.pgn",
+      "returncode": 0
+    },
+    {
+      "raw_tail": "Started game 1 of 12 (blood-chess vs weiss)\nFinished game 1 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 2 of 12 (weiss vs blood-chess)\nFinished game 2 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 3 of 12 (blood-chess vs weiss)\nFinished game 3 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 4 of 12 (weiss vs blood-chess)\nFinished game 4 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 5 of 12 (blood-chess vs weiss)\nFinished game 5 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 6 of 12 (weiss vs blood-chess)\nFinished game 6 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 7 of 12 (blood-chess vs weiss)\nFinished game 7 (blood-chess vs weiss): 0-1 {Black mates}\nStarted game 8 of 12 (weiss vs blood-chess)\nFinished game 8 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 9 of 12 (blood-chess vs weiss)\nFinished game 9 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 10 of 12 (weiss vs blood-chess)\nFinished game 10 (weiss vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 11 of 12 (blood-chess vs weiss)\nFinished game 11 (blood-chess vs weiss): 0-1 {Black wins by adjudication}\nStarted game 12 of 12 (weiss vs blood-chess)\nFinished game 12 (weiss vs blood-chess): 1-0 {White mates}\n--------------------------------------------------\nResults of blood-chess vs weiss (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: -inf +/- -nan, nElo: -inf +/- -nan\nLOS: 0.00 %, DrawRatio: 0.00 %, PairsRatio: 0.00\nGames: 12, Wins: 0, Losses: 12, Draws: 0, Points: 0.0 (0.00 %)\nPtnml(0-2): [6, 0, 0, 0, 0], WL/DD Ratio: -nan\n--------------------------------------------------\nFinished match\nTotal Time: 00:01:09 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
+      "engine": "blood-chess",
+      "opponent": "weiss",
+      "games": 12,
+      "wins": 0,
+      "losses": 12,
+      "draws": 0,
+      "score": 0.0,
+      "elo_diff": null,
+      "elo_err_95": null,
+      "elo_note": "no finite Elo: perfect or zero score in this sample",
+      "ptnml": "6, 0, 0, 0, 0",
+      "crashes": 0,
+      "time_forfeits": 0,
+      "name": "vs_weiss",
+      "tc": "0.8+0.08",
+      "rounds": 6,
+      "pgn": "bench/pgn/vs_weiss.pgn",
+      "returncode": 0
+    },
+    {
+      "raw_tail": "Started game 1 of 8 (blood-chess vs sf19)\nFinished game 1 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 2 of 8 (sf19 vs blood-chess)\nFinished game 2 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 3 of 8 (blood-chess vs sf19)\nFinished game 3 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 4 of 8 (sf19 vs blood-chess)\nFinished game 4 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 5 of 8 (blood-chess vs sf19)\nFinished game 5 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 6 of 8 (sf19 vs blood-chess)\nFinished game 6 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\nStarted game 7 of 8 (blood-chess vs sf19)\nFinished game 7 (blood-chess vs sf19): 0-1 {Black wins by adjudication}\nStarted game 8 of 8 (sf19 vs blood-chess)\nFinished game 8 (sf19 vs blood-chess): 1-0 {White wins by adjudication}\n--------------------------------------------------\nResults of blood-chess vs sf19 (0.8+0.08, NULL - 1t, 16MB, openings.epd):\nElo: -inf +/- -nan, nElo: -inf +/- -nan\nLOS: 0.00 %, DrawRatio: 0.00 %, PairsRatio: 0.00\nGames: 8, Wins: 0, Losses: 8, Draws: 0, Points: 0.0 (0.00 %)\nPtnml(0-2): [4, 0, 0, 0, 0], WL/DD Ratio: -nan\n--------------------------------------------------\nFinished match\nTotal Time: 00:00:41 (hours:minutes:seconds)\n\n\nblood-chess is experimental and not a replacement for Stockfish\n",
+      "engine": "blood-chess",
+      "opponent": "sf19",
+      "games": 8,
+      "wins": 0,
+      "losses": 8,
+      "draws": 0,
+      "score": 0.0,
+      "elo_diff": null,
+      "elo_err_95": null,
+      "elo_note": "no finite Elo: perfect or zero score in this sample",
+      "ptnml": "4, 0, 0, 0, 0",
+      "crashes": 0,
+      "time_forfeits": 0,
+      "name": "vs_sf_full",
+      "tc": "0.8+0.08",
+      "rounds": 4,
+      "pgn": "/agent/repos/blood-experiments/blood-chess/bench/pgn/vs_sf_full.pgn",
+      "returncode": 0
+    }
+  ],
+  "illegal_moves": {
+    "games": 68,
+    "illegal_move_games": 0,
+    "ok": true
+  },
+  "match_time_control": "0.8+0.08",
+  "match_note": "Elo is the fastchess logistic difference versus this opponent at this time control. Stockfish UCI_Elo uses Stockfish's own calibration, not FIDE or CCRL."
+}

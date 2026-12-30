@@ -1,0 +1,342 @@
+namespace blood_chess
+
+// Kernel: sliding attacks use plain magic bitboards; magics are found at init with SplitMix64.
+// Reference: tables.blood#slider_attacks_slow
+// Test: tables_tests.blood#magic bishop and rook attacks match ray walks on random occupancies
+
+pub struct Tables {
+    pub knight: [u64; 64],
+    pub king: [u64; 64],
+    pub pawn: [u64; 128],
+    pub rook_mask: [u64; 64],
+    pub bishop_mask: [u64; 64],
+    pub rook_magic: [u64; 64],
+    pub bishop_magic: [u64; 64],
+    pub rook_shift: [u8; 64],
+    pub bishop_shift: [u8; 64],
+    pub rook_off: [u32; 64],
+    pub bishop_off: [u32; 64],
+    pub rook_att: Vec<u64>,
+    pub bishop_att: Vec<u64>,
+    pub zob_piece: [u64; 768],
+    pub zob_castle: [u64; 16],
+    pub zob_ep: [u64; 8],
+    pub zob_side: u64,
+}
+
+@derive(Copy)
+pub struct Rng64 {
+    pub s: u64,
+}
+
+pub fn Rng64.new(seed: u64) -> Rng64 {
+    Rng64 { s: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+}
+
+@overflow(wrap)
+pub fn Rng64.next(mut rng: Rng64) -> u64 {
+    rng.s += 0x9E3779B97F4A7C15
+    let z = rng.s
+    let z1 = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    let z2 = (z1 ^ (z1 >> 27)) * 0x94D049BB133111EB
+    z2 ^ (z2 >> 31)
+}
+
+@overflow(wrap)
+pub fn Rng64.sparse(mut rng: Rng64) -> u64 {
+    rng.next() & rng.next() & rng.next()
+}
+
+@overflow(wrap)
+pub fn shift_by(bb: u64, dfile: i64, drank: i64) -> u64 {
+    let out: u64 = 0
+    let b = bb
+    while b != 0 {
+        let (sq, rest) = pop_lsb(b)
+        b = rest
+        let f = sq_file(sq).to_i64() + dfile
+        let r = sq_rank(sq).to_i64() + drank
+        if f >= 0 && f <= 7 && r >= 0 && r <= 7 {
+            out |= sq_bb((r * 8 + f).to_u64())
+        }
+    }
+    out
+}
+
+pub fn knight_from(sq: u64) -> u64 {
+    let b = sq_bb(sq)
+    shift_by(b, 1, 2) | shift_by(b, 1, -2) | shift_by(b, -1, 2) | shift_by(b, -1, -2) | shift_by(b, 2, 1) | shift_by(b, 2, -1) | shift_by(b, -2, 1) | shift_by(b, -2, -1)
+}
+
+pub fn king_from(sq: u64) -> u64 {
+    let b = sq_bb(sq)
+    shift_by(b, 1, 0) | shift_by(b, -1, 0) | shift_by(b, 0, 1) | shift_by(b, 0, -1) | shift_by(b, 1, 1) | shift_by(b, 1, -1) | shift_by(b, -1, 1) | shift_by(b, -1, -1)
+}
+
+pub fn pawn_from(sq: u64, color: u8) -> u64 {
+    let b = sq_bb(sq)
+    if color == WHITE {
+        shift_by(b, -1, 1) | shift_by(b, 1, 1)
+    } else {
+        shift_by(b, -1, -1) | shift_by(b, 1, -1)
+    }
+}
+
+pub fn ray_mask(sq: u64, dfile: i64, drank: i64) -> u64 {
+    let mask: u64 = 0
+    let f = sq_file(sq).to_i64() + dfile
+    let r = sq_rank(sq).to_i64() + drank
+    while f >= 0 && f <= 7 && r >= 0 && r <= 7 {
+        let nf = f + dfile
+        let nr = r + drank
+        if nf < 0 || nf > 7 || nr < 0 || nr > 7 {
+            break
+        }
+        mask |= sq_bb((r * 8 + f).to_u64())
+        f = nf
+        r = nr
+    }
+    mask
+}
+
+pub fn rook_mask_of(sq: u64) -> u64 {
+    ray_mask(sq, 1, 0) | ray_mask(sq, -1, 0) | ray_mask(sq, 0, 1) | ray_mask(sq, 0, -1)
+}
+
+pub fn bishop_mask_of(sq: u64) -> u64 {
+    ray_mask(sq, 1, 1) | ray_mask(sq, 1, -1) | ray_mask(sq, -1, 1) | ray_mask(sq, -1, -1)
+}
+
+@overflow(wrap)
+pub fn slider_attacks_slow(sq: u64, occ: u64, bishop: bool) -> u64 {
+    let att: u64 = 0
+    let dirs: [i64; 8] = [1, 0, -1, 0, 0, 1, 0, -1]
+    let start: u64 = 0
+    let n: u64 = 4
+    if bishop {
+        dirs = [1, 1, 1, -1, -1, 1, -1, -1]
+    }
+    let i: u64 = 0
+    while i < n {
+        let df = dirs[i * 2]
+        let dr = dirs[i * 2 + 1]
+        let f = sq_file(sq).to_i64() + df
+        let r = sq_rank(sq).to_i64() + dr
+        while f >= 0 && f <= 7 && r >= 0 && r <= 7 {
+            let s = (r * 8 + f).to_u64()
+            att |= sq_bb(s)
+            if (occ & sq_bb(s)) != 0 {
+                break
+            }
+            f += df
+            r += dr
+        }
+        i += 1
+    }
+    att
+}
+
+@overflow(wrap)
+pub fn nth_subset(mask: u64, n: u64) -> u64 {
+    let occ: u64 = 0
+    let m = mask
+    let i: u64 = 0
+    while m != 0 {
+        let (sq, rest) = pop_lsb(m)
+        m = rest
+        if (n & (1u64 << i)) != 0 {
+            occ |= sq_bb(sq)
+        }
+        i += 1
+    }
+    occ
+}
+
+@overflow(wrap)
+pub fn magic_index(occ: u64, magic: u64, shift: u8) -> u64 {
+    (occ * magic) >> shift.to_u64()
+}
+
+@overflow(wrap)
+fn find_magic(mut rng: Rng64, sq: u64, mask: u64, bishop: bool) -> u64 {
+    let bits = std.u64.popcount(mask)
+    let n = 1u64 << bits
+    let occs = Vec.filled<u64>(n, 0)
+    let atts = Vec.filled<u64>(n, 0)
+    let i: u64 = 0
+    while i < n {
+        occs[i] = nth_subset(mask, i)
+        atts[i] = slider_attacks_slow(sq, occs[i], bishop)
+        i += 1
+    }
+    let used = Vec.filled<u64>(n, 0)
+    let used_stamp = Vec.filled<u64>(n, 0)
+    let stamp: u64 = 1
+    loop {
+        let magic = rng.sparse()
+        if std.u64.popcount((mask * magic) >> 56) < 6 {
+            continue
+        }
+        let ok = true
+        let j: u64 = 0
+        while j < n {
+            let idx = magic_index(occs[j], magic, (64 - bits).to_u8())
+            if used_stamp[idx] != stamp {
+                used[idx] = atts[j]
+                used_stamp[idx] = stamp
+            } else if used[idx] != atts[j] {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        stamp += 1
+        if stamp == 0 {
+            stamp = 1
+            let z: u64 = 0
+            while z < n {
+                used_stamp[z] = 0
+                z += 1
+            }
+        }
+        if ok {
+            return magic
+        }
+    }
+}
+
+pub fn Tables.new() -> Tables {
+    let knight: [u64; 64] = [0; 64]
+    let king: [u64; 64] = [0; 64]
+    let pawn: [u64; 128] = [0; 128]
+    let rook_mask: [u64; 64] = [0; 64]
+    let bishop_mask: [u64; 64] = [0; 64]
+    let rook_magic: [u64; 64] = [0; 64]
+    let bishop_magic: [u64; 64] = [0; 64]
+    let rook_shift: [u8; 64] = [0; 64]
+    let bishop_shift: [u8; 64] = [0; 64]
+    let rook_off: [u32; 64] = [0; 64]
+    let bishop_off: [u32; 64] = [0; 64]
+    let sq: u64 = 0
+    while sq < 64 {
+        knight[sq] = knight_from(sq)
+        king[sq] = king_from(sq)
+        pawn[sq] = pawn_from(sq, WHITE)
+        pawn[64 + sq] = pawn_from(sq, BLACK)
+        rook_mask[sq] = rook_mask_of(sq)
+        bishop_mask[sq] = bishop_mask_of(sq)
+        sq += 1
+    }
+    let rng = Rng64.new(0xC0FFEE_F00D_BEEF)
+    let rook_att: Vec<u64> = []
+    let bishop_att: Vec<u64> = []
+    sq = 0
+    while sq < 64 {
+        let rm = rook_mask[sq]
+        let rbits = std.u64.popcount(rm)
+        rook_shift[sq] = (64 - rbits).to_u8()
+        rook_magic[sq] = find_magic(mut rng, sq, rm, false)
+        rook_off[sq] = rook_att.len().to_u32()
+        let rn = 1u64 << rbits
+        let k: u64 = 0
+        while k < rn {
+            rook_att.push(0)
+            k += 1
+        }
+        k = 0
+        while k < rn {
+            let occ = nth_subset(rm, k)
+            let idx = rook_off[sq].to_u64() + magic_index(occ, rook_magic[sq], rook_shift[sq])
+            rook_att[idx] = slider_attacks_slow(sq, occ, false)
+            k += 1
+        }
+        let bm = bishop_mask[sq]
+        let bbits = std.u64.popcount(bm)
+        bishop_shift[sq] = (64 - bbits).to_u8()
+        bishop_magic[sq] = find_magic(mut rng, sq, bm, true)
+        bishop_off[sq] = bishop_att.len().to_u32()
+        let bn = 1u64 << bbits
+        k = 0
+        while k < bn {
+            bishop_att.push(0)
+            k += 1
+        }
+        k = 0
+        while k < bn {
+            let occ = nth_subset(bm, k)
+            let idx = bishop_off[sq].to_u64() + magic_index(occ, bishop_magic[sq], bishop_shift[sq])
+            bishop_att[idx] = slider_attacks_slow(sq, occ, true)
+            k += 1
+        }
+        sq += 1
+    }
+    let zob_piece: [u64; 768] = [0; 768]
+    let zob_castle: [u64; 16] = [0; 16]
+    let zob_ep: [u64; 8] = [0; 8]
+    let i: u64 = 0
+    while i < 768 {
+        zob_piece[i] = rng.next()
+        i += 1
+    }
+    i = 0
+    while i < 16 {
+        zob_castle[i] = rng.next()
+        i += 1
+    }
+    i = 0
+    while i < 8 {
+        zob_ep[i] = rng.next()
+        i += 1
+    }
+    let zob_side = rng.next()
+    Tables {
+        knight,
+        king,
+        pawn,
+        rook_mask,
+        bishop_mask,
+        rook_magic,
+        bishop_magic,
+        rook_shift,
+        bishop_shift,
+        rook_off,
+        bishop_off,
+        rook_att,
+        bishop_att,
+        zob_piece,
+        zob_castle,
+        zob_ep,
+        zob_side,
+    }
+}
+
+@inline
+@overflow(wrap)
+pub fn rook_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
+    let mask = t.rook_mask[sq]
+    let idx = t.rook_off[sq].to_u64() + magic_index(occ & mask, t.rook_magic[sq], t.rook_shift[sq])
+    t.rook_att[idx]
+}
+
+@inline
+@overflow(wrap)
+pub fn bishop_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
+    let mask = t.bishop_mask[sq]
+    let idx = t.bishop_off[sq].to_u64() + magic_index(occ & mask, t.bishop_magic[sq], t.bishop_shift[sq])
+    t.bishop_att[idx]
+}
+
+@inline
+pub fn queen_attacks(t: Tables, sq: u64, occ: u64) -> u64 {
+    rook_attacks(t, sq, occ) | bishop_attacks(t, sq, occ)
+}
+
+@inline
+pub fn pawn_attacks_sq(t: Tables, sq: u64, color: u8) -> u64 {
+    t.pawn[color.to_u64() * 64 + sq]
+}
+
+@inline
+pub fn zob_piece(t: Tables, piece: u8, sq: u64) -> u64 {
+    t.zob_piece[(piece.to_u64() - 1) * 64 + sq]
+}

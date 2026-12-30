@@ -1,0 +1,7 @@
+namespace blood_chess
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        uci_loop()
+    }
+}

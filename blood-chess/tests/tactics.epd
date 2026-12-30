@@ -1,0 +1,21 @@
+# Side to move has legal moves. bm is SAN. Used at a short fixed time.
+6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1 bm Re8; id "back rank mate";
+6k1/4Rppp/8/8/8/8/5PPP/6K1 w - - 0 1 bm Re8; id "rook already on seventh";
+6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1 bm Ra8; id "rook a8 mate";
+r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 4 bm Qxf7; id "scholar mate";
+4k3/8/4K3/8/8/8/8/4R3 w - - 0 1 bm Re8; id "opposition mate";
+k7/8/K7/8/8/8/8/1R6 w - - 0 1 bm Rb8; id "mate b8";
+6k1/5ppp/8/8/8/5Q2/5PPP/6K1 w - - 0 1 bm Qf8 Qxf7; id "queen mate or capture";
+rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2 bm exd5; id "center capture";
+rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2 bm dxe5; id "dxe5";
+2kr3r/ppp2ppp/8/8/8/8/PPP2PPP/2KR3R w - - 0 1 bm Rxd8; id "trade rooks";
+r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 0 5 bm Nxf7; id "knight f7";
+8/8/8/3k4/8/3K4/8/7R w - - 0 1 bm Rh5; id "rook check";
+6k1/ppp2ppp/8/8/8/8/PPP2PPP/4Q1K1 w - - 0 1 bm Qe8; id "queen back rank";
+rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2 bm Nf3 Nc3; id "open game";
+8/5pk1/8/8/8/8/5PPP/6K1 w - - 0 1 bm h4 g4; id "pawn";
+4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1 bm Rxe8; id "trade e-file";
+2r3k1/5ppp/8/8/8/8/5PPP/2R3K1 w - - 0 1 bm Rxc8; id "trade c-file";
+8/8/8/2k5/8/2K5/8/R7 w - - 0 1 bm Ra5; id "cut the king";
+rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 bm e5 c5 e6; id "opening reply";
+8/8/4k3/8/4K3/8/8/4R3 w - - 0 1 bm Re6; id "rook check on king";
