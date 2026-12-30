@@ -1,0 +1,334 @@
+namespace blood_chess
+
+@overflow(wrap)
+fn add_promos(mut list: MoveList, from: u64, to: u64, cap: bool) {
+    if cap {
+        MoveList.push(mut list, pack_move(from, to, KIND_NC))
+        MoveList.push(mut list, pack_move(from, to, KIND_BC))
+        MoveList.push(mut list, pack_move(from, to, KIND_RC))
+        MoveList.push(mut list, pack_move(from, to, KIND_QC))
+    } else {
+        MoveList.push(mut list, pack_move(from, to, KIND_N))
+        MoveList.push(mut list, pack_move(from, to, KIND_B))
+        MoveList.push(mut list, pack_move(from, to, KIND_R))
+        MoveList.push(mut list, pack_move(from, to, KIND_Q))
+    }
+}
+
+@overflow(wrap)
+fn gen_pawns(b: Board, mut list: MoveList, us: u8, them_occ: u64, empty: u64) {
+    let pawns = b.bb[bb_index(us, PAWN)]
+    if us == WHITE {
+        let single = (pawns << 8) & empty
+        let doubles = ((single & RANK_3) << 8) & empty
+        let west = ((pawns & ~A_FILE) << 7) & them_occ
+        let east = ((pawns & ~H_FILE) << 9) & them_occ
+        let bits = single
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to - 8
+            if sq_rank(to) == 7 {
+                add_promos(mut list, from, to, false)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_QUIET))
+            }
+        }
+        bits = doubles
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            MoveList.push(mut list, pack_move(to - 16, to, KIND_DOUBLE))
+        }
+        bits = west
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to - 7
+            if sq_rank(to) == 7 {
+                add_promos(mut list, from, to, true)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_CAPTURE))
+            }
+        }
+        bits = east
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to - 9
+            if sq_rank(to) == 7 {
+                add_promos(mut list, from, to, true)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_CAPTURE))
+            }
+        }
+        if b.ep != EP_NONE {
+            let to = b.ep.to_u64()
+            let epb = sq_bb(to)
+            let w = ((pawns & ~A_FILE) << 7) & epb
+            let e = ((pawns & ~H_FILE) << 9) & epb
+            if w != 0 {
+                MoveList.push(mut list, pack_move(to - 7, to, KIND_EP))
+            }
+            if e != 0 {
+                MoveList.push(mut list, pack_move(to - 9, to, KIND_EP))
+            }
+        }
+    } else {
+        let single = (pawns >> 8) & empty
+        let doubles = ((single & RANK_6) >> 8) & empty
+        let west = ((pawns & ~A_FILE) >> 9) & them_occ
+        let east = ((pawns & ~H_FILE) >> 7) & them_occ
+        let bits = single
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to + 8
+            if sq_rank(to) == 0 {
+                add_promos(mut list, from, to, false)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_QUIET))
+            }
+        }
+        bits = doubles
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            MoveList.push(mut list, pack_move(to + 16, to, KIND_DOUBLE))
+        }
+        bits = west
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to + 9
+            if sq_rank(to) == 0 {
+                add_promos(mut list, from, to, true)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_CAPTURE))
+            }
+        }
+        bits = east
+        while bits != 0 {
+            let (to, rest) = pop_lsb(bits)
+            bits = rest
+            let from = to + 7
+            if sq_rank(to) == 0 {
+                add_promos(mut list, from, to, true)
+            } else {
+                MoveList.push(mut list, pack_move(from, to, KIND_CAPTURE))
+            }
+        }
+        if b.ep != EP_NONE {
+            let to = b.ep.to_u64()
+            let epb = sq_bb(to)
+            let w = ((pawns & ~A_FILE) >> 9) & epb
+            let e = ((pawns & ~H_FILE) >> 7) & epb
+            if w != 0 {
+                MoveList.push(mut list, pack_move(to + 9, to, KIND_EP))
+            }
+            if e != 0 {
+                MoveList.push(mut list, pack_move(to + 7, to, KIND_EP))
+            }
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+fn gen_from_map(mut list: MoveList, from: u64, targets: u64, them_occ: u64) {
+    let bits = targets
+    while bits != 0 {
+        let (to, rest) = pop_lsb(bits)
+        bits = rest
+        let kind = if (sq_bb(to) & them_occ) != 0 { KIND_CAPTURE } else { KIND_QUIET }
+        MoveList.push(mut list, pack_move(from, to, kind))
+    }
+}
+
+@overflow(wrap)
+fn gen_castles(b: Board, t: Tables, mut list: MoveList, us: u8) {
+    if Board.square_attacked(b, t, b.king[us.to_u64()].to_u64(), other(us)) {
+        return
+    }
+    if us == WHITE {
+        if (b.castle & WK_CASTLE) != 0 && (b.all & 0x60) == 0 {
+            if !Board.square_attacked(b, t, 5, BLACK) && !Board.square_attacked(b, t, 6, BLACK) {
+                MoveList.push(mut list, pack_move(4, 6, KIND_CASTLE))
+            }
+        }
+        if (b.castle & WQ_CASTLE) != 0 && (b.all & 0x0E) == 0 {
+            if !Board.square_attacked(b, t, 3, BLACK) && !Board.square_attacked(b, t, 2, BLACK) {
+                MoveList.push(mut list, pack_move(4, 2, KIND_CASTLE))
+            }
+        }
+    } else {
+        if (b.castle & BK_CASTLE) != 0 && (b.all & 0x6000000000000000) == 0 {
+            if !Board.square_attacked(b, t, 61, WHITE) && !Board.square_attacked(b, t, 62, WHITE) {
+                MoveList.push(mut list, pack_move(60, 62, KIND_CASTLE))
+            }
+        }
+        if (b.castle & BQ_CASTLE) != 0 && (b.all & 0x0E00000000000000) == 0 {
+            if !Board.square_attacked(b, t, 59, WHITE) && !Board.square_attacked(b, t, 58, WHITE) {
+                MoveList.push(mut list, pack_move(60, 58, KIND_CASTLE))
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn gen_pseudo(b: Board, t: Tables, mut list: MoveList) {
+    let us = b.side
+    let them = other(us)
+    let them_occ = b.occ[them.to_u64()]
+    let empty = ~b.all
+    let not_us = ~b.occ[us.to_u64()]
+    gen_pawns(b, mut list, us, them_occ, empty)
+    let kn = b.bb[bb_index(us, KNIGHT)]
+    while kn != 0 {
+        let (from, rest) = pop_lsb(kn)
+        kn = rest
+        gen_from_map(mut list, from, t.knight[from] & not_us, them_occ)
+    }
+    let bi = b.bb[bb_index(us, BISHOP)]
+    while bi != 0 {
+        let (from, rest) = pop_lsb(bi)
+        bi = rest
+        gen_from_map(mut list, from, bishop_attacks(t, from, b.all) & not_us, them_occ)
+    }
+    let ro = b.bb[bb_index(us, ROOK)]
+    while ro != 0 {
+        let (from, rest) = pop_lsb(ro)
+        ro = rest
+        gen_from_map(mut list, from, rook_attacks(t, from, b.all) & not_us, them_occ)
+    }
+    let qu = b.bb[bb_index(us, QUEEN)]
+    while qu != 0 {
+        let (from, rest) = pop_lsb(qu)
+        qu = rest
+        gen_from_map(mut list, from, queen_attacks(t, from, b.all) & not_us, them_occ)
+    }
+    let ks = b.king[us.to_u64()].to_u64()
+    gen_from_map(mut list, ks, t.king[ks] & not_us, them_occ)
+    gen_castles(b, t, mut list, us)
+}
+
+@overflow(wrap)
+pub fn gen_captures(b: Board, t: Tables, mut list: MoveList) {
+    let us = b.side
+    let them = other(us)
+    let them_occ = b.occ[them.to_u64()]
+    gen_pawns(b, mut list, us, them_occ, 0)
+    let kn = b.bb[bb_index(us, KNIGHT)]
+    while kn != 0 {
+        let (from, rest) = pop_lsb(kn)
+        kn = rest
+        gen_from_map(mut list, from, t.knight[from] & them_occ, them_occ)
+    }
+    let bi = b.bb[bb_index(us, BISHOP)]
+    while bi != 0 {
+        let (from, rest) = pop_lsb(bi)
+        bi = rest
+        gen_from_map(mut list, from, bishop_attacks(t, from, b.all) & them_occ, them_occ)
+    }
+    let ro = b.bb[bb_index(us, ROOK)]
+    while ro != 0 {
+        let (from, rest) = pop_lsb(ro)
+        ro = rest
+        gen_from_map(mut list, from, rook_attacks(t, from, b.all) & them_occ, them_occ)
+    }
+    let qu = b.bb[bb_index(us, QUEEN)]
+    while qu != 0 {
+        let (from, rest) = pop_lsb(qu)
+        qu = rest
+        gen_from_map(mut list, from, queen_attacks(t, from, b.all) & them_occ, them_occ)
+    }
+    let ks = b.king[us.to_u64()].to_u64()
+    gen_from_map(mut list, ks, t.king[ks] & them_occ, them_occ)
+}
+
+@overflow(wrap)
+pub fn is_legal_move(mut b: Board, t: Tables, mv: u16) -> bool {
+    let us = b.side
+    let them = other(us)
+    let dest = b.mailbox[move_to(mv)]
+    if dest != EMPTY && piece_type(dest) == KING {
+        return false
+    }
+    let u = Board.make(mut b, t, mv)
+    let ksq = b.king[us.to_u64()].to_u64()
+    let ok = b.mailbox[ksq] == piece_of(us, KING) && !Board.square_attacked(b, t, ksq, them)
+    Board.unmake(mut b, t, mv, u)
+    ok
+}
+
+@overflow(wrap)
+pub fn gen_legal(mut b: Board, t: Tables, mut list: MoveList) {
+    let raw = MoveList.new()
+    gen_pseudo(b, t, mut raw)
+    let i: u64 = 0
+    while i < raw.n {
+        let mv = raw.m[i]
+        if is_legal_move(mut b, t, mv) {
+            MoveList.push(mut list, mv)
+        }
+        i += 1
+    }
+}
+
+@overflow(wrap)
+pub fn perft(mut b: Board, t: Tables, depth: u64) -> u64 {
+    if depth == 0 {
+        return 1
+    }
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    if depth == 1 {
+        return list.n
+    }
+    let nodes: u64 = 0
+    let i: u64 = 0
+    while i < list.n {
+        let mv = list.m[i]
+        let u = Board.make(mut b, t, mv)
+        nodes += perft(mut b, t, depth - 1)
+        Board.unmake(mut b, t, mv, u)
+        i += 1
+    }
+    nodes
+}
+
+pub fn parse_uci_move(b: Board, t: Tables, text: str) -> Option<u16> {
+    if text.len() < 4 {
+        return .None
+    }
+    let from = parse_sq(text[0..2])
+    let to = parse_sq(text[2..4])
+    if from is .None || to is .None {
+        return .None
+    }
+    let f = from.unwrap_or(0)
+    let dest = to.unwrap_or(0)
+    let promo = if text.len() >= 5 { text.byte(4) } else { 0u8 }
+    let list = MoveList.new()
+    let mut_b = b
+    gen_legal(mut mut_b, t, mut list)
+    let i: u64 = 0
+    while i < list.n {
+        let mv = list.m[i]
+        if move_from(mv) == f && move_to(mv) == dest {
+            let k = move_kind(mv)
+            if kind_is_promo(k) {
+                let pt = promo_type(k)
+                if promo == 'n' && pt == KNIGHT { return .Some(mv) }
+                if promo == 'b' && pt == BISHOP { return .Some(mv) }
+                if promo == 'r' && pt == ROOK { return .Some(mv) }
+                if promo == 'q' && pt == QUEEN { return .Some(mv) }
+                if promo == 0 && pt == QUEEN { return .Some(mv) }
+            } else if promo == 0 {
+                return .Some(mv)
+            }
+        }
+        i += 1
+    }
+    .None
+}

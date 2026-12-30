@@ -1,0 +1,44 @@
+namespace blood_chess
+
+test "fen round trip startpos" {
+    let t = Tables.new()
+    let b = Board.startpos(t)
+    let fen = Board.to_fen(b)
+    assert fen == START_FEN
+    let b2 = parse_fen(fen, t) ?? Board.empty()
+    assert b2.hash == b.hash
+}
+
+test "make unmake restores hash and fen" {
+    let t = Tables.new()
+    let b = Board.startpos(t)
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    assert list.n == 20
+    let i: u64 = 0
+    while i < list.n {
+        let before = b
+        let mv = list.m[i]
+        let u = Board.make(mut b, t, mv)
+        Board.unmake(mut b, t, mv, u)
+        assert b.hash == before.hash
+        assert Board.to_fen(b) == Board.to_fen(before)
+        i += 1
+    }
+}
+
+test "zobrist matches full recompute after a move" {
+    let t = Tables.new()
+    let b = Board.startpos(t)
+    let mv = pack_move(12, 28, KIND_DOUBLE)
+    let _ = Board.make(mut b, t, mv)
+    let incremental = b.hash
+    Board.recompute_hash(mut b, t)
+    assert b.hash == incremental
+}
+
+test "malformed fen is none" {
+    let t = Tables.new()
+    assert parse_fen("not a fen", t) is .None
+    assert parse_fen("8/8/8/8/8/8/8/8 w - - 0 1", t) is .None
+}

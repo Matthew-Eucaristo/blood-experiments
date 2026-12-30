@@ -1,0 +1,244 @@
+namespace blood_chess
+
+pub const WHITE: u8 = 0
+pub const BLACK: u8 = 1
+
+pub const PAWN: u8 = 0
+pub const KNIGHT: u8 = 1
+pub const BISHOP: u8 = 2
+pub const ROOK: u8 = 3
+pub const QUEEN: u8 = 4
+pub const KING: u8 = 5
+
+pub const EMPTY: u8 = 0
+
+pub const EP_NONE: u8 = 64
+pub const MAX_MOVES: u64 = 256
+pub const MAX_PLY: u64 = 128
+
+pub const WK_CASTLE: u8 = 1
+pub const WQ_CASTLE: u8 = 2
+pub const BK_CASTLE: u8 = 4
+pub const BQ_CASTLE: u8 = 8
+
+pub const KIND_QUIET: u16 = 0
+pub const KIND_CAPTURE: u16 = 1
+pub const KIND_DOUBLE: u16 = 2
+pub const KIND_EP: u16 = 3
+pub const KIND_CASTLE: u16 = 4
+pub const KIND_N: u16 = 5
+pub const KIND_B: u16 = 6
+pub const KIND_R: u16 = 7
+pub const KIND_Q: u16 = 8
+pub const KIND_NC: u16 = 9
+pub const KIND_BC: u16 = 10
+pub const KIND_RC: u16 = 11
+pub const KIND_QC: u16 = 12
+
+pub const A_FILE: u64 = 0x0101010101010101
+pub const H_FILE: u64 = 0x8080808080808080
+pub const RANK_1: u64 = 0x00000000000000FF
+pub const RANK_2: u64 = 0x000000000000FF00
+pub const RANK_3: u64 = 0x0000000000FF0000
+pub const RANK_4: u64 = 0x00000000FF000000
+pub const RANK_6: u64 = 0x0000FF0000000000
+pub const RANK_5: u64 = 0x000000FF00000000
+pub const RANK_7: u64 = 0x00FF000000000000
+pub const RANK_8: u64 = 0xFF00000000000000
+
+pub const START_FEN: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+@inline
+pub fn other(c: u8) -> u8 {
+    c ^ 1
+}
+
+@inline
+pub fn piece_of(color: u8, ptype: u8) -> u8 {
+    color * 6 + ptype + 1
+}
+
+@inline
+pub fn piece_color(p: u8) -> u8 {
+    if p == EMPTY || p <= 6 { WHITE } else { BLACK }
+}
+
+@inline
+@overflow(wrap)
+pub fn piece_type(p: u8) -> u8 {
+    if p == EMPTY {
+        return PAWN
+    }
+    (p - 1) % 6
+}
+
+@inline
+pub fn bb_index(color: u8, ptype: u8) -> u64 {
+    (color * 6 + ptype).to_u64()
+}
+
+@inline
+@overflow(wrap)
+pub fn sq_bb(sq: u64) -> u64 {
+    1u64 << sq
+}
+
+@inline
+pub fn sq_file(sq: u64) -> u64 {
+    sq & 7
+}
+
+@inline
+pub fn sq_rank(sq: u64) -> u64 {
+    sq >> 3
+}
+
+@inline(always)
+pub fn pop_lsb(b: u64) -> (u64, u64) {
+    (std.u64.trailing_zeros(b), std.u64.clear_lowest(b))
+}
+
+@inline
+pub fn lsb(b: u64) -> u64 {
+    std.u64.trailing_zeros(b)
+}
+
+@inline(always)
+pub fn pack_move(from: u64, to: u64, kind: u16) -> u16 {
+    from.to_u16() | (to.to_u16() << 6) | (kind << 12)
+}
+
+@inline
+pub fn move_from(m: u16) -> u64 {
+    (m & 63).to_u64()
+}
+
+@inline
+pub fn move_to(m: u16) -> u64 {
+    ((m >> 6) & 63).to_u64()
+}
+
+@inline
+pub fn move_kind(m: u16) -> u16 {
+    m >> 12
+}
+
+@inline(always)
+pub fn kind_is_promo(k: u16) -> bool {
+    k >= KIND_N
+}
+
+@inline(always)
+pub fn kind_is_capture(k: u16) -> bool {
+    k == KIND_CAPTURE || k == KIND_EP || k == KIND_NC || k == KIND_BC || k == KIND_RC || k == KIND_QC
+}
+
+pub fn promo_type(k: u16) -> u8 {
+    if k == KIND_N || k == KIND_NC {
+        KNIGHT
+    } else if k == KIND_B || k == KIND_BC {
+        BISHOP
+    } else if k == KIND_R || k == KIND_RC {
+        ROOK
+    } else {
+        QUEEN
+    }
+}
+
+pub struct MoveList {
+    pub m: [u16; 256],
+    pub n: u64,
+}
+
+pub fn MoveList.new() -> MoveList {
+    MoveList { m: [0; 256], n: 0 }
+}
+
+@inline(always)
+pub fn MoveList.push(mut list: MoveList, mv: u16) {
+    if list.n < MAX_MOVES {
+        list.m[list.n] = mv
+        list.n += 1
+    }
+}
+
+@derive(Copy)
+pub struct Undo {
+    pub captured: u8,
+    pub castle: u8,
+    pub ep: u8,
+    pub halfmove: u8,
+    pub hash: u64,
+}
+
+@derive(Copy)
+pub struct Board {
+    pub bb: [u64; 12],
+    pub occ: [u64; 2],
+    pub all: u64,
+    pub mailbox: [u8; 64],
+    pub king: [u8; 2],
+    pub side: u8,
+    pub castle: u8,
+    pub ep: u8,
+    pub halfmove: u8,
+    pub fullmove: u16,
+    pub hash: u64,
+}
+
+pub fn Board.empty() -> Board {
+    Board {
+        bb: [0; 12],
+        occ: [0; 2],
+        all: 0,
+        mailbox: [0; 64],
+        king: [0; 2],
+        side: WHITE,
+        castle: 0,
+        ep: EP_NONE,
+        halfmove: 0,
+        fullmove: 1,
+        hash: 0,
+    }
+}
+
+pub fn sq_name(sq: u64) -> str {
+    let files = "abcdefgh"
+    let ranks = "12345678"
+    let fi = sq_file(sq)
+    let ri = sq_rank(sq)
+    let s = files[fi..fi + 1].clone()
+    s.push(ranks[ri..ri + 1])
+    s
+}
+
+pub fn parse_sq(text: str) -> Option<u64> {
+    if text.len() < 2 {
+        return .None
+    }
+    let f = text.byte(0)
+    let r = text.byte(1)
+    if f < 'a' || f > 'h' || r < '1' || r > '8' {
+        return .None
+    }
+    .Some((f - 'a').to_u64() + (r - '1').to_u64() * 8)
+}
+
+pub fn move_uci(m: u16) -> str {
+    let s = sq_name(move_from(m))
+    s.push(sq_name(move_to(m)))
+    let k = move_kind(m)
+    if kind_is_promo(k) {
+        let p = promo_type(k)
+        if p == KNIGHT {
+            s.push("n")
+        } else if p == BISHOP {
+            s.push("b")
+        } else if p == ROOK {
+            s.push("r")
+        } else {
+            s.push("q")
+        }
+    }
+    s
+}

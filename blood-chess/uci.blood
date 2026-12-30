@@ -1,0 +1,472 @@
+namespace blood_chess
+
+pub fn uci_print(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    try {
+        std.sys.Stdio.write_out(line)?
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+}
+
+pub fn uci_loop() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    std.sys.Stdio.eprintln("blood-chess is experimental and not a replacement for Stockfish")
+    let t = Tables.new()
+    let tables_s = std.sync.Shared.new(t.clone())
+    let b = Board.startpos(t)
+    let hash_mb: u64 = 16
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let stop = std.sync.Shared.new_atomic<bool>(false)
+    let start_hist: [u64; 512] = [0; 512]
+    start_hist[0] = b.hash
+    let job_mu = std.sync.Shared.new_mutex(GoJob {
+        board: b,
+        limits: SearchLimits { depth: 1, nodes: 0, movetime_ms: 0, time_ms: 0, inc_ms: 0, infinite: false, trace: false },
+        tt: TT.new(16),
+        hash_mb: 16,
+        hist: start_hist,
+        hist_n: 1,
+    })
+    scope {
+    let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    let have_search = false
+    loop {
+        let view0 = buf.view_of()
+        let has_line = std.bytes.find_byte(view0, 0, view0.len(), '\n') < view0.len()
+        let n: u64 = 0
+        if !has_line {
+            n = try {
+                std.sys.Stdio.read_in(mut buf)?
+            } catch {
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 && buf.len() == 0 {
+                break
+            }
+        }
+        let view = buf.view_of()
+        let nl = std.bytes.find_byte(view, 0, view.len(), '\n')
+        if nl == view.len() && n != 0 {
+            continue
+        }
+        if nl == view.len() && n == 0 {
+            break
+        }
+        let line_end = if nl < view.len() { nl } else { view.len() }
+        let raw = view[0..line_end]
+        let cr = if line_end > 0 && raw[line_end - 1] == '\r' { line_end - 1 } else { line_end }
+        let text = std.text.from_utf8_slice(view[0..cr]) catch { std.Malformed { .. } => {
+            buf.consume(if nl < view.len() { nl + 1 } else { buf.len() })
+            continue
+        } }
+        let consumed = if nl < view.len() { nl + 1 } else { buf.len() }
+        buf.consume(consumed)
+        if text == "quit" {
+            std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+            if have_search {
+                let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => break }
+                std.tasks.Task.join_ok(move tsk)
+                have_search = false
+            }
+            break
+        }
+        if text == "uci" {
+            uci_print("id name blood-chess 0.1.0")
+            uci_print("id author blood-experiments")
+            uci_print("option name Hash type spin default 16 min 1 max 1024")
+            uci_print("uciok")
+            continue
+        }
+        if text == "eval" {
+            std.sync.Shared.with_mutex(job_mu, { j =>
+                let sc = eval(j.board, t)
+                let (wmg, weg) = eval_side(j.board, t, WHITE)
+                let (bmg, beg) = eval_side(j.board, t, BLACK)
+                let ph = phase_of(j.board)
+                let msg = "info string eval "
+                std.text.push_i64(mut msg, sc.to_i64())
+                msg.push(" hash ")
+                std.text.push_u64(mut msg, j.board.hash)
+                msg.push(" wmg ")
+                std.text.push_i64(mut msg, wmg.to_i64())
+                msg.push(" weg ")
+                std.text.push_i64(mut msg, weg.to_i64())
+                msg.push(" bmg ")
+                std.text.push_i64(mut msg, bmg.to_i64())
+                msg.push(" beg ")
+                std.text.push_i64(mut msg, beg.to_i64())
+                msg.push(" ph ")
+                std.text.push_i64(mut msg, ph.to_i64())
+                uci_print(msg)
+            })
+            continue
+        }
+        if text == "isready" {
+            std.sync.Shared.with_mutex(job_mu, { j =>
+                let msg = "info string hash_entries "
+                std.text.push_u64(mut msg, TT.entries(j.tt))
+                uci_print(msg)
+                let h = "info string hash "
+                std.text.push_u64(mut h, j.board.hash)
+                uci_print(h)
+            })
+            uci_print("readyok")
+            continue
+        }
+        if text == "ucinewgame" {
+            std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+            if have_search {
+                let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => {
+                    have_search = false
+                    continue
+                } }
+                std.tasks.Task.join_ok(move tsk)
+                have_search = false
+            }
+            b = Board.startpos(t)
+            std.sync.Shared.with_mutex(job_mu, { mut j =>
+                j.board = b
+                j.hist = [0; 512]
+                j.hist[0] = b.hash
+                j.hist_n = 1
+                TT.clear(mut j.tt)
+            })
+            continue
+        }
+        if text.starts_with("position") {
+            let applied = apply_position(text, t)
+            if applied is .Some(pos) {
+                b = pos.board
+                std.sync.Shared.with_mutex(job_mu, { mut j =>
+                    j.board = pos.board
+                    j.hist = pos.hist
+                    j.hist_n = pos.hist_n
+                })
+            }
+            continue
+        }
+        if text.starts_with("go") {
+            std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+            if have_search {
+                let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => {
+                    have_search = false
+                    continue
+                } }
+                std.tasks.Task.join_ok(move tsk)
+                have_search = false
+            }
+            std.sync.Shared.with(stop, { a => a.store(false, .Relaxed) })
+            let parsed = parse_go(text, b.side)
+            if parsed.0 > 0 {
+                run_perft_go(mut b, t, parsed.0)
+            } else {
+                std.sync.Shared.with_mutex(job_mu, { mut j =>
+                    j.board = b
+                    j.limits = parsed.1
+                })
+                tasks.push_linear(fork {
+                    let st = stop.share()
+                    let ts = tables_s.share()
+                    let js = job_mu.share()
+                    std.sync.Shared.with(ts, { t_local =>
+                        std.sync.Shared.with_mutex(js, { mut j =>
+                            let bb = j.board
+                            let res = search_root(mut bb, t_local, mut j.tt, j.limits, j.hist, j.hist_n, st)
+                            let bm = "bestmove "
+                            if res.best == 0 {
+                                bm.push("0000")
+                            } else {
+                                bm.push(move_uci(res.best))
+                            }
+                            uci_print(bm)
+                        })
+                    })
+                    std.sync.Shared.release(move ts)
+                    std.sync.Shared.release_mutex(move js)
+                    std.sync.Shared.release_atomic(move st)
+                })
+                have_search = true
+            }
+            continue
+        }
+        if text == "stop" {
+            std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+            continue
+        }
+        if text.starts_with("setoption") {
+            let v = parse_hash_option(text, hash_mb)
+            if v != hash_mb {
+                std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+                if have_search {
+                    let tsk = try { std.Vec.pop_linear(mut tasks)? } catch { NotFound {} => {
+                        have_search = false
+                        continue
+                    } }
+                    std.tasks.Task.join_ok(move tsk)
+                    have_search = false
+                }
+                hash_mb = v
+                std.sync.Shared.with_mutex(job_mu, { mut j =>
+                    j.tt = TT.new(v)
+                    j.hash_mb = v
+                })
+            }
+            continue
+        }
+        if text == "bench" || text.starts_with("bench ") {
+            run_bench(t)
+            continue
+        }
+    }
+    std.sync.Shared.with(stop, { a => a.store(true, .Relaxed) })
+    try {
+        if have_search {
+            let tsk = std.Vec.pop_linear(mut tasks)?
+            std.tasks.Task.join_ok(move tsk)
+        }
+    } catch {
+        NotFound {} => ()
+    }
+    tasks.drain_with { move tsk =>
+        std.tasks.Task.join_ok(move tsk)
+    }
+    }
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release(move tables_s)
+    std.sync.Shared.release_mutex(move job_mu)
+    0
+}
+
+pub struct AppliedPos {
+    pub board: Board,
+    pub hist: [u64; 512],
+    pub hist_n: u64,
+}
+
+fn hist_record(mut hist: [u64; 512], n0: u64, hash: u64, reset: bool) -> u64 {
+    let n: u64 = if reset { 0 } else { n0 }
+    if n >= 512 {
+        let i: u64 = 0
+        while i < 511 {
+            hist[i] = hist[i + 1]
+            i += 1
+        }
+        hist[511] = hash
+        return 512
+    }
+    hist[n] = hash
+    n + 1
+}
+
+pub fn apply_position(line: str, t: Tables) -> Option<AppliedPos> {
+    let parts = line.split(" ")
+    if parts.len() < 2 {
+        return .None
+    }
+    let b = Board.empty()
+    let i: u64 = 1
+    if parts[1] == "startpos" {
+        b = Board.startpos(t)
+        i = 2
+    } else if parts[1] == "fen" {
+        let fen = ""
+        i = 2
+        let n: u64 = 0
+        while i < parts.len() && parts[i] != "moves" && n < 6 {
+            if n > 0 {
+                fen.push(" ")
+            }
+            fen.push(parts[i])
+            i += 1
+            n += 1
+        }
+        let parsed = parse_fen(fen, t)
+        if parsed is .None {
+            return .None
+        }
+        b = parsed.unwrap_or(Board.empty())
+    } else {
+        return .None
+    }
+    let hist: [u64; 512] = [0; 512]
+    let hist_n = hist_record(mut hist, 0, b.hash, true)
+    if i < parts.len() && parts[i] == "moves" {
+        i += 1
+        while i < parts.len() {
+            let mv = parse_uci_move(b, t, parts[i])
+            if mv is .Some(m) {
+                let _ = Board.make(mut b, t, m)
+                hist_n = hist_record(mut hist, hist_n, b.hash, b.halfmove == 0)
+            } else {
+                return .None
+            }
+            i += 1
+        }
+    }
+    .Some(AppliedPos { board: b, hist: hist, hist_n: hist_n })
+}
+
+fn parse_hash_option(line: str, cur: u64) -> u64 {
+    let parts = line.split(" ")
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        if std.text.eq_ignore_ascii_case(parts[i], "value") {
+            let v = parse_u64_or(parts[i + 1], cur)
+            if v < 1 { return 1 }
+            if v > 1024 { return 1024 }
+            return v
+        }
+        i += 1
+    }
+    cur
+}
+
+fn parse_go(line: str, side: u8) -> (u64, SearchLimits) {
+    let parts = line.split(" ")
+    let depth: u64 = 0
+    let nodes_lim: u64 = 0
+    let movetime: u64 = 0
+    let wtime: u64 = 0
+    let btime: u64 = 0
+    let winc: u64 = 0
+    let binc: u64 = 0
+    let perft_d: u64 = 0
+    let i: u64 = 1
+    while i < parts.len() {
+        let p = parts[i]
+        if p == "depth" && i + 1 < parts.len() {
+            depth = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "nodes" && i + 1 < parts.len() {
+            nodes_lim = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "movetime" && i + 1 < parts.len() {
+            movetime = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "wtime" && i + 1 < parts.len() {
+            wtime = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "btime" && i + 1 < parts.len() {
+            btime = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "winc" && i + 1 < parts.len() {
+            winc = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "binc" && i + 1 < parts.len() {
+            binc = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "perft" && i + 1 < parts.len() {
+            perft_d = parse_u64_or(parts[i + 1], 0)
+            i += 2
+            continue
+        }
+        if p == "trace" {
+            i += 1
+            continue
+        }
+        i += 1
+    }
+    let limits = SearchLimits {
+        depth: if depth == 0 { 64 } else { depth },
+        nodes: nodes_lim,
+        movetime_ms: movetime,
+        time_ms: if side == WHITE { wtime } else { btime },
+        inc_ms: if side == WHITE { winc } else { binc },
+        infinite: depth == 0 && nodes_lim == 0 && movetime == 0 && wtime == 0 && btime == 0,
+        trace: line.contains("trace"),
+    }
+    (perft_d, limits)
+}
+
+fn run_perft_go(mut b: Board, t: Tables, perft_d: u64) needs { std.sys.Stdio } {
+    let t0 = std.perf.now_ns()
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    let total: u64 = 0
+    let mi: u64 = 0
+    while mi < list.n {
+        let mv = list.m[mi]
+        let u = Board.make(mut b, t, mv)
+        let n = if perft_d == 1 { 1 } else { perft(mut b, t, perft_d - 1) }
+        Board.unmake(mut b, t, mv, u)
+        total += n
+        let row = move_uci(mv)
+        row.push(": ")
+        std.text.push_u64(mut row, n)
+        uci_print(row)
+        mi += 1
+    }
+    let t1 = std.perf.now_ns()
+    let nodes = "Nodes searched: "
+    std.text.push_u64(mut nodes, total)
+    uci_print(nodes)
+    let ms = if t1 > t0 { (t1 - t0) / 1000000 } else { 0 }
+    let info = "info string perft "
+    std.text.push_u64(mut info, perft_d)
+    info.push(" time ")
+    std.text.push_u64(mut info, ms)
+    info.push(" bulk=true")
+    uci_print(info)
+}
+
+fn parse_u64_or(text: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+}
+
+fn run_bench(t: Tables) needs { std.sys.Stdio } {
+    let flag = std.sync.Shared.new_atomic<bool>(false)
+    let fens: [str; 6] = [
+        START_FEN,
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    ]
+    let total: u64 = 0
+    let t0 = std.perf.now_ns()
+    let i: u64 = 0
+    while i < 6 {
+        let parsed = parse_fen(fens[i], t) ?? Board.startpos(t)
+        let limits = SearchLimits {
+            depth: 6,
+            nodes: 0,
+            movetime_ms: 0,
+            time_ms: 0,
+            inc_ms: 0,
+            infinite: false,
+            trace: false,
+        }
+        let mut_tt = TT.new(16)
+        let hist: [u64; 512] = [0; 512]
+        hist[0] = parsed.hash
+        let res = search_root(mut parsed, t, mut mut_tt, limits, hist, 1, flag)
+        total += res.nodes
+        i += 1
+    }
+    std.sync.Shared.release_atomic(move flag)
+    let t1 = std.perf.now_ns()
+    let ms = if t1 > t0 { (t1 - t0) / 1000000 } else { 1 }
+    let nps = if ms == 0 { total } else { total * 1000 / ms }
+    let msg = ""
+    std.text.push_u64(mut msg, total)
+    msg.push(" nodes ")
+    std.text.push_u64(mut msg, nps)
+    msg.push(" nps")
+    uci_print(msg)
+}

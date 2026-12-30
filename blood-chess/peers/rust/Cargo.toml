@@ -1,0 +1,13 @@
+[package]
+name = "blood-chess-rs"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "engine"
+path = "src/main.rs"
+
+[profile.release]
+lto = false
+codegen-units = 16
+opt-level = 3

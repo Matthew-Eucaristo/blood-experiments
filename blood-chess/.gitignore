@@ -1,0 +1,14 @@
+.blood/
+/blood-chess
+/blood_chess
+/peers/cpp/engine
+/peers/rust/target/
+/bench/tmp/
+/bench/pgn/*.pgn
+!/bench/pgn/sample.pgn
+/config.json
+/bench/book/*.pgn
+/bench/book/*.zip
+__pycache__/
+*.pyc
+.hyperfine/

@@ -1,0 +1,488 @@
+namespace blood_chess
+
+@derive(Copy)
+pub struct SearchLimits {
+    pub depth: u64,
+    pub nodes: u64,
+    pub movetime_ms: u64,
+    pub time_ms: u64,
+    pub inc_ms: u64,
+    pub infinite: bool,
+    pub trace: bool,
+}
+
+@derive(Copy)
+pub struct SearchResult {
+    pub best: u16,
+    pub score: i32,
+    pub nodes: u64,
+    pub depth: u64,
+}
+
+pub struct GoJob {
+    pub board: Board,
+    pub limits: SearchLimits,
+    pub tt: TT,
+    pub hash_mb: u64,
+    pub hist: [u64; 512],
+    pub hist_n: u64,
+}
+
+pub struct Search {
+    pub nodes: u64,
+    pub stop: bool,
+    pub start_ns: u64,
+    pub limit_ns: u64,
+    pub node_limit: u64,
+    pub ply: u64,
+    pub killers: [u16; 128],
+    pub history: [i32; 4096],
+    pub stack: [u64; 512],
+    pub stack_n: u64,
+    pub best: u16,
+    pub trace: bool,
+}
+
+pub fn Search.new(limits: SearchLimits, hist: [u64; 512], hist_n: u64, hash: u64) -> Search {
+    let now = std.perf.now_ns()
+    let budget_ms: u64 = 0
+    if limits.movetime_ms > 0 {
+        budget_ms = limits.movetime_ms
+    } else if limits.time_ms > 0 {
+        let share = limits.time_ms / 30 + limits.inc_ms * 3 / 4
+        budget_ms = if share + 15 >= limits.time_ms { limits.time_ms - 10 } else { share }
+        if budget_ms < 5 {
+            budget_ms = 5
+        }
+    }
+    let limit_ns = if limits.infinite && limits.movetime_ms == 0 && limits.time_ms == 0 {
+        0
+    } else if budget_ms == 0 {
+        0
+    } else {
+        now + budget_ms * 1000000
+    }
+    let stack: [u64; 512] = [0; 512]
+    let n: u64 = 0
+    if hist_n == 0 {
+        stack[0] = hash
+        n = 1
+    } else {
+        let keep: u64 = 448
+        let start: u64 = if hist_n > keep { hist_n - keep } else { 0 }
+        n = hist_n - start
+        let i: u64 = 0
+        while i < n {
+            stack[i] = hist[start + i]
+            i += 1
+        }
+    }
+    let s = Search {
+        nodes: 0,
+        stop: false,
+        start_ns: now,
+        limit_ns: limit_ns,
+        node_limit: limits.nodes,
+        ply: 0,
+        killers: [0; 128],
+        history: [0; 4096],
+        stack: stack,
+        stack_n: n,
+        best: 0,
+        trace: false,
+    }
+    s.trace = limits.trace
+    s
+}
+
+fn hist_push(mut s: Search, h: u64) -> bool {
+    if s.stack_n < 512 {
+        s.stack[s.stack_n] = h
+        s.stack_n += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn hist_pop(mut s: Search, pushed: bool) {
+    if pushed && s.stack_n > 0 {
+        s.stack_n -= 1
+    }
+}
+
+fn flag_stopped(flag: Shared<Atomic<bool>>) -> bool {
+    std.sync.Shared.with(flag, { a => a.load(.Relaxed) })
+}
+
+fn Search.time_up(mut s: Search, flag: Shared<Atomic<bool>>) -> bool {
+    if s.stop {
+        return true
+    }
+    if s.node_limit > 0 && s.nodes >= s.node_limit {
+        s.stop = true
+        return true
+    }
+    if (s.nodes & 2047) != 0 {
+        return false
+    }
+    if flag_stopped(flag) {
+        s.stop = true
+        return true
+    }
+    if s.limit_ns == 0 {
+        return false
+    }
+    if std.perf.now_ns() >= s.limit_ns {
+        s.stop = true
+        return true
+    }
+    false
+}
+
+fn mvv_lva(b: Board, mv: u16) -> i32 {
+    let k = move_kind(mv)
+    if !kind_is_capture(k) && !kind_is_promo(k) {
+        return 0
+    }
+    let victim = if k == KIND_EP {
+        PIECE_VAL[0]
+    } else {
+        let p = b.mailbox[move_to(mv)]
+        if p == EMPTY { 0 } else { PIECE_VAL[piece_type(p).to_u64()] }
+    }
+    let attacker = b.mailbox[move_from(mv)]
+    if attacker == EMPTY {
+        return victim * 10
+    }
+    let av = PIECE_VAL[piece_type(attacker).to_u64()]
+    let promo = if kind_is_promo(k) { PIECE_VAL[promo_type(k).to_u64()] } else { 0 }
+    victim * 10 - av + promo
+}
+
+@inline
+fn score_move(b: Board, mv: u16, tt_mv: u16, s: Search) -> i32 {
+    if mv == tt_mv && mv != 0 {
+        return 1000000
+    }
+    let k = move_kind(mv)
+    if kind_is_capture(k) || kind_is_promo(k) {
+        return 100000 + mvv_lva(b, mv)
+    }
+    let ply = s.ply
+    if ply < 64 {
+        if s.killers[ply * 2] == mv { return 90000 }
+        if s.killers[ply * 2 + 1] == mv { return 80000 }
+    }
+    s.history[move_from(mv) * 64 + move_to(mv)]
+}
+
+fn pick_move(b: Board, mut list: MoveList, start: u64, tt_mv: u16, s: Search) -> u16 {
+    let best_i = start
+    let best_sc = score_move(b, list.m[start], tt_mv, s)
+    let i = start + 1
+    while i < list.n {
+        let sc = score_move(b, list.m[i], tt_mv, s)
+        if sc > best_sc {
+            best_sc = sc
+            best_i = i
+        }
+        i += 1
+    }
+    let mv = list.m[best_i]
+    list.m[best_i] = list.m[start]
+    list.m[start] = mv
+    mv
+}
+
+@inline
+pub fn mate_score(ply: u64, score: i32) -> i32 {
+    if score > MATE_IN_MAX {
+        score - ply.to_i32()
+    } else if score < -MATE_IN_MAX {
+        score + ply.to_i32()
+    } else {
+        score
+    }
+}
+
+@inline
+pub fn mate_to_tt(ply: u64, score: i32) -> i32 {
+    if score > MATE_IN_MAX {
+        score + ply.to_i32()
+    } else if score < -MATE_IN_MAX {
+        score - ply.to_i32()
+    } else {
+        score
+    }
+}
+
+fn qsearch(mut b: Board, t: Tables, mut s: Search, mut tt: TT, alpha0: i32, beta: i32, flag: Shared<Atomic<bool>>) -> i32 needs { std.sys.Stdio } {
+    let alpha = alpha0
+    s.nodes += 1
+    if s.trace {
+        let ev = eval(b, t)
+        let line = "T q "
+        std.text.push_u64(mut line, s.ply)
+        line.push(" ")
+        std.text.push_u64(mut line, b.hash)
+        line.push(" ")
+        std.text.push_i64(mut line, alpha0.to_i64())
+        line.push(" ")
+        std.text.push_i64(mut line, beta.to_i64())
+        line.push(" e ")
+        std.text.push_i64(mut line, ev.to_i64())
+        std.sys.Stdio.eprintln(line)
+    }
+    if Search.time_up(mut s, flag) {
+        return 0
+    }
+    if s.ply >= 64 {
+        return eval(b, t)
+    }
+    if is_draw(b, s.stack, s.stack_n) {
+        return DRAW
+    }
+    let stand = eval(b, t)
+    if stand >= beta {
+        return stand
+    }
+    if stand > alpha {
+        alpha = stand
+    }
+    let list = MoveList.new()
+    gen_captures(b, t, mut list)
+    let i: u64 = 0
+    while i < list.n {
+        let mv = pick_move(b, mut list, i, 0, s)
+        if !is_legal_move(mut b, t, mv) {
+            i += 1
+            continue
+        }
+        if stand + mvv_lva(b, mv) + 200 < alpha {
+            i += 1
+            continue
+        }
+        let u = Board.make(mut b, t, mv)
+        let pushed = hist_push(mut s, b.hash)
+        s.ply += 1
+        let sc = -qsearch(mut b, t, mut s, mut tt, -beta, -alpha, flag)
+        s.ply -= 1
+        hist_pop(mut s, pushed)
+        Board.unmake(mut b, t, mv, u)
+        if s.stop {
+            return 0
+        }
+        if sc >= beta {
+            return sc
+        }
+        if sc > alpha {
+            alpha = sc
+        }
+        i += 1
+    }
+    alpha
+}
+
+fn search(mut b: Board, t: Tables, mut s: Search, mut tt: TT, depth0: i32, alpha0: i32, beta: i32, pv: bool, flag: Shared<Atomic<bool>>) -> i32 needs { std.sys.Stdio } {
+    let depth = depth0
+    let alpha = alpha0
+    s.nodes += 1
+    if s.trace {
+        let line = "T s "
+        std.text.push_u64(mut line, s.ply)
+        line.push(" ")
+        std.text.push_i64(mut line, depth0.to_i64())
+        line.push(" ")
+        std.text.push_u64(mut line, b.hash)
+        line.push(" ")
+        std.text.push_i64(mut line, alpha0.to_i64())
+        line.push(" ")
+        std.text.push_i64(mut line, beta.to_i64())
+        line.push(if pv { " p" } else { " n" })
+        line.push(" e ")
+        std.text.push_i64(mut line, eval(b, t).to_i64())
+        std.sys.Stdio.eprintln(line)
+    }
+    if Search.time_up(mut s, flag) {
+        return 0
+    }
+    if s.ply >= 120 {
+        return eval(b, t)
+    }
+    if is_draw(b, s.stack, s.stack_n) {
+        return DRAW
+    }
+    let in_ck = Board.in_check(b, t)
+    if in_ck && depth < 12 {
+        depth += 1
+    }
+    if depth <= 0 {
+        return qsearch(mut b, t, mut s, mut tt, alpha, beta, flag)
+    }
+    let tt_e = TT.probe(tt, b.hash)
+    let tt_mv: u16 = 0
+    if tt_e.flag != 0 && tt_e.key == b.hash {
+        tt_mv = tt_e.mv
+        if !pv && tt_e.depth.to_i32() >= depth {
+            let sc = mate_score(s.ply, tt_e.score.to_i32())
+            if tt_e.flag == TT_EXACT {
+                return sc
+            }
+            if tt_e.flag == TT_LOWER && sc >= beta {
+                return sc
+            }
+            if tt_e.flag == TT_UPPER && sc <= alpha {
+                return sc
+            }
+        }
+    }
+    let static_eval = eval(b, t)
+    if !pv && !in_ck && depth >= 3 && static_eval >= beta {
+        let np = std.u64.popcount(b.occ[b.side.to_u64()])
+        if np > 3 {
+            let old_ep = b.ep
+            b.hash ^= Board.hash_extras(b, t)
+            b.ep = EP_NONE
+            b.side = other(b.side)
+            b.hash ^= Board.hash_extras(b, t)
+            let R = 3 + depth / 4
+            let pushed = hist_push(mut s, b.hash)
+            s.ply += 1
+            let sc = -search(mut b, t, mut s, mut tt, depth - 1 - R, -beta, -beta + 1, false, flag)
+            s.ply -= 1
+            hist_pop(mut s, pushed)
+            b.hash ^= Board.hash_extras(b, t)
+            b.side = other(b.side)
+            b.ep = old_ep
+            b.hash ^= Board.hash_extras(b, t)
+            if s.stop {
+                return 0
+            }
+            if sc >= beta {
+                return sc
+            }
+        }
+    }
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    if list.n == 0 {
+        if in_ck {
+            return -MATE + s.ply.to_i32()
+        }
+        return DRAW
+    }
+    let best_sc = -MATE
+    let best_mv: u16 = list.m[0]
+    let tt_flag = TT_UPPER
+    let orig_alpha = alpha
+    let i: u64 = 0
+    while i < list.n {
+        let mv = pick_move(b, mut list, i, tt_mv, s)
+        let u = Board.make(mut b, t, mv)
+        let pushed = hist_push(mut s, b.hash)
+        s.ply += 1
+        let gives_ck = Board.in_check(b, t)
+        let quiet = !kind_is_capture(move_kind(mv)) && !kind_is_promo(move_kind(mv))
+        let sc: i32 = 0
+        if i == 0 {
+            sc = -search(mut b, t, mut s, mut tt, depth - 1, -beta, -alpha, pv, flag)
+        } else {
+            let red: i32 = 0
+            if !pv && quiet && !in_ck && !gives_ck && depth >= 3 && i >= 3 {
+                red = 1
+                if i >= 6 {
+                    red = 2
+                }
+            }
+            sc = -search(mut b, t, mut s, mut tt, depth - 1 - red, -alpha - 1, -alpha, false, flag)
+            if !s.stop && sc > alpha && (red > 0 || (sc < beta && pv)) {
+                sc = -search(mut b, t, mut s, mut tt, depth - 1, -beta, -alpha, pv, flag)
+            }
+        }
+        s.ply -= 1
+        hist_pop(mut s, pushed)
+        Board.unmake(mut b, t, mv, u)
+        if s.stop {
+            return 0
+        }
+        if sc > best_sc {
+            best_sc = sc
+            best_mv = mv
+        }
+        if sc > alpha {
+            alpha = sc
+            tt_flag = TT_EXACT
+            if s.ply == 0 {
+                s.best = mv
+            }
+            if quiet && s.ply < 64 {
+                let h = move_from(mv) * 64 + move_to(mv)
+                s.history[h] += depth * depth
+                if s.killers[s.ply * 2] != mv {
+                    s.killers[s.ply * 2 + 1] = s.killers[s.ply * 2]
+                    s.killers[s.ply * 2] = mv
+                }
+            }
+        }
+        if alpha >= beta {
+            tt_flag = TT_LOWER
+            break
+        }
+        i += 1
+    }
+    let stored = if best_sc > orig_alpha && best_sc < beta { TT_EXACT } else { tt_flag }
+    TT.store(mut tt, b.hash, best_mv, mate_to_tt(s.ply, best_sc), depth, stored)
+    best_sc
+}
+
+pub fn search_root(mut b: Board, t: Tables, mut mut_tt: TT, limits: SearchLimits, hist: [u64; 512], hist_n: u64, flag: Shared<Atomic<bool>>) -> SearchResult needs { std.sys.Stdio } {
+    let s = Search.new(limits, hist, hist_n, b.hash)
+    let max_d = if limits.depth == 0 { 64 } else { limits.depth }
+    let best: u16 = 0
+    let score: i32 = 0
+    let reached: u64 = 0
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    if list.n == 0 {
+        return SearchResult { best: 0, score: 0, nodes: 0, depth: 0 }
+    }
+    best = list.m[0]
+    s.best = best
+    let d: u64 = 1
+    while d <= max_d {
+        if flag_stopped(flag) {
+            s.stop = true
+            break
+        }
+        let sc = search(mut b, t, mut s, mut mut_tt, d.to_i32(), -MATE, MATE, true, flag)
+        if s.stop && d > 1 {
+            break
+        }
+        if !s.stop {
+            score = sc
+            if s.best != 0 {
+                best = s.best
+            }
+            reached = d
+            let now = std.perf.now_ns()
+            let ms = if now > s.start_ns { (now - s.start_ns) / 1000000 } else { 1 }
+            let nps = if ms == 0 { s.nodes } else { s.nodes * 1000 / ms }
+            let info = "info depth "
+            std.text.push_u64(mut info, d)
+            info.push(" score cp ")
+            std.text.push_i64(mut info, score.to_i64())
+            info.push(" nodes ")
+            std.text.push_u64(mut info, s.nodes)
+            info.push(" nps ")
+            std.text.push_u64(mut info, nps)
+            info.push(" time ")
+            std.text.push_u64(mut info, ms)
+            info.push(" pv ")
+            info.push(move_uci(best))
+            uci_print(info)
+        }
+        d += 1
+    }
+    SearchResult { best: best, score: score, nodes: s.nodes, depth: reached }
+}

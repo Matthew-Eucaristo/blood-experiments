@@ -1,0 +1,90 @@
+namespace blood_chess
+
+test "mate in one rook ending" {
+    let t = Tables.new()
+    let b = parse_fen("6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", t) ?? Board.empty()
+    let mv = parse_uci_move(b, t, "e1e8") ?? 0
+    assert mv != 0
+    let _ = Board.make(mut b, t, mv)
+    assert Board.in_check(b, t)
+    let list = MoveList.new()
+    gen_legal(mut b, t, mut list)
+    assert list.n == 0
+}
+
+test "insufficient material kings only" {
+    let t = Tables.new()
+    let b = parse_fen("8/8/8/4k3/8/8/8/4K3 w - - 0 1", t) ?? Board.empty()
+    assert insufficient_material(b)
+}
+
+test "not insufficient with a pawn" {
+    let t = Tables.new()
+    let b = parse_fen("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1", t) ?? Board.empty()
+    assert !insufficient_material(b)
+}
+
+test "fifty move draw" {
+    let t = Tables.new()
+    let b = parse_fen("8/8/8/4k3/8/8/4P3/4K3 w - - 100 50", t) ?? Board.empty()
+    let hist: [u64; 512] = [0; 512]
+    assert is_draw(b, hist, 0)
+}
+
+test "wiki pos4 perft 3" {
+    let t = Tables.new()
+    let b = parse_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", t) ?? Board.empty()
+    assert perft(mut b, t, 1) == 6
+    assert perft(mut b, t, 2) == 264
+    assert perft(mut b, t, 3) == 9467
+}
+
+test "wiki pos5 perft 3" {
+    let t = Tables.new()
+    let b = parse_fen("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", t) ?? Board.empty()
+    assert perft(mut b, t, 1) == 44
+    assert perft(mut b, t, 2) == 1486
+    assert perft(mut b, t, 3) == 62379
+}
+
+test "wiki pos6 perft 2" {
+    let t = Tables.new()
+    let b = parse_fen("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", t) ?? Board.empty()
+    assert perft(mut b, t, 1) == 46
+    assert perft(mut b, t, 2) == 2079
+}
+
+test "en passant capture is legal" {
+    let t = Tables.new()
+    let b = parse_fen("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3", t) ?? Board.empty()
+    let mv = parse_uci_move(b, t, "e5f6")
+    assert mv is .Some
+}
+
+test "castling both sides start after e4 e5" {
+    let t = Tables.new()
+    let b = parse_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", t) ?? Board.empty()
+    assert parse_uci_move(b, t, "e1g1") is .Some
+    assert parse_uci_move(b, t, "e1c1") is .Some
+}
+
+test "signed division toward zero" {
+    let a: i32 = -23
+    let b: i32 = 24
+    assert a / b == 0
+    let c: i32 = -25
+    assert c / b == -1
+}
+
+test "queen g6 uses PST_EG 5 not 0" {
+    let t = Tables.new()
+    let b = parse_fen("r3k2r/p1ppqpb1/Bn3nQ1/3pN3/4P3/2P5/P1PB1P1P/R3K2R b KQkq - 0 4", t) ?? Board.empty()
+    assert eval(b, t) == -164
+}
+
+test "bishop pair raises eval vs two knights" {
+    let t = Tables.new()
+    let bishops = parse_fen("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1", t) ?? Board.empty()
+    let knights = parse_fen("4k3/8/8/8/8/8/8/2N1KN2 w - - 0 1", t) ?? Board.empty()
+    assert eval(bishops, t) > eval(knights, t)
+}

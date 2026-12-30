@@ -1,0 +1,24 @@
+namespace blood_chess
+
+test "pack unpack move" {
+    let m = pack_move(12, 28, KIND_DOUBLE)
+    assert move_from(m) == 12
+    assert move_to(m) == 28
+    assert move_kind(m) == KIND_DOUBLE
+}
+
+test "square names" {
+    assert sq_name(0) == "a1"
+    assert sq_name(7) == "h1"
+    assert sq_name(56) == "a8"
+    assert sq_name(63) == "h8"
+    assert parse_sq("e2") is .Some(12)
+    assert parse_sq("zz") is .None
+}
+
+test "piece helpers" {
+    let p = piece_of(WHITE, KNIGHT)
+    assert piece_color(p) == WHITE
+    assert piece_type(p) == KNIGHT
+    assert bb_index(BLACK, QUEEN) == 10
+}
