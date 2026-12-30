@@ -47,14 +47,16 @@ Not implemented: NNUE, Syzygy, ponder, Chess960, multi-PV, or a book.
 
 The speed claims in [COMPARISON.md](COMPARISON.md) are gated on this:
 
-- Blood unit tests (`blood test --release`): 22 / 22
+- Blood unit tests (`blood test --release`): 29 / 29
 - Published [chessprogramming wiki perft](https://www.chessprogramming.org/Perft_Results) counts for the six standard positions, including startpos depth 6 (119,060,324) and Kiwipete depth 5 (193,690,690)
 - A 19-position special-rule EPD (EP, castling, promotion, pins) matching Stockfish 19 `go perft`
 - Differential perft divide against Stockfish on random reachable positions
+- Eval identity Blood = C++ = Rust (84 positions); search node counts identical on the 20-position suite at depth 11
+- Game-history 2-fold scored as a draw; mate TT store/probe ply adjustment
 - Make/unmake and Zobrist tests, FEN round trips, mate-in-one, malformed UCI/FEN, Hash/TT persist+clear
 - No illegal move in 840 match games at 5+0.05 (`python-chess` walk of the PGNs)
 
-Blood, C++, and Rust **bulk-count** depth-1 leaves (return the legal-move count without walking into them). Stockfish 19 `go perft` also bulk-counts. Perft node counts match across the three same-algorithm programs. Search node counts match C++ and Rust to each other; Blood matches them on startpos and diverges on some suite positions (see COMPARISON).
+Blood, C++, and Rust **bulk-count** depth-1 leaves (return the legal-move count without walking into them). Stockfish 19 `go perft` also bulk-counts. Perft node counts and search node counts (20 positions, depth 11) match across the three same-algorithm programs.
 
 ## Results
 
@@ -62,14 +64,14 @@ Measured on a 4-core Intel Xeon guest. Perft and search timings use a **persiste
 
 | | vs C++ | vs Rust |
 |---|---:|---:|
-| Same-algorithm perft geomean (5 jobs) | 0.839× | 0.882× |
-| Search suite (20 pos, depth 11) | 0.944× | 0.934× |
+| Same-algorithm perft geomean (5 jobs) | 0.903× | 0.875× |
+| Search suite (20 pos, depth 11) | 0.998× tie | 0.917× |
 
-Every same-algorithm perft cell is a loss. Both search-suite speedups are losses. Heavy startpos d6 vs Stockfish 19 is 0.16× (different generator; not a headline).
+Three of five same-algorithm perft cells vs C++ are ties; startpos d5/d6 and every cell vs Rust are losses. Search vs C++ is a tie (identical nodes); vs Rust is a loss. Heavy startpos d6 vs Stockfish 19 is 0.16× (different generator; not a headline).
 
-Matches at 5+0.05, 1 thread, Hash 16, `8moves_v3` book, concurrency 3: 95–20–85 vs Stockfish `UCI_Elo` 2200 over **200** games (52.5%, **+17 ±51**, a toss-up), 142–9–49 vs 1900, 43–26–131 vs 2500, **0–40** vs Weiss 2.0, **0–40** vs full Stockfish 19. Zero illegal moves in 840 games at this TC. Do not quote a FIDE rating.
+Matches at 5+0.05, 1 thread, Hash 16, `8moves_v3` book, concurrency 3: 99–9–92 vs Stockfish `UCI_Elo` 2200 over **200** games (51.8%, **+12 ±49**, a toss-up), 143–1–56 vs 1900, 70–9–121 vs 2500, **0–40** vs Weiss 2.0, **0–40** vs full Stockfish 19. Zero illegal moves in 840 games at this TC. Do not quote a FIDE rating.
 
-Tactics: WAC 300 at 100 ms, 249/300 Blood, 257/300 Stockfish 19. UCI startup 3.53 ms Blood (embedded magics; was ~209 ms). Peak RSS during `go depth 8` (tree `VmHWM`): Blood 5.84 MiB, C++ 21.41 MiB, Rust 4.27 MiB, Stockfish 318 MiB. Clean builds: Blood 0.251 s, C++ 2.047 s, Rust 1.159 s; incremental labeled separately.
+Tactics: WAC 300 at 100 ms, 249/300 Blood, 262/300 Stockfish 19. UCI startup 3.37 ms Blood (embedded magics; was ~209 ms). Peak RSS during `go depth 8` (tree `VmHWM`): Blood 5.91 MiB, C++ 21.45 MiB, Rust 4.29 MiB, Stockfish 318 MiB. Clean builds: Blood 0.889 s, C++ 2.114 s, Rust 1.111 s; incremental labeled separately.
 
 Raw rows: `bench/results.json`. Charts: `bench/charts/`. Full tables: [COMPARISON.md](COMPARISON.md). Losses are listed there, not only wins.
 

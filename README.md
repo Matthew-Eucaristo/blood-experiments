@@ -62,7 +62,7 @@ Correctness on the implemented subset, from the same campaigns:
 | blood-http | 23 / 23 Blood unit tests; 9 / 9 socket tests; 6 / 6 response bodies matched nginx, Go, Node, and Rust. |
 | blood-redis | 32 / 32 Blood unit tests; 13 / 13 socket tests, including a differential pass against Redis 8.12.2 and 400 randomized command sequences. |
 | blood-raytracer | 13 / 13 Blood unit tests; 5 / 5 tiny images bit-exact vs C++, Rust, Go (and Python on three-spheres); ray counts agreed; 1-thread and 4-thread pixels matched. |
-| blood-chess | 22 / 22 Blood unit tests; wiki perft (startpos d6 = 119,060,324; Kiwipete d5 = 193,690,690) exact; 19 special-rule EPDs vs Stockfish 19; C++/Rust perft node counts identical; 0 divide mismatches; Hash/TT persist+clear; 0 illegal moves in 840 match games at 5+0.05. |
+| blood-chess | 29 / 29 Blood unit tests; wiki perft (startpos d6 = 119,060,324; Kiwipete d5 = 193,690,690) exact; 19 special-rule EPDs vs Stockfish 19; C++/Rust perft and search (20×d11) node counts identical; 0 divide mismatches; Hash/TT persist+clear; 0 illegal moves in 840 match games at 5+0.05. |
 
 The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http and blood-redis are not on that chart: they are throughput comparisons, not CLI wall-time geomeans, and they do not share a chart with each other either. blood-raytracer is also off that chart: it is a same-algorithm language bake-off, not a rewrite of FFmpeg/jq/grep. blood-chess is off that chart too: perft wall time versus same-algorithm ports is a different metric from CLI geomeans, HTTP req/s, Redis ops/s, and raytracer render time.
 
@@ -133,16 +133,16 @@ Speedup is `peer_median / blood_median` perft wall time, same formula as the CLI
 
 | Workload | vs C++ | vs Rust |
 |---|---:|---:|
-| startpos d5 (4.87M) | 0.81× | 0.88× |
-| startpos d6 (119M) | 0.81× | 0.88× |
-| Kiwipete d4 (4.09M) | 0.86× | 0.88× |
-| pos3 d6 (11.0M) | 0.86× | 0.91× |
-| Kiwipete d5 (194M) | 0.85× * | 0.87× |
-| five-job geomean | 0.839× | 0.882× |
+| startpos d5 (4.87M) | 0.80× | 0.88× |
+| startpos d6 (119M) | 0.83× | 0.88× |
+| Kiwipete d4 (4.09M) | 0.97× | 0.86× |
+| pos3 d6 (11.0M) | 0.98× | 0.89× |
+| Kiwipete d5 (194M) | 0.95× | 0.87× |
+| five-job geomean | 0.903× | 0.875× |
 
-Every cell is a loss (≥5% slower than the port). Timed window is persistent UCI (`go perft` only); magics are embedded. Stockfish 19 is several times faster on the two heavy jobs (0.16× and 0.13×) with a different generator; the Stockfish startpos-d5 cell and the C++ Kiwipete-d5 cell are noisy (\*). Search suite (20 positions, depth 11): 0.944× vs C++, 0.934× vs Rust — both losses.
+Startpos d5/d6 vs C++ and every cell vs Rust are losses (≥5% slower). Kiwipete d4, pos3 d6, and Kiwipete d5 vs C++ are ties. Timed window is persistent UCI (`go perft` only); magics are embedded. Stockfish 19 is several times faster on the two heavy jobs (0.16× and 0.13×) with a different generator. Search suite (20 positions, depth 11, identical node counts): 0.998× vs C++ (tie), 0.917× vs Rust (loss).
 
-Match Elo at 5+0.05, 1 thread, Hash 16, `8moves_v3` book is tied to Stockfish's `UCI_Elo` calibration at this time control, not FIDE or CCRL: 52.5% vs 2200 over 200 games (+17 ±51, a toss-up), 73.3% vs 1900, 28.0% vs 2500. Blood lost 0–40 to Weiss 2.0 and 0–40 to full Stockfish 19.
+Match Elo at 5+0.05, 1 thread, Hash 16, `8moves_v3` book is tied to Stockfish's `UCI_Elo` calibration at this time control, not FIDE or CCRL: 51.8% vs 2200 over 200 games (+12 ±49, a toss-up), 71.8% vs 1900, 37.3% vs 2500. Blood lost 0–40 to Weiss 2.0 and 0–40 to full Stockfish 19.
 
 ![blood-chess same-algorithm perft vs C++ and Rust](charts/chess.png)
 
@@ -175,7 +175,7 @@ The chess chart is rebuilt from `blood-chess/bench/results.json` by `python3 scr
 8. **Heavy scalar floating point is a different profile from parsers.** blood-raytracer's four-scene geomean is 0.97× vs C++ and 1.02× vs Rust, with 99% parallel efficiency at 4 threads. That is next to g++ `-O3` and `cargo --release` on one kernel, not a claim about codecs or grep. Go is 1.82× on the same bit-exact path after removing measured copies in the hit loop. The remaining work on that side is SIMD and a better BVH.
 9. **A from-scratch Redis subset loses the headline table and the eight-workload geomean.** Single-core GET was 0.94× Redis 8.12.2 (outside a ±5% tie band). SET was 0.89× and HSET 0.78×, at the same ~83% of one core. Pipeline 16 GET is a tie (0.97×); pipeline 16 PING is a win (1.16×) and is not the ranking. The 1M-key GET (hits) was 0.92×. Hashes at 100k keys used 125 MiB RSS versus Redis 19 MiB; equal-op LPUSH used 41 MiB versus 25 MiB. None of the cells were generator-bound. That is a measurement of this experiment, not a claim that Blood is a faster Redis.
 10. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
-11. **A from-scratch UCI engine is slower than C++ and Rust ports of the same generator, and is not in Stockfish's class.** The five-job perft geomean is 0.839× vs C++ and 0.882× vs Rust (persistent UCI, embedded magics). At 5+0.05 Blood scored 52.5% vs Stockfish `UCI_Elo` 2200 over 200 games (+17 ±51, a toss-up) and lost 0–40 to full Stockfish 19 and 0–40 to Weiss 2.0. That is this experiment at this time control, not a FIDE rating and not a claim that Blood is a faster chess engine.
+11. **A from-scratch UCI engine is slower than C++ and Rust ports of the same generator, and is not in Stockfish's class.** The five-job perft geomean is 0.903× vs C++ and 0.875× vs Rust (persistent UCI, embedded magics). At 5+0.05 Blood scored 51.8% vs Stockfish `UCI_Elo` 2200 over 200 games (+12 ±49, a toss-up) and lost 0–40 to full Stockfish 19 and 0–40 to Weiss 2.0. That is this experiment at this time control, not a FIDE rating and not a claim that Blood is a faster chess engine.
 
 ## How to build
 
