@@ -113,10 +113,12 @@ def main() -> None:
         vals = [ratios[k].get(peer, 0) for k in keys]
         ax.bar(x + (i - 0.5) * width, vals, width, label=peer, color=PEER_COLORS[peer])
     ax.axhline(1.0, color=PARITY, linestyle="--", linewidth=1)
+    ax.axhline(1.05, color=MUTED, linestyle=":", linewidth=0.8)
+    ax.axhline(0.95, color=MUTED, linestyle=":", linewidth=0.8)
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
     ax.set_ylabel("blood ops/s  /  peer ops/s")
-    ax.set_title("blood-redis throughput ratio, single core, 48 connections, pipeline 1")
+    ax.set_title("blood-redis throughput ratio, single core, 48 connections, pipeline 1  ·  dotted ±5% tie band")
     ax.set_ylim(bottom=0)
     ax.grid(axis="y", color=GRID, alpha=0.45)
     ax.tick_params(colors=FG)

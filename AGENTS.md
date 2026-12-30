@@ -17,7 +17,7 @@ CLI tools: `baseline_median / blood_median` wall time. A value above 1 means the
 
 HTTP: `blood_rps / peer_rps`. A value above 1 means Blood served more requests per second. Headlines are single-core, 64 connections. nginx JSON / echo / CPU run in njs; only plaintext, static, and churn are native-nginx comparisons.
 
-Redis-compatible: `blood_ops / peer_ops`. A value above 1 means Blood served more operations per second. Headlines are single-core, 48 connections, pipeline 1. Persistence off. Redis/Valkey `--io-threads 1`. Do not mix with CLI wall time or HTTP req/s.
+Redis-compatible: `blood_ops / peer_ops`. A value above 1 means Blood served more operations per second. Headlines are single-core, 48 connections, pipeline 1. Persistence off. Redis/Valkey default builds (bundled jemalloc). A ratio inside ±5% is a tie; say so when a cell's range exceeds that band. Do not mix with CLI wall time or HTTP req/s.
 
 ## Builds
 

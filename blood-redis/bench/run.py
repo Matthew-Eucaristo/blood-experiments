@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Localhost benchmark: blood-redis vs Redis 8.12.2 vs Valkey 9.2.2.
 
-Persistence is off on every server. Headlines are single-core: the server is
-pinned to core 0 and the load generator to cores 1-3. RSS is the child's
-VmRSS / VmHWM, not the Python parent's ru_maxrss.
+Persistence is off; otherwise Redis and Valkey use their default builds
+(bundled jemalloc) and default runtime flags. Headlines are single-core:
+the server is pinned to core 0 and memtier to cores 1-3. Each cell starts
+a fresh process. Servers are interleaved per workload so host drift is
+shared. RSS is the child's VmRSS / VmHWM.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import statistics
@@ -25,25 +28,31 @@ REDIS_BIN = os.environ.get("REDIS_SERVER", str(Path.home() / "toolchains/redis/b
 VALKEY_BIN = os.environ.get("VALKEY_SERVER", str(Path.home() / "toolchains/valkey/bin/valkey-server"))
 MEMTIER = os.environ.get("MEMTIER_BIN", str(Path.home() / "toolchains/memtier/bin/memtier_benchmark"))
 REDIS_CLI = os.environ.get("REDIS_CLI", str(Path.home() / "toolchains/redis/bin/redis-cli"))
+REDIS_BENCH = os.environ.get("REDIS_BENCHMARK", str(Path.home() / "toolchains/redis/bin/redis-benchmark"))
 
 SERVERS = ["blood", "redis", "valkey"]
 SERVER_CPUS = "0"
 LOAD_CPUS = "1-3"
-LOAD_BUDGET = 300.0  # three load cores, 100% each
+LOAD_BUDGET = 300.0
 GEN_BOUND = 270.0
+TIE_BAND = 0.05
 
 WARMUP = int(os.environ.get("BENCH_WARMUP", "2"))
 DURATION = int(os.environ.get("BENCH_DURATION", "6"))
-REPEATS = int(os.environ.get("BENCH_REPEATS", "3"))
-SOAK = int(os.environ.get("BENCH_SOAK", "60"))
+REPEATS = int(os.environ.get("BENCH_REPEATS", "5"))
+SOAK = int(os.environ.get("BENCH_SOAK", "20"))
 
 HEADLINE_THREADS = 3
-HEADLINE_CLIENTS_PER = 16  # 48 connections
+HEADLINE_CLIENTS_PER = 16
 HEADLINE_KEYSPACE = 100_000
+COLLECTION_KEYSPACE = 256
 HEADLINE_BYTES = 32
 HEADLINE_PIPELINE = 1
+PORT = 19000
 
-BASE_PORT = 19000
+# Equal work for growing collections (LPUSH/SADD). memtier -n is per client,
+# so these totals are divided by connection count. ~400k ops at pipeline 1.
+COLLECTION_TOTAL = {1: 400_000, 16: 3_000_000}
 
 
 def clk() -> int:
@@ -76,35 +85,14 @@ def hwm_kb(pid: int) -> int:
     return status_kb(pid, "VmHWM:")
 
 
-def children(pid: int) -> list[int]:
-    found = [pid]
-    try:
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                stat = (entry / "stat").read_text().split()
-                ppid = int(stat[3])
-            except (FileNotFoundError, IndexError, ValueError):
-                continue
-            if ppid == pid:
-                found.extend(children(int(entry.name)))
-    except FileNotFoundError:
-        pass
-    return found
-
-
-def tree_cpu_ticks(pid: int) -> int:
-    total = 0
-    for p in children(pid):
-        t = read_stat(p)
-        if t:
-            total += t
-    return total
+def cpu_ticks(pid: int) -> int:
+    """Whole-process utime+stime (includes threads). Does not scan /proc."""
+    return read_stat(pid) or 0
 
 
 def wait_port(port: int, timeout: float = 8.0) -> None:
     import socket
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -123,17 +111,15 @@ def start_server(name: str, port: int) -> subprocess.Popen:
         cmd = [
             REDIS_BIN, "--bind", HOST, "--port", str(port),
             "--save", "", "--appendonly", "no", "--protected-mode", "no",
-            "--io-threads", "1", "--dir", str(TMP),
-            "--dbfilename", f"{name}-{port}.rdb", "--logfile", str(TMP / f"{name}-{port}.log"),
-            "--daemonize", "no",
+            "--dir", str(TMP), "--dbfilename", f"{name}-{port}.rdb",
+            "--logfile", str(TMP / f"{name}-{port}.log"), "--daemonize", "no",
         ]
     elif name == "valkey":
         cmd = [
             VALKEY_BIN, "--bind", HOST, "--port", str(port),
             "--save", "", "--appendonly", "no", "--protected-mode", "no",
-            "--io-threads", "1", "--dir", str(TMP),
-            "--dbfilename", f"{name}-{port}.rdb", "--logfile", str(TMP / f"{name}-{port}.log"),
-            "--daemonize", "no",
+            "--dir", str(TMP), "--dbfilename", f"{name}-{port}.rdb",
+            "--logfile", str(TMP / f"{name}-{port}.log"), "--daemonize", "no",
         ]
     else:
         raise ValueError(name)
@@ -161,27 +147,83 @@ def stop_server(proc: subprocess.Popen) -> None:
         except ProcessLookupError:
             pass
         proc.wait(timeout=2)
+    time.sleep(0.05)
+
+
+def _avg_ms(block: dict) -> float:
+    # Totals.Average Latency is sometimes 0 or a placeholder 1.0 for
+    # --command runs (HSET/PING/INCR). Accumulated/Count is the mean.
+    count = float(block.get("Count") or 0)
+    acc = float(block.get("Accumulated Latency") or 0)
+    if count > 0 and acc > 0:
+        return acc / count
+    avg = float(block.get("Average Latency") or 0)
+    if avg > 0:
+        return avg
+    return float(block.get("Latency") or 0)
+
+
+def ops_from_series(stats: dict, totals: dict) -> float:
+    """Mean ops/s of full seconds.
+
+    memtier Totals Ops/sec is Count / Total_duration. When Total duration
+    rounds to test_time+1 (7001 ms for --test-time 6), that figure is ~14%
+    low even though only six seconds of work ran. Per-second Time-Serie
+    buckets exclude the 48-connection drain second.
+    """
+    ts = totals.get("Time-Serie") or {}
+    items = sorted(ts.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0)
+    counts = [int(b.get("Count") or 0) for _, b in items]
+    if counts:
+        # Drop the last bucket (drain / partial second) and any bucket under
+        # half the peak. memtier Totals Ops/sec divides by a rounded duration
+        # that is sometimes test_time+1.
+        peak = max(counts)
+        full = [c for c in counts[:-1] if peak and c >= peak * 0.5] or [c for c in counts if peak and c >= peak * 0.5]
+        if full:
+            return float(sum(full) / len(full))
+    dur_ms = float((stats.get("Runtime") or {}).get("Total duration") or 0)
+    count = float(totals.get("Count") or 0)
+    if dur_ms > 0 and count > 0:
+        return count / (dur_ms / 1000.0)
+    return float(totals.get("Ops/sec") or 0)
 
 
 def parse_memtier(path: Path) -> dict:
     data = json.loads(path.read_text())
-    totals = data["ALL STATS"]["Totals"]
+    stats = data["ALL STATS"]
+    totals = stats["Totals"]
+    avg_ms = _avg_ms(totals)
+    if avg_ms == 0:
+        for key, b in stats.items():
+            if key in ("Runtime", "Time-Serie") or not isinstance(b, dict):
+                continue
+            avg_ms = _avg_ms(b)
+            if avg_ms > 0:
+                break
     pct = totals.get("Percentile Latencies") or {}
+    if not pct:
+        for key, b in stats.items():
+            if isinstance(b, dict) and b.get("Percentile Latencies"):
+                pct = b["Percentile Latencies"]
+                break
     return {
-        "ops": float(totals.get("Ops/sec") or 0),
+        "ops": ops_from_series(stats, totals),
+        "ops_memtier": float(totals.get("Ops/sec") or 0),
+        "avg_ms": avg_ms,
         "p50_ms": float(pct.get("p50.00") or 0),
         "p99_ms": float(pct.get("p99.00") or 0),
         "p999_ms": float(pct.get("p99.90") or 0),
         "count": int(totals.get("Count") or 0),
         "hits": float(totals.get("Hits/sec") or 0),
         "misses": float(totals.get("Misses/sec") or 0),
+        "duration_ms": float((stats.get("Runtime") or {}).get("Total duration") or 0),
     }
 
 
 def memtier_cmd(
     port: int,
     *,
-    test_time: int,
     threads: int,
     clients: int,
     pipeline: int,
@@ -192,7 +234,8 @@ def memtier_cmd(
     ratio: str | None,
     key_pattern: str,
     json_path: Path,
-    requests: str | None = None,
+    test_time: int | None = None,
+    requests: int | str | None = None,
 ) -> list[str]:
     cmd = [
         "taskset", "-c", LOAD_CPUS, MEMTIER,
@@ -209,9 +252,9 @@ def memtier_cmd(
         "--distinct-client-seed",
     ]
     if requests:
-        cmd += ["-n", requests]
+        cmd += ["-n", str(requests)]
     else:
-        cmd += ["--test-time", str(test_time)]
+        cmd += ["--test-time", str(test_time if test_time is not None else DURATION)]
     if command:
         cmd += ["--command", command, "--command-key-pattern", key_pattern]
     else:
@@ -219,59 +262,73 @@ def memtier_cmd(
     return cmd
 
 
-def run_memtier(port: int, json_path: Path, **kwargs) -> tuple[dict, float, subprocess.Popen]:
+def run_one_memtier_measured(port: int, spid: int, json_path: Path, **kwargs) -> dict:
     json_path.parent.mkdir(parents=True, exist_ok=True)
     if json_path.exists():
         json_path.unlink()
     cmd = memtier_cmd(port, json_path=json_path, **kwargs)
+    t_cpu0 = cpu_ticks(spid)
+    rss0 = rss_kb(spid)
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
     t0 = time.monotonic()
-    return proc, t0  # type: ignore[return-value]
-
-
-def finish_memtier(proc: subprocess.Popen, json_path: Path, t0: float) -> tuple[dict, float]:
-    out = proc.communicate(timeout=max(30, DURATION * 8))
-    elapsed = time.monotonic() - t0
+    load_ticks0 = cpu_ticks(proc.pid)
+    last_load = load_ticks0
+    limit = float(kwargs.get("test_time") or DURATION) * 8 + 40
+    if kwargs.get("requests"):
+        limit = 180
+    while proc.poll() is None:
+        if time.monotonic() - t0 > limit:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise RuntimeError(f"memtier timed out after {limit:.0f}s")
+        time.sleep(0.4)
+        cur = cpu_ticks(proc.pid)
+        if cur:
+            last_load = cur
+    stderr = proc.stderr.read() if proc.stderr else b""
+    wall = max(time.monotonic() - t0, 1e-6)
     if proc.returncode not in (0, None):
-        err = (out[1] or b"").decode("utf-8", "replace")[-400:]
-        raise RuntimeError(f"memtier failed rc={proc.returncode}: {err}")
-    if not json_path.exists():
-        raise RuntimeError("memtier wrote no json")
-    return parse_memtier(json_path), elapsed
+        raise RuntimeError(f"memtier rc={proc.returncode}: {stderr[-300:]!r}")
+    parsed = parse_memtier(json_path)
+    t_cpu1 = cpu_ticks(spid) or t_cpu0
+    return {
+        **parsed,
+        "cpu": 100.0 * (t_cpu1 - t_cpu0) / (clk() * wall),
+        "load_cpu": 100.0 * (last_load - load_ticks0) / (clk() * wall),
+        "rss_kb": rss_kb(spid),
+        "rss_hwm_kb": hwm_kb(spid),
+        "rss0_kb": rss0,
+        "wall": wall,
+    }
 
 
 def flushall(port: int) -> None:
     subprocess.run(
         [REDIS_CLI, "-h", HOST, "-p", str(port), "FLUSHALL"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-        timeout=30,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=30,
     )
 
 
+def dbsize(port: int) -> int:
+    try:
+        out = subprocess.check_output([REDIS_CLI, "-h", HOST, "-p", str(port), "DBSIZE"], timeout=10)
+        return int(out.strip() or 0)
+    except Exception:
+        return -1
+
+
 def preload(port: int, key_max: int, data: int) -> None:
-    """Sequential SET so later GETs hit. Uses requests=allkeys."""
     path = TMP / f"preload-{port}.json"
     proc = subprocess.Popen(
         memtier_cmd(
-            port,
-            test_time=1,
-            threads=HEADLINE_THREADS,
-            clients=HEADLINE_CLIENTS_PER,
-            pipeline=16,
-            data=data,
-            key_min=1,
-            key_max=key_max,
-            command="SET __key__ __data__",
-            ratio=None,
-            key_pattern="S",
-            json_path=path,
-            requests="allkeys",
+            port, threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER,
+            pipeline=16, data=data, key_min=1, key_max=key_max,
+            command="SET __key__ __data__", ratio=None, key_pattern="S",
+            json_path=path, requests="allkeys",
         ),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
     try:
         proc.wait(timeout=180)
@@ -287,148 +344,34 @@ def median(xs: list[float]) -> float:
     return float(statistics.median(xs)) if xs else 0.0
 
 
-def stdev(xs: list[float]) -> float:
+def pstdev(xs: list[float]) -> float:
     return float(statistics.pstdev(xs)) if len(xs) > 1 else 0.0
 
 
-def sample_cell(
-    server: str,
-    port: int,
-    spid: int,
-    *,
-    workload: str,
-    threads: int,
-    clients: int,
-    pipeline: int,
-    data: int,
-    keyspace: int,
-    command: str | None,
-    ratio: str | None,
-    do_preload: bool,
-    warmup: bool = True,
+def iqr(xs: list[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    s = sorted(xs)
+    return float(statistics.quantiles(s, n=4, method="inclusive")[2] - statistics.quantiles(s, n=4, method="inclusive")[0]) if len(s) >= 4 else (s[-1] - s[0])
+
+
+def cell_from_samples(
+    server: str, workload: str, threads: int, clients: int, pipeline: int,
+    data: int, keyspace: int, samples: list[dict], extra: dict | None = None,
 ) -> dict:
-    if do_preload:
-        preload(port, keyspace, data)
-    if warmup:
-        wpath = TMP / f"warm-{server}-{workload}.json"
-        wproc = subprocess.Popen(
-            memtier_cmd(
-                port, test_time=WARMUP, threads=threads, clients=clients,
-                pipeline=pipeline, data=data, key_min=1, key_max=keyspace,
-                command=command, ratio=ratio, key_pattern="R", json_path=wpath,
-            ),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        wproc.wait(timeout=WARMUP + 30)
-
-    ops, p50, p99, p999, cpu, rss, hwm, load = [], [], [], [], [], [], [], []
-    errors = 0
-    for i in range(REPEATS):
-        jpath = TMP / f"{server}-{workload}-{i}.json"
-        t_cpu0 = tree_cpu_ticks(spid)
-        lproc = subprocess.Popen(
-            memtier_cmd(
-                port, test_time=DURATION, threads=threads, clients=clients,
-                pipeline=pipeline, data=data, key_min=1, key_max=keyspace,
-                command=command, ratio=ratio, key_pattern="R", json_path=jpath,
-            ),
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True,
-        )
-        l_cpu0 = tree_cpu_ticks(lproc.pid)
-        t0 = time.monotonic()
-        try:
-            parsed, _elapsed = finish_memtier(lproc, jpath, t0)
-        except Exception:
-            errors += 1
-            continue
-        wall = max(time.monotonic() - t0, 1e-6)
-        t_cpu1 = tree_cpu_ticks(spid) or t_cpu0 or 0
-        l_cpu1 = tree_cpu_ticks(lproc.pid) if Path(f"/proc/{lproc.pid}").exists() else (read_stat(lproc.pid) or 0)
-        # lproc has already exited; use communicate's process wait, CPU from last sample
-        # After wait, /proc may be gone. Measure load CPU during the run via a sidecar.
-        ops.append(parsed["ops"])
-        p50.append(parsed["p50_ms"])
-        p99.append(parsed["p99_ms"])
-        p999.append(parsed["p999_ms"])
-        cpu.append(100.0 * (t_cpu1 - (t_cpu0 or t_cpu1)) / (clk() * wall))
-        rss.append(rss_kb(spid))
-        hwm.append(hwm_kb(spid))
-        load.append(0.0)  # filled below via /proc during run; see run_with_load_cpu
-
-    return {
-        "server": server,
-        "config": "1core",
-        "workload": workload,
-        "concurrency": threads * clients,
-        "threads": threads,
-        "clients_per_thread": clients,
-        "pipeline": pipeline,
-        "value_bytes": data,
-        "keyspace": keyspace,
-        "ops_median": median(ops),
-        "ops_stdev": stdev(ops),
-        "ops_samples": ops,
-        "p50_ms_median": median(p50),
-        "p99_ms_median": median(p99),
-        "p999_ms_median": median(p999),
-        "p50_samples": p50,
-        "p99_samples": p99,
-        "p999_samples": p999,
-        "cpu_median": median(cpu),
-        "rss_kb_median": median(rss),
-        "rss_hwm_kb_median": median(hwm),
-        "load_cpu_median": median(load),
-        "errors": errors,
-        "generator_bound": False,
-    }
-
-
-def run_one_memtier_measured(port: int, spid: int, json_path: Path, **kwargs) -> dict:
-    """One memtier sample with server + load CPU, using a sampler thread."""
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    if json_path.exists():
-        json_path.unlink()
-    cmd = memtier_cmd(port, json_path=json_path, **kwargs)
-    t_cpu0 = tree_cpu_ticks(spid) or 0
-    rss0 = rss_kb(spid)
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
-    t0 = time.monotonic()
-    load_ticks0 = tree_cpu_ticks(proc.pid) or 0
-    last_load = load_ticks0
-    limit = float(kwargs.get("test_time") or DURATION) * 5 + 20
-    while proc.poll() is None:
-        if time.monotonic() - t0 > limit:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise RuntimeError(f"memtier timed out after {limit:.0f}s: {' '.join(cmd[-8:])}")
-        time.sleep(0.05)
-        cur = tree_cpu_ticks(proc.pid)
-        if cur:
-            last_load = cur
-    stderr = proc.stderr.read() if proc.stderr else b""
-    wall = max(time.monotonic() - t0, 1e-6)
-    if proc.returncode not in (0, None):
-        raise RuntimeError(f"memtier rc={proc.returncode}: {stderr[-300:]!r}")
-    parsed = parse_memtier(json_path)
-    t_cpu1 = tree_cpu_ticks(spid) or t_cpu0
-    return {
-        **parsed,
-        "cpu": 100.0 * (t_cpu1 - t_cpu0) / (clk() * wall),
-        "load_cpu": 100.0 * (last_load - load_ticks0) / (clk() * wall),
-        "rss_kb": rss_kb(spid),
-        "rss_hwm_kb": hwm_kb(spid),
-        "rss0_kb": rss0,
-        "wall": wall,
-    }
-
-
-def cell_from_samples(server: str, workload: str, threads: int, clients: int, pipeline: int, data: int, keyspace: int, samples: list[dict]) -> dict:
     ops = [s["ops"] for s in samples]
     load = [s["load_cpu"] for s in samples]
-    bound = median(load) >= GEN_BOUND
-    return {
+    avg = [s["avg_ms"] for s in samples]
+    cpu = [s["cpu"] for s in samples]
+    ops_m = median(ops)
+    avg_m = median(avg)
+    cpu_m = median(cpu)
+    inflight = threads * clients * pipeline
+    littles_ops = (inflight / (avg_m / 1000.0)) if avg_m > 0 else 0.0
+    occupancy = (ops_m * (avg_m / 1000.0) / inflight) if inflight and avg_m else 0.0
+    cpu_ns = (cpu_m / 100.0) / ops_m * 1e9 if ops_m else 0.0
+    rel = ((max(ops) - min(ops)) / ops_m) if ops_m and ops else 0.0
+    out = {
         "server": server,
         "config": "1core",
         "workload": workload,
@@ -438,24 +381,37 @@ def cell_from_samples(server: str, workload: str, threads: int, clients: int, pi
         "pipeline": pipeline,
         "value_bytes": data,
         "keyspace": keyspace,
-        "ops_median": median(ops),
-        "ops_stdev": stdev(ops),
+        "ops_median": ops_m,
+        "ops_stdev": pstdev(ops),
+        "ops_min": min(ops) if ops else 0.0,
+        "ops_max": max(ops) if ops else 0.0,
+        "ops_iqr": iqr(ops),
+        "ops_rel_range": rel,
         "ops_samples": ops,
+        "avg_ms_median": avg_m,
         "p50_ms_median": median([s["p50_ms"] for s in samples]),
         "p99_ms_median": median([s["p99_ms"] for s in samples]),
         "p999_ms_median": median([s["p999_ms"] for s in samples]),
+        "avg_samples": avg,
         "p50_samples": [s["p50_ms"] for s in samples],
         "p99_samples": [s["p99_ms"] for s in samples],
         "p999_samples": [s["p999_ms"] for s in samples],
-        "cpu_median": median([s["cpu"] for s in samples]),
+        "cpu_median": cpu_m,
+        "cpu_ns_per_op": cpu_ns,
         "rss_kb_median": median([s["rss_kb"] for s in samples]),
         "rss_hwm_kb_median": median([s["rss_hwm_kb"] for s in samples]),
         "load_cpu_median": median(load),
         "errors": 0,
-        "generator_bound": bound,
+        "generator_bound": median(load) >= GEN_BOUND,
+        "noisy": rel > TIE_BAND,
+        "littles_expected_ops": littles_ops,
+        "littles_occupancy": occupancy,
         "hits_median": median([s.get("hits", 0) for s in samples]),
         "misses_median": median([s.get("misses", 0) for s in samples]),
     }
+    if extra:
+        out.update(extra)
+    return out
 
 
 def measure(
@@ -472,32 +428,59 @@ def measure(
     command: str | None,
     ratio: str | None,
     do_preload: bool,
+    requests: int | None = None,
+    flush_each: bool = False,
 ) -> dict:
-    print(f"  {server:7} {workload:12} c={threads*clients:<4} p={pipeline:<3} d={data:<5} keys={keyspace}", flush=True)
-    flushall(port)
+    nconn = threads * clients
+    print(
+        f"  {server:7} {workload:12} c={nconn:<4} p={pipeline:<3} d={data:<5} keys={keyspace}"
+        f"{' n='+str(requests) if requests else ''}",
+        flush=True,
+    )
+    extra: dict = {}
     if do_preload:
         preload(port, keyspace, data)
+        extra["dbsize_after_preload"] = dbsize(port)
     kwargs = dict(
         threads=threads, clients=clients, pipeline=pipeline, data=data,
         key_min=1, key_max=keyspace, command=command, ratio=ratio, key_pattern="R",
     )
-    run_one_memtier_measured(port, spid, TMP / f"warm-{server}-{workload}.json", test_time=WARMUP, **kwargs)
+    warm_kw = dict(kwargs)
+    if requests:
+        warm_kw["requests"] = max(requests // 8, 10_000)
+    else:
+        warm_kw["test_time"] = WARMUP
+    run_one_memtier_measured(
+        port, spid, TMP / f"warm-{server}-{workload}-c{nconn}-p{pipeline}.json", **warm_kw
+    )
     samples = []
     for i in range(REPEATS):
-        s = run_one_memtier_measured(port, spid, TMP / f"{server}-{workload}-{i}.json", test_time=DURATION, **kwargs)
+        if flush_each:
+            flushall(port)
+        skw = dict(kwargs)
+        if requests:
+            skw["requests"] = requests
+        else:
+            skw["test_time"] = DURATION
+        s = run_one_memtier_measured(
+            port, spid,
+            TMP / f"{server}-{workload}-c{nconn}-p{pipeline}-{i}.json",
+            **skw,
+        )
         samples.append(s)
-    return cell_from_samples(server, workload, threads, clients, pipeline, data, keyspace, samples)
+    extra["dbsize_end"] = dbsize(port)
+    return cell_from_samples(server, workload, threads, clients, pipeline, data, keyspace, samples, extra)
 
 
 HEADLINE = [
-    ("ping", "PING", None, False),
-    ("set", "SET __key__ __data__", None, False),
-    ("get", "GET __key__", None, True),
-    ("incr", "INCR __key__", None, False),
-    ("lpush", "LPUSH __key__ __data__", None, False),
-    ("sadd", "SADD __key__ __data__", None, False),
-    ("hset", "HSET __key__ f __data__", None, False),
-    ("mixed", None, "1:10", True),
+    ("ping", "PING", None, False, HEADLINE_KEYSPACE, False),
+    ("set", "SET __key__ __data__", None, False, HEADLINE_KEYSPACE, False),
+    ("get", "GET __key__", None, True, HEADLINE_KEYSPACE, False),
+    ("incr", "INCR __key__", None, False, HEADLINE_KEYSPACE, False),
+    ("lpush", "LPUSH __key__ __data__", None, False, COLLECTION_KEYSPACE, True),
+    ("sadd", "SADD __key__ __data__", None, False, COLLECTION_KEYSPACE, True),
+    ("hset", "HSET __key__ f __data__", None, False, HEADLINE_KEYSPACE, False),
+    ("mixed", None, "1:10", True, HEADLINE_KEYSPACE, False),
 ]
 
 
@@ -512,12 +495,11 @@ def binary_bytes(name: str) -> int:
 def versions() -> dict:
     def ver(bin_path: str) -> str:
         try:
-            out = subprocess.check_output([bin_path, "--version"], text=True)
-            return out.strip()
+            return subprocess.check_output([bin_path, "--version"], text=True).strip()
         except Exception as e:
             return str(e)
     return {
-        "blood": subprocess.check_output([str(ROOT / "blood-redis"), "--help"], stderr=subprocess.STDOUT, text=True).splitlines()[0] if False else "blood-redis Blood 0.0.26",
+        "blood": "blood-redis Blood 0.0.26",
         "redis": ver(REDIS_BIN),
         "valkey": ver(VALKEY_BIN),
         "memtier": ver(MEMTIER),
@@ -526,7 +508,6 @@ def versions() -> dict:
 
 def soak_run(server: str, port: int, spid: int) -> dict:
     print(f"  soak {server}", flush=True)
-    flushall(port)
     preload(port, HEADLINE_KEYSPACE, HEADLINE_BYTES)
     samples = []
     t0 = time.monotonic()
@@ -542,11 +523,8 @@ def soak_run(server: str, port: int, spid: int) -> dict:
     while proc.poll() is None:
         samples.append({"t": time.monotonic() - t0, "rss_kb": rss_kb(spid), "hwm_kb": hwm_kb(spid)})
         time.sleep(1.0)
-    proc.wait(timeout=10)
-    if samples:
-        delta = samples[-1]["rss_kb"] - samples[0]["rss_kb"]
-    else:
-        delta = 0
+    proc.wait(timeout=15)
+    delta = (samples[-1]["rss_kb"] - samples[0]["rss_kb"]) if samples else 0
     return {
         "server": server,
         "config": "1core",
@@ -559,88 +537,162 @@ def soak_run(server: str, port: int, spid: int) -> dict:
     }
 
 
-def memory_per_key(server: str, port: int, spid: int, n: int = 1_000_000) -> dict:
-    print(f"  mem/key {server} n={n}", flush=True)
-    flushall(port)
-    time.sleep(0.3)
-    rss_before = rss_kb(spid)
-    hwm_before = hwm_kb(spid)
-    preload(port, n, HEADLINE_BYTES)
-    time.sleep(0.2)
-    rss_after = rss_kb(spid)
-    hwm_after = hwm_kb(spid)
-    delta = max(rss_after - rss_before, 0)
-    return {
-        "server": server,
-        "keys": n,
-        "value_bytes": HEADLINE_BYTES,
-        "rss_before_kb": rss_before,
-        "rss_after_kb": rss_after,
-        "hwm_before_kb": hwm_before,
-        "hwm_after_kb": hwm_after,
-        "bytes_per_key": (delta * 1024) / n if n else 0,
-    }
+def geomean(xs: list[float]) -> float:
+    xs = [x for x in xs if x > 0]
+    if not xs:
+        return 0.0
+    return math.exp(sum(math.log(x) for x in xs) / len(xs))
+
+
+def run_diagnostics(port: int) -> dict:
+    """Short probes: memtier thread count, redis-benchmark pipeline, CPU per op."""
+    print("== diagnostics (redis, GET) ==", flush=True)
+    out: dict = {}
+    proc = start_server("redis", port)
+    try:
+        preload(port, HEADLINE_KEYSPACE, HEADLINE_BYTES)
+        for label, threads, clients in (("memtier_t1_c48", 1, 48), ("memtier_t3_c16", 3, 16)):
+            s = run_one_memtier_measured(
+                port, proc.pid, TMP / f"diag-{label}.json",
+                threads=threads, clients=clients, pipeline=1, data=HEADLINE_BYTES,
+                key_min=1, key_max=HEADLINE_KEYSPACE, command="GET __key__",
+                ratio=None, key_pattern="R", test_time=6,
+            )
+            inflight = threads * clients
+            occ = (s["ops"] * (s["avg_ms"] / 1000.0) / inflight) if s["avg_ms"] else 0
+            out[label] = {
+                "ops": s["ops"], "avg_ms": s["avg_ms"], "p50_ms": s["p50_ms"],
+                "cpu": s["cpu"], "load_cpu": s["load_cpu"],
+                "cpu_ns_per_op": (s["cpu"] / 100.0) / s["ops"] * 1e9 if s["ops"] else 0,
+                "littles_occupancy": occ,
+            }
+            print(f"  {label}: {s['ops']:.0f} ops/s avg {s['avg_ms']:.3f} ms cpu {s['cpu']:.0f}% load {s['load_cpu']:.0f}%", flush=True)
+        for p, n in ((1, 400_000), (16, 2_000_000)):
+            cmd = [
+                "taskset", "-c", LOAD_CPUS, REDIS_BENCH,
+                "-h", HOST, "-p", str(port), "-c", "48", "-n", str(n),
+                "-d", "32", "-t", "get", "-P", str(p), "-q",
+            ]
+            t0 = time.monotonic()
+            raw = subprocess.check_output(cmd, text=True, timeout=60)
+            wall = time.monotonic() - t0
+            # last non-empty line usually "GET: rps"
+            lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+            out[f"redis_benchmark_P{p}"] = {"wall_s": wall, "output": lines[-3:], "n": n, "pipeline": p}
+            print(f"  redis-benchmark -P {p}: {lines[-1] if lines else raw[:80]}", flush=True)
+        for p in (1, 16, 64):
+            s = run_one_memtier_measured(
+                port, proc.pid, TMP / f"diag-pipe-{p}.json",
+                threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER, pipeline=p,
+                data=HEADLINE_BYTES, key_min=1, key_max=HEADLINE_KEYSPACE,
+                command="GET __key__", ratio=None, key_pattern="R", test_time=6,
+            )
+            inflight = 48 * p
+            occ = (s["ops"] * (s["avg_ms"] / 1000.0) / inflight) if s["avg_ms"] else 0
+            out[f"memtier_get_p{p}"] = {
+                "ops": s["ops"], "avg_ms": s["avg_ms"], "cpu": s["cpu"],
+                "load_cpu": s["load_cpu"],
+                "cpu_ns_per_op": (s["cpu"] / 100.0) / s["ops"] * 1e9 if s["ops"] else 0,
+                "littles_occupancy": occ,
+            }
+            print(
+                f"  memtier GET p={p}: {s['ops']:.0f} ops/s avg {s['avg_ms']:.3f} ms "
+                f"cpu {s['cpu']:.0f}% ns/op {out[f'memtier_get_p{p}']['cpu_ns_per_op']:.0f} occ {occ:.2f}",
+                flush=True,
+            )
+    finally:
+        stop_server(proc)
+    return out
+
+
+def with_server(server: str, fn):
+    proc = start_server(server, PORT)
+    try:
+        return fn(proc)
+    finally:
+        stop_server(proc)
+
+
+def pin_harness() -> None:
+    """Keep the polling harness off the server core so it cannot preempt it."""
+    try:
+        os.sched_setaffinity(0, {3})
+    except OSError:
+        pass
 
 
 def main() -> int:
+    pin_harness()
     TMP.mkdir(parents=True, exist_ok=True)
     RAW.mkdir(parents=True, exist_ok=True)
     t_start = time.monotonic()
     cells: list[dict] = []
     soaks: list[dict] = []
-    memkeys: list[dict] = []
-    port = BASE_PORT
+    diagnostics = run_diagnostics(PORT)
+
+    def add(server: str, **kw) -> None:
+        def _run(proc):
+            return measure(server, PORT, proc.pid, **kw)
+        cells.append(with_server(server, _run))
+
+    # Headline pipeline 1, then pipeline 16 — servers interleaved inside each workload.
+    for pipeline in (1, 16):
+        for name, command, ratio, do_preload, keyspace, growing in HEADLINE:
+            req = None
+            if growing:
+                total = COLLECTION_TOTAL.get(pipeline, 400_000)
+                req = max(total // (HEADLINE_THREADS * HEADLINE_CLIENTS_PER), 1)
+            for server in SERVERS:
+                add(
+                    server, workload=name, threads=HEADLINE_THREADS,
+                    clients=HEADLINE_CLIENTS_PER, pipeline=pipeline, data=HEADLINE_BYTES,
+                    keyspace=keyspace, command=command, ratio=ratio,
+                    do_preload=do_preload, requests=req, flush_each=growing,
+                )
+
+    for threads, clients in ((1, 1), (3, 64)):
+        for server in SERVERS:
+            add(
+                server, workload="get_scale", threads=threads, clients=clients,
+                pipeline=1, data=HEADLINE_BYTES, keyspace=HEADLINE_KEYSPACE,
+                command="GET __key__", ratio=None, do_preload=True,
+            )
+
+    for p in (8, 32, 64):
+        for server in SERVERS:
+            add(
+                server, workload="get_pipe", threads=HEADLINE_THREADS,
+                clients=HEADLINE_CLIENTS_PER, pipeline=p, data=HEADLINE_BYTES,
+                keyspace=HEADLINE_KEYSPACE, command="GET __key__", ratio=None,
+                do_preload=True,
+            )
 
     for server in SERVERS:
-        print(f"== {server} ==", flush=True)
-        proc = start_server(server, port)
-        spid = proc.pid
-        try:
-            for name, command, ratio, preload_get in HEADLINE:
-                cells.append(measure(
-                    server, port, spid,
-                    workload=name,
-                    threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER,
-                    pipeline=HEADLINE_PIPELINE, data=HEADLINE_BYTES,
-                    keyspace=HEADLINE_KEYSPACE, command=command, ratio=ratio,
-                    do_preload=preload_get,
-                ))
-            # concurrency sweep on GET
-            for threads, clients in ((1, 1), (2, 5), (3, 16), (3, 33), (3, 66)):
-                cells.append(measure(
-                    server, port, spid, workload="get_scale",
-                    threads=threads, clients=clients, pipeline=1,
-                    data=HEADLINE_BYTES, keyspace=HEADLINE_KEYSPACE,
-                    command="GET __key__", ratio=None, do_preload=True,
-                ))
-            # pipeline sweep on GET
-            for p in (1, 8, 16, 32, 64):
-                cells.append(measure(
-                    server, port, spid, workload="get_pipe",
-                    threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER, pipeline=p,
-                    data=HEADLINE_BYTES, keyspace=HEADLINE_KEYSPACE,
-                    command="GET __key__", ratio=None, do_preload=True,
-                ))
-            # value-size sweep: SET
-            for d in (8, 64, 256, 1024, 4096):
-                cells.append(measure(
-                    server, port, spid, workload="set_size",
-                    threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER, pipeline=1,
-                    data=d, keyspace=HEADLINE_KEYSPACE,
-                    command="SET __key__ __data__", ratio=None, do_preload=False,
-                ))
-            memkeys.append(memory_per_key(server, port, spid, 1_000_000))
-            # random GET over a populated 1M keyspace (measure() FLUSHALLs first)
-            cells.append(measure(
-                server, port, spid, workload="get_1m",
-                threads=HEADLINE_THREADS, clients=HEADLINE_CLIENTS_PER, pipeline=1,
-                data=HEADLINE_BYTES, keyspace=1_000_000,
-                command="GET __key__", ratio=None, do_preload=True,
-            ))
-            soaks.append(soak_run(server, port, spid))
-        finally:
-            stop_server(proc)
-        port += 1
+        add(
+            server, workload="set_size", threads=HEADLINE_THREADS,
+            clients=HEADLINE_CLIENTS_PER, pipeline=1, data=4096,
+            keyspace=HEADLINE_KEYSPACE, command="SET __key__ __data__",
+            ratio=None, do_preload=False,
+        )
+
+    for server in SERVERS:
+        add(
+            server, workload="get_1m", threads=HEADLINE_THREADS,
+            clients=HEADLINE_CLIENTS_PER, pipeline=1, data=HEADLINE_BYTES,
+            keyspace=1_000_000, command="GET __key__", ratio=None, do_preload=True,
+        )
+
+    for server in SERVERS:
+        soaks.append(with_server(server, lambda proc, s=server: soak_run(s, PORT, proc.pid)))
+
+    def ratio_list(peer: str, pipeline: int) -> list[float]:
+        xs = []
+        for name, *_ in HEADLINE:
+            b = next((c for c in cells if c["server"] == "blood" and c["workload"] == name and c["pipeline"] == pipeline), None)
+            p = next((c for c in cells if c["server"] == peer and c["workload"] == name and c["pipeline"] == pipeline), None)
+            if b and p and p["ops_median"]:
+                xs.append(b["ops_median"] / p["ops_median"])
+        return xs
 
     elapsed = time.monotonic() - t_start
     result = {
@@ -651,33 +703,51 @@ def main() -> int:
             "valkey": "9.2.2",
             "memtier": "2.1.4",
             "persistence": "off",
-            "io_threads": 1,
+            "allocator": "jemalloc-5.3.0 (Redis/Valkey default); Blood libc",
+            "io_threads": "default (1)",
             "server_cpus": SERVER_CPUS,
             "load_cpus": LOAD_CPUS,
             "load_budget_pct": LOAD_BUDGET,
             "generator_bound_threshold_pct": GEN_BOUND,
+            "tie_band": TIE_BAND,
             "warmup_s": WARMUP,
             "duration_s": DURATION,
             "repeats": REPEATS,
             "soak_s": SOAK,
             "headline_connections": HEADLINE_THREADS * HEADLINE_CLIENTS_PER,
             "headline_keyspace": HEADLINE_KEYSPACE,
+            "collection_keyspace": COLLECTION_KEYSPACE,
             "headline_value_bytes": HEADLINE_BYTES,
             "headline_pipeline": HEADLINE_PIPELINE,
+            "fresh_process_per_cell": True,
+            "interleaved_servers": True,
             "rss_source": "child /proc/pid/status VmRSS and VmHWM",
+            "littles_law": "ops * avg_latency_s / (connections * pipeline); uses memtier Average Latency, not p50",
             "elapsed_s": elapsed,
             "versions": versions(),
             "binary_bytes": {s: binary_bytes(s) for s in SERVERS},
+            "geomean_p1_vs_redis": geomean(ratio_list("redis", 1)),
+            "geomean_p1_vs_valkey": geomean(ratio_list("valkey", 1)),
+            "geomean_p16_vs_redis": geomean(ratio_list("redis", 16)),
+            "geomean_p16_vs_valkey": geomean(ratio_list("valkey", 16)),
+            "diagnostics": diagnostics,
         },
         "cells": cells,
         "soak": soaks,
-        "memory_per_key": memkeys,
     }
-    OUT.write_text(json.dumps(result, indent=2) + "\n")
-    (RAW / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+    text = json.dumps(result, indent=2) + "\n"
+    OUT.write_text(text)
+    (RAW / "results.json").write_text(text)
     print(f"wrote {OUT} in {elapsed/60:.1f} min")
     bound = [c for c in cells if c.get("generator_bound")]
-    print(f"generator-bound cells: {len(bound)}")
+    noisy = [c for c in cells if c.get("noisy")]
+    print(f"generator-bound cells: {len(bound)}; noisy (>{TIE_BAND:.0%} rel range): {len(noisy)}")
+    print(
+        f"geomean p1 vs redis {result['meta']['geomean_p1_vs_redis']:.3f} "
+        f"valkey {result['meta']['geomean_p1_vs_valkey']:.3f}; "
+        f"p16 vs redis {result['meta']['geomean_p16_vs_redis']:.3f} "
+        f"valkey {result['meta']['geomean_p16_vs_valkey']:.3f}"
+    )
     return 0
 
 

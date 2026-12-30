@@ -85,20 +85,22 @@ The HTTP chart is rebuilt from `blood-http/bench/raw/results.json` by `python3 s
 
 ### blood-redis (separate comparison)
 
-Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** That is the same shape as blood-http and the inverse of the CLI speedup formula. Headlines are **single core, 48 connections, pipeline 1**, 100k random keys, 32-byte values (`memtier_benchmark`). Persistence is off. Redis and Valkey ran `--io-threads 1`. blood-redis is single-threaded; there is no I/O-thread mode to report. No headline cell was generator-bound.
+Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** That is the same shape as blood-http and the inverse of the CLI speedup formula. Headlines are **single core, 48 connections, pipeline 1**, 32-byte values (`memtier_benchmark`). Persistence is off. Redis and Valkey are official default builds (bundled jemalloc). blood-redis is single-threaded; there is no I/O-thread mode to report. A ratio inside **±5%** is a tie. No headline cell was generator-bound. Geometric mean across the eight workloads: **0.90× Redis**, **0.91× Valkey**.
 
-GET, PING, INCR, LPUSH, and mixed versus Redis sit inside the three-sample spread (ties). SET and HSET versus Redis are losses. The 1M-key GET cell is a loss (0.83× Redis) and is not this table.
+GET versus Redis is 0.94× (a loss). PING is a tie. SET, INCR, LPUSH, SADD, HSET, and mixed are losses. Versus Valkey, GET and INCR ranges exceed the 5% band. The 1M-key GET cell is 0.92× Redis and is not this table.
 
 | Workload | vs Redis 8.12.2 | vs Valkey 9.2.2 |
 |---|---:|---:|
-| PING | 1.00× | 1.00× |
-| SET | 0.81× | 0.95× |
-| GET | 0.98× | 0.99× |
-| INCR | 0.94× | 0.93× |
-| LPUSH | 0.98× | 0.96× |
-| SADD | 0.96× | 1.12× |
-| HSET | 0.75× | 0.68× |
-| mixed SET:GET 1:10 | 0.99× | 0.81× |
+| PING | 0.97× tie | 0.99× tie |
+| SET | 0.89× loss | 0.91× loss |
+| GET | 0.94× loss | 0.96× * |
+| INCR | 0.84× loss | 0.85× * |
+| LPUSH | 0.94× loss | 0.96× tie |
+| SADD | 0.91× loss | 0.94× loss |
+| HSET | 0.78× loss | 0.78× loss |
+| mixed SET:GET 1:10 | 0.93× loss | 0.93× loss |
+
+\* Valkey GET and INCR min–max ranges exceed 5% of the median.
 
 ![blood-redis throughput ratio, single core, 48 connections](charts/redis-throughput.png)
 
@@ -114,7 +116,7 @@ The Redis chart is rebuilt from `blood-redis/bench/results.json` by `python3 scr
 6. **Fair flags for grep.** Timed ripgrep is `rg --no-config --no-unicode -uuu -N --no-heading --color never` under `LC_ALL=C`, so case-folding and the file set match GNU grep. Default rg with Unicode and gitignore is a different program.
 7. **`channel_mix_51_stereo`** in blood-ffmpeg copies channels; FFmpeg downmixes. It is excluded from the ffmpeg geomeans and op counts, remains in the per-operation tables as not comparable, and is excluded from win/loss lists.
 8. **HTTP peers do more work per request** than blood-http (Date/Server headers, a fuller stack, nginx `sendfile` on static). Generator-limited two-core cells are lower bounds on server capacity, not upper bounds.
-9. **Redis and Valkey do more work per command** than blood-redis even with persistence off (expiry metadata, a much larger command table, eviction bookkeeping). blood-redis is a RESP2 subset on `127.0.0.1`. The 1M-key GET (0.83× Redis) is a hits cell on a populated store; it is not the 100k GET headline.
+9. **Redis and Valkey do more work per command** than blood-redis even with persistence off (expiry metadata, a much larger command table, eviction bookkeeping). blood-redis is a RESP2 subset on `127.0.0.1`. The 1M-key GET (0.92× Redis) is a hits cell on a populated store; it is not the 100k GET headline.
 10. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
 
 ## What I learned so far
@@ -127,7 +129,7 @@ The Redis chart is rebuilt from `blood-redis/bench/results.json` by `python3 scr
 6. **Parallelism is not free.** On sub-2 ms ffmpeg jobs, `parallel -j4` was slower than sequential blood-ffmpeg. grep’s 4-thread recursive pool helps, and still does not match ripgrep’s walker. Tiny work plus process or pool overhead is easy to misread as a language result.
 7. **A minimal HTTP server is not the same work as nginx.** blood-http omits `Date` and `Server`, reads static files into memory, and implements a handful of routes. nginx JSON/echo/CPU in this campaign run in njs, so those wins are not native-C nginx. On the native routes, one-core plaintext is a small lead (1.06×) and static/churn are losses (0.66–0.97×). The interesting remaining work on that side is `sendfile`, real headers, and not saturating the load generator.
 8. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
-9. **A from-scratch Redis subset can sit next to Redis on PING and GET, and still lose SET and HSET.** Single-core GET was 0.98× Redis 8.12.2, inside the three-sample spread. SET was 0.81× and HSET 0.75×, at the same ~85% of one core. The 1M-key GET (hits) was 0.83×. None of the headline cells were generator-bound. Lists at 100k keys used 215 MiB RSS versus Redis 91 MiB. That is a measurement of this experiment, not a claim that Blood is a faster Redis.
+9. **A from-scratch Redis subset loses the headline table and the eight-workload geomean.** Single-core GET was 0.94× Redis 8.12.2 (outside a ±5% tie band). SET was 0.89× and HSET 0.78×, at the same ~83% of one core. Pipeline 16 GET is a tie (0.97×); pipeline 16 PING is a win (1.16×) and is not the ranking. The 1M-key GET (hits) was 0.92×. Hashes at 100k keys used 125 MiB RSS versus Redis 19 MiB; equal-op LPUSH used 41 MiB versus 25 MiB. None of the cells were generator-bound. That is a measurement of this experiment, not a claim that Blood is a faster Redis.
 
 ## How to build
 

@@ -59,32 +59,32 @@ The command table is a subset. Unknown commands return Redis-style errors. Wrong
 
 One epoll loop owns the listener, the connection map, and the store. Accepts are nonblocking. Each connection has an inbox and an outbox. Complete RESP commands are parsed from the inbox, applied to the store, and appended to the outbox. Partial writes switch the socket to writable interest. Pipelined commands stay in the inbox until they are consumed.
 
-The process is **single-threaded**. That matches Redis and Valkey with `--io-threads 1`, which is how the headline campaign is run. There is no I/O-thread mode and no shared-nothing shard. `SO_REUSEPORT` workers would split the keyspace or need a lock; neither is implemented.
+The process is **single-threaded**. That matches Redis and Valkey at their default I/O-thread count (one), which is how the headline campaign is run. There is no I/O-thread mode and no shared-nothing shard. `SO_REUSEPORT` workers would split the keyspace or need a lock; neither is implemented.
 
 Lists use `std.VecDeque`. Sets and hashes use Blood `Set` / `Map`. Keys are `Vec<u8>`. Blood's default `Map` is unseeded (not HashDoS-safe); Redis salts its dict. That is a documented gap, not a measured cause of the throughput numbers.
 
 ## Results
 
-Measured on a 4-core Intel Xeon guest. **Headlines are single-core:** the server is pinned to core 0 and `memtier_benchmark` 2.1.4 to cores 1-3. Persistence is off on Redis 8.12.2 and Valkey 9.2.2. The summary card uses the **GET / SET / mixed** cells with a 100k random keyspace and 32-byte values, not the same-key or deep-pipeline case.
+Measured on a 4-core Intel Xeon guest. **Headlines are single-core:** the server is pinned to core 0 and `memtier_benchmark` 2.1.4 to cores 1-3. Redis 8.12.2 and Valkey 9.2.2 are the official default builds (bundled jemalloc). Persistence is off; other runtime flags are defaults. Each cell starts a fresh process. Servers are interleaved per workload.
 
-Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** No headline cell was generator-bound.
+Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** A ratio inside **±5%** is a **tie**. If a cell's min–max range exceeds 5% of its median, that is called out as noise rather than a clean call. The summary card is the pipeline-1 GET / SET / mixed 100k-key case, not pipeline 64.
 
 ![Summary card](bench/charts/summary-card.png)
 
-Single-core, 48 connections, pipeline 1, 100k keys, 32-byte values, median ops/s of 3 samples:
+Single-core, 48 connections, pipeline 1, 32-byte values, median of 5 × 6 s samples:
 
 | workload | blood | redis 8.12.2 | valkey 9.2.2 | vs redis | vs valkey |
 |---|---:|---:|---:|---:|---:|
-| PING | 172127 | 172554 | 171610 | 1.00× | 1.00× |
-| SET | 147283 | 181958 | 155012 | 0.81× | 0.95× |
-| GET | 156981 | 160368 | 158562 | 0.98× | 0.99× |
-| INCR | 147412 | 157223 | 159060 | 0.94× | 0.93× |
-| LPUSH | 136914 | 139930 | 141956 | 0.98× | 0.96× |
-| SADD | 148764 | 155606 | 133290 | 0.96× | 1.12× |
-| HSET | 123098 | 164499 | 181437 | 0.75× | 0.68× |
-| mixed SET:GET 1:10 | 155832 | 157767 | 191831 | 0.99× | 0.81× |
+| PING | 171933 | 177109 | 174052 | 0.97× tie | 0.99× tie |
+| SET | 144433 | 162801 | 159472 | 0.89× loss | 0.91× loss |
+| GET | 156494 | 166642 | 163368 | 0.94× loss | 0.96× * |
+| INCR | 140753 | 167056 | 164688 | 0.84× loss | 0.85× * |
+| LPUSH | 152871 | 162019 | 160050 | 0.94× loss | 0.96× tie |
+| SADD | 155518 | 171005 | 165542 | 0.91× loss | 0.94× loss |
+| HSET | 121345 | 155464 | 155373 | 0.78× loss | 0.78× loss |
+| mixed SET:GET 1:10 | 150869 | 162371 | 162348 | 0.93× loss | 0.93× loss |
 
-GET, PING, INCR, LPUSH, and mixed versus Redis sit inside the three-sample spread: those are **ties**. SET versus Redis (0.81×) and HSET versus both (0.75× / 0.68×) are **losses**. SADD versus Valkey (1.12×) is a **win**. The 1M-key GET cell, not on this table, is 129580 vs Redis 155589 (**0.83×**, a loss). See [COMPARISON.md](COMPARISON.md) for latency, concurrency, pipeline depth, value size, CPU, RSS, and soak.
+\* Valkey GET and INCR ranges exceed the 5% noise band; those two vs-valkey cells are not a clean call. Geometric mean across the eight workloads: **0.90× Redis**, **0.91× Valkey**. No cell was generator-bound. Pipeline 16, 1M-key GET, CPU per op, and RSS are in [COMPARISON.md](COMPARISON.md).
 
 ![Single-core throughput](bench/charts/throughput-headline.png)
 
@@ -121,7 +121,7 @@ python3 bench/run.py
 python3 bench/charts.py
 ```
 
-Environment variables `REDIS_SERVER`, `VALKEY_SERVER`, `MEMTIER_BIN`, and `REDIS_CLI` override tool paths. Benchmark defaults are `BENCH_WARMUP=2`, `BENCH_DURATION=6`, `BENCH_REPEATS=3`, and `BENCH_SOAK=60`.
+Environment variables `REDIS_SERVER`, `VALKEY_SERVER`, `MEMTIER_BIN`, and `REDIS_CLI` override tool paths. Benchmark defaults are `BENCH_WARMUP=2`, `BENCH_DURATION=6`, `BENCH_REPEATS=5`, and `BENCH_SOAK=20`.
 
 Do not rerun the matrix to refresh the committed tables. The numbers in COMPARISON.md are the published campaign.
 
