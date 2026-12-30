@@ -83,7 +83,7 @@ def main() -> None:
             "grid.linewidth": 0.6,
         }
     )
-    fig, ax = plt.subplots(figsize=(10.8, 5.6))
+    fig, ax = plt.subplots(figsize=(10.8, 6.0))
     x = np.arange(len(labels))
     width = 0.35
     ax.bar(x - width / 2, ratios["cpp"], width, label="C++", color=COLORS["cpp"])
@@ -92,8 +92,17 @@ def main() -> None:
     ax.set_xticks(x)
     ax.set_xticklabels(labels, rotation=15, ha="right")
     ax.set_ylabel("peer / Blood  perft wall time")
-    ax.set_title("blood-chess same-algorithm perft  ·  >1 Blood faster")
-    ax.legend(frameon=False)
+    ax.set_title("blood-chess same-algorithm perft  ·  >1 Blood faster", pad=36)
+    ax.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=2,
+        frameon=True,
+        facecolor=PANEL,
+        edgecolor=GRID,
+        framealpha=1.0,
+        borderaxespad=0,
+    )
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     OUT.parent.mkdir(parents=True, exist_ok=True)

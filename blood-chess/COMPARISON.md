@@ -8,11 +8,11 @@ This is an experiment, not a replacement for Stockfish.
 
 ## Summary
 
-On this 4-core Xeon guest, Blood's magic-bitboard perft sits **behind** the C++ and Rust ports of the same generator. The five-job geometric mean of `peer / Blood` wall time is **0.903 vs C++** and **0.875 vs Rust**. Above 1 would mean Blood finished sooner. Versus C++ that geomean is still a loss; three of five cells are now ties (Kiwipete d4, pos3 d6, Kiwipete d5). Versus Rust every cell is a loss.
+On this 4-core Xeon guest, Blood's magic-bitboard perft sits **behind** the C++ and Rust ports of the same generator. The five-job geometric mean of `peer / Blood` wall time is **0.903 vs C++** and **0.875 vs Rust**. Above 1 would mean Blood finished sooner. Versus C++ that geomean is still a loss; three of five cells are ties on **this** C++ binary (Kiwipete d4, pos3 d6, Kiwipete d5). Versus Rust every cell is a loss. The previous campaign's C++ geomean was **0.839**; C++ perft medians moved while Blood and Rust stayed about level (see Perft). Do not read 0.903 as a Blood speedup.
 
 Stockfish 19 is an established-engine **reference**, not a same-algorithm comparison. On the two heavy perfts it is several times faster (0.16× startpos d6, 0.13× Kiwipete d5). No perft cell is noisy on this run.
 
-Search (20 positions, depth 11, TT cleared each position): Blood 48.43 s median total, C++ 48.32 s (speedup **0.998×**, tie), Rust 44.42 s (**0.917×**, loss). Node counts are **identical** on all 20 positions (183,378,450). Stockfish is a different tree.
+Search (20 positions, depth 11, TT cleared each position): Blood 48.43 s median total, C++ 48.32 s (speedup **0.998×**, tie), Rust 44.42 s (**0.917×**, loss). Node counts are **identical** on all 20 positions (183,378,450). The previous campaign was **0.944× vs C++** on a tree that was not yet identical (ports had a wrong `PST_EG` queen square). Stockfish is a different tree.
 
 Matches at **5+0.05**, 1 thread, Hash 16, concurrency 3, `8moves_v3.pgn` (official-stockfish/books), colours reversed. New PGNs only — not pooled with the previous engine. Blood scored **51.8%** vs Stockfish `UCI_Elo` 2200 over 200 games (logistic **+12 ±49**). That is a toss-up at this calibration, **not a FIDE or CCRL rating**. 200 games vs 1900: 71.8% (+162 ±54). 200 games vs 2500: 37.3% (−91 ±51). **0–40** vs Weiss 2.0 and **0–40** vs full Stockfish 19. 840 games at this TC, 0 illegal moves. The 50% band is still next to `UCI_Elo` 2200.
 
@@ -86,7 +86,9 @@ All of this passed after the PST/history/mate-TT fixes, before publishing these 
 
 ## Perft wall time
 
-Speedup > 1 means Blood finished sooner. Timed window is `go perft` only. Versus Rust every cell is a loss. Versus C++ two startpos jobs are losses and three are ties.
+Speedup > 1 means Blood finished sooner. Timed window is `go perft` only. Versus Rust every cell is a loss. Versus C++ two startpos jobs are losses and three are ties **on this C++ binary**.
+
+C++ perft medians moved between the last two campaigns although the move generator did not change: Kiwipete d4 0.113 s → 0.129 s, pos3 d6 0.368 s → 0.424 s, Kiwipete d5 5.268 s → 5.938 s. Blood (0.131 / 0.426 / 6.203 then 0.133 / 0.432 / 6.241) and Rust (0.114 / 0.387 / 5.391 then 0.115 / 0.382 / 5.410) stayed about level. The three C++ ties and the **0.903** geomean therefore depend on this build; the previous campaign's geomean was **0.839**. Cause not asserted.
 
 | Job | Nodes | Blood s | C++ s | Rust s | SF 19 s | vs C++ | vs Rust | vs SF |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -114,7 +116,7 @@ No cell has `(max−min)/median > 0.15`. Kiwipete d5 vs C++ is 0.951×, inside t
 | Rust | 44.42 | 0.679 | 4,128,005 | 183,378,450 | no |
 | Stockfish 19 | 0.243 | 0.008 | 920,432 | 223,251 | no |
 
-Same-algorithm total-time speedup: vs C++ **0.998×** (tie), vs Rust **0.917×** (loss). NPS/depth versus Stockfish are not comparable.
+Same-algorithm total-time speedup: vs C++ **0.998×** (tie), vs Rust **0.917×** (loss). The previous campaign was **0.944× vs C++** before the ports' `PST_EG` queen table was corrected. NPS/depth versus Stockfish are not comparable.
 
 Node counts: Blood, C++, and Rust are identical on every suite position at depth 11 (regression in `tests/correctness.py --heavy`). The previous 3-node Kiwipete d6 split was a C++/Rust `PST_EG` queen transcription (`0` on relative squares 17 and 22 where Blood has `5`). Ports now match Blood.
 
@@ -126,7 +128,7 @@ Node counts: Blood, C++, and Rust are identical on every suite position at depth
 
 ## Matches
 
-Time control **5+0.05**, 1 thread, Hash 16, concurrency 3, recognised book `8moves_v3.pgn` from official-stockfish/books, colours reversed (`-repeat`). Elo is a logistic transform of WDL at this TC against Stockfish's `UCI_Elo`. **Not a FIDE rating. Not CCRL.** Do not read +17 Elo vs `UCI_Elo` 2200 as “Blood is 2217.”
+Time control **5+0.05**, 1 thread, Hash 16, concurrency 3, recognised book `8moves_v3.pgn` from official-stockfish/books, colours reversed (`-repeat`). Elo is a logistic transform of WDL at this TC against Stockfish's `UCI_Elo`. **Not a FIDE rating. Not CCRL.** Do not read +12 Elo vs `UCI_Elo` 2200 as “Blood is 2212.”
 
 Scout (40 games) then 200-game matches at 1900 / 2200 / 2500 (crossover still 2200), plus 40 vs Weiss and 40 vs full Stockfish 19. Score-bar 95% intervals on the summary card are binomial `1.96 √(s(1−s)/n)`.
 
@@ -183,9 +185,9 @@ RSS is process-tree `VmHWM` during `go depth 8` Hash=16, including Blood's searc
 
 `blood profile --release --lines` needs Linux `perf`, which is not installed on this image. Static and alloc profiles:
 
-- Before: `eval_side` LoopTrap overflow ×18 in the piece loop; `Board.make` traps; kiwi d5 persistent `go perft` median **6.248 s**.
+- Before (second campaign): `eval_side` LoopTrap overflow ×18 in the piece loop; `Board.make` traps; kiwi d5 persistent `go perft` median **6.248 s**.
 - Changes (algorithm-identical in the ports where it matters): `@overflow(wrap)` on eval/make/unmake/movegen; `@inline(always)` on `pack_move`, `kind_is_*`, `MoveList.push`, attacks, `place`/`clear_sq`; hoist pawn bitboards in `eval_side`; stop-flag poll every 2048 nodes.
-- After: `eval_side` overflow traps gone (bounds traps remain on table indexes); kiwi d5 median **6.163 s** (~1.4%, inside the noise band of some cells). Perft barely uses eval; the wrap is aimed at search. Alloc profile of `go perft 5`: 36 allocs / 19 MiB, almost all TT (16 MiB) and attack tables (2 MiB) at init — not the perft loop.
+- After that wrap (still the second campaign): `eval_side` overflow traps gone (bounds traps remain on table indexes); kiwi d5 median **6.163 s** (~1.4%, inside the noise band of some cells). This run's published kiwi d5 is **6.241 s**. Perft barely uses eval; the wrap is aimed at search. Alloc profile of `go perft 5`: 36 allocs / 19 MiB, almost all TT (16 MiB) and attack tables (2 MiB) at init — not the perft loop.
 
 ## Wins and losses (plain)
 
@@ -195,7 +197,7 @@ RSS is process-tree `VmHWM` during `go depth 8` Hash=16, including Blood's searc
 
 **Noisy:** none on this run.
 
-**Ties:** Kiwipete d4, pos3 d6, and Kiwipete d5 perft vs C++; search suite vs C++ (0.998×).
+**Ties:** Kiwipete d4, pos3 d6, and Kiwipete d5 perft vs C++ **on this C++ binary** (previous campaign: all five vs C++ were losses, geomean 0.839); search suite vs C++ (0.998×; was 0.944× before the ports' eval table was corrected).
 
 ## Known gaps
 
@@ -212,10 +214,10 @@ RSS is process-tree `VmHWM` during `go depth 8` Hash=16, including Blood's searc
 |---|---|---|---|
 | Perft timing | whole process, including ~200 ms magic search | persistent UCI, `go perft` only | startup was dominating light jobs and Stockfish cells |
 | Magics | found at init | embedded constants | startup; perft still fills attack tables from magics |
-| Search | startpos depth 8, ~38 ms | 20 positions, depth 11, ~48 s Blood | 38 ms is too short; need ≥5 s and equal-node checks |
+| Search | startpos depth 8, ~38 ms | 20 positions, depth 11, 48.43 s Blood | 38 ms is too short; need ≥5 s and equal-node checks |
 | Matches | 16 games, 12-line book, 0.8+0.08, ±215 Elo | 8moves_v3, 5+0.05, 200 games near 50%, conc 3 | 16 games said nothing |
 | Tactics | 20 mixed positions | WAC 300 at 100 ms | previous suite had ambiguous `bm` |
-| Build | 0.024 s cached | 0.251 s clean + 0.038 s incremental | cached rebuild is not a clean figure |
+| Build | 0.024 s cached | **0.889 s** clean + 0.039 s incremental | cached rebuild is not a clean figure; 0.251 s was the second campaign |
 | Eval | PST + pawns/king/mobility | same plus bishop pair, king open file, queen tropism | brief asked for structure, king safety, mobility |
 | TT | new table per `go` | persists in-game, `ucinewgame` clears, Hash resizes | required UCI behaviour |
 | Summary card | empty-ish text | bar charts: perft, search, match scores with binomial 95% bars | publishable figure |

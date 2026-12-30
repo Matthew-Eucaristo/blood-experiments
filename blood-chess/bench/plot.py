@@ -92,8 +92,24 @@ def speedup(peer: dict, blood: dict) -> float:
     return p / b if b else float("nan")
 
 
-def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False, legend_loc="best"):
-    fig, ax = plt.subplots(figsize=(11.2, 5.6))
+def legend_above(ax, ncol: int) -> None:
+    """Put the legend above the axes so it cannot sit on bars or the 1.0 line."""
+    ax.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=max(ncol, 1),
+        frameon=True,
+        facecolor=PANEL,
+        edgecolor=GRID,
+        framealpha=1.0,
+        borderaxespad=0,
+        handlelength=1.8,
+        columnspacing=1.4,
+    )
+
+
+def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False, legend_loc="above"):
+    fig, ax = plt.subplots(figsize=(11.2, 6.0))
     x = np.arange(len(labels))
     keys = [k for k in series if series[k]]
     width = 0.8 / max(len(keys), 1)
@@ -102,12 +118,15 @@ def grouped_bars(title, ylabel, labels, series, fname, hline=None, log=False, le
     ax.set_xticks(x)
     ax.set_xticklabels(labels, rotation=15, ha="right")
     ax.set_ylabel(ylabel)
-    ax.set_title(title)
+    ax.set_title(title, pad=36)
     if log:
         ax.set_yscale("log")
     if hline is not None:
         ax.axhline(hline, color=PARITY, linestyle="--", linewidth=1)
-    ax.legend(loc=legend_loc, frameon=False, ncol=min(len(keys), 4))
+    if legend_loc == "above":
+        legend_above(ax, min(len(keys), 4))
+    else:
+        ax.legend(loc=legend_loc, frameon=True, facecolor=PANEL, edgecolor=GRID, framealpha=1.0, ncol=min(len(keys), 4))
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     save(fig, fname)
@@ -141,7 +160,6 @@ def perft_charts() -> None:
         series_same,
         "perft_speedup_ports.png",
         hline=1.0,
-        legend_loc="lower right",
     )
     grouped_bars(
         "Perft vs Stockfish 19  (reference, not same algorithm)",
@@ -150,7 +168,6 @@ def perft_charts() -> None:
         series_sf,
         "perft_vs_stockfish.png",
         hline=1.0,
-        legend_loc="lower right",
     )
 
 
@@ -182,7 +199,6 @@ def search_charts() -> None:
             same,
             "search_speedup_ports.png",
             hline=1.0,
-            legend_loc="lower right",
         )
 
 
@@ -320,8 +336,8 @@ def match_charts() -> None:
         ax.set_xticks(x)
         ax.set_xticklabels(names, rotation=15, ha="right")
         ax.set_ylabel("games")
-        ax.set_title("W / D / L")
-        ax.legend(frameon=False)
+        ax.set_title("W / D / L", pad=36)
+        legend_above(ax, 3)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         save(fig, "match_wdl.png")
@@ -341,7 +357,7 @@ def summary_card() -> None:
             b = job(j["label"], "blood")
             rc.append(speedup(job(j["label"], "cpp"), b))
             rr.append(speedup(job(j["label"], "rust"), b))
-    ax1 = fig.add_axes([0.06, 0.56, 0.40, 0.36])
+    ax1 = fig.add_axes([0.06, 0.54, 0.40, 0.32])
     x = np.arange(len(labs))
     ax1.bar(x - 0.18, rc, 0.36, color=COLORS["cpp"], label="vs C++")
     ax1.bar(x + 0.18, rr, 0.36, color=COLORS["rust"], label="vs Rust")
@@ -349,8 +365,18 @@ def summary_card() -> None:
     ax1.set_xticks(x)
     ax1.set_xticklabels(labs, rotation=20, ha="right", fontsize=8)
     ax1.set_ylabel("peer / Blood")
-    ax1.set_title("Perft speedup  ·  >1 Blood faster", fontsize=12)
-    ax1.legend(loc="lower right", frameon=False, fontsize=8)
+    ax1.set_title("Perft speedup  ·  >1 Blood faster", fontsize=12, pad=22)
+    ax1.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=2,
+        frameon=True,
+        facecolor=PANEL,
+        edgecolor=GRID,
+        framealpha=1.0,
+        fontsize=8,
+        borderaxespad=0,
+    )
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
 

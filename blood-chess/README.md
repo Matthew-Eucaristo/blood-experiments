@@ -67,7 +67,7 @@ Measured on a 4-core Intel Xeon guest. Perft and search timings use a **persiste
 | Same-algorithm perft geomean (5 jobs) | 0.903× | 0.875× |
 | Search suite (20 pos, depth 11) | 0.998× tie | 0.917× |
 
-Three of five same-algorithm perft cells vs C++ are ties; startpos d5/d6 and every cell vs Rust are losses. Search vs C++ is a tie (identical nodes); vs Rust is a loss. Heavy startpos d6 vs Stockfish 19 is 0.16× (different generator; not a headline).
+Three of five same-algorithm perft cells vs C++ are ties **on this C++ binary**; startpos d5/d6 and every cell vs Rust are losses. C++ perft medians moved vs the previous campaign while Blood and Rust stayed about level, so the 0.903 geomean (was 0.839) depends on the build. Search vs C++ is a tie (identical nodes; was 0.944× before the ports' eval table was corrected); vs Rust is a loss. Heavy startpos d6 vs Stockfish 19 is 0.16× (different generator; not a headline).
 
 Matches at 5+0.05, 1 thread, Hash 16, `8moves_v3` book, concurrency 3: 99–9–92 vs Stockfish `UCI_Elo` 2200 over **200** games (51.8%, **+12 ±49**, a toss-up), 143–1–56 vs 1900, 70–9–121 vs 2500, **0–40** vs Weiss 2.0, **0–40** vs full Stockfish 19. Zero illegal moves in 840 games at this TC. Do not quote a FIDE rating.
 
