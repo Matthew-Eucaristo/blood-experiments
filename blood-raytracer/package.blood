@@ -1,0 +1,6 @@
+Package {
+    name: "blood_raytracer"
+    version: "0.1.0"
+    entry: "blood_raytracer.main"
+    toolchain: "0.0.26"
+}

@@ -1,0 +1,56 @@
+namespace blood_raytracer
+
+pub const PI: f64 = 3.14159265358979323846
+pub const TMIN: f64 = 0.0001
+pub const INF: f64 = 1.0e30
+pub const AABB_PAD: f64 = 0.0001
+
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+pub fn v3z() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+pub fn v3s(s: f64) -> Vec3 { Vec3 { x: s, y: s, z: s } }
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Vec3.neg(a: Vec3) -> Vec3 { v3(-a.x, -a.y, -a.z) }
+pub fn Vec3.mul(a: Vec3, b: Vec3) -> Vec3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 { v3(a.x * s, a.y * s, a.z * s) }
+pub fn Vec3.div(a: Vec3, s: f64) -> Vec3 { v3(a.x / s, a.y / s, a.z / s) }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.len2(a: Vec3) -> f64 { a.dot(a) }
+pub fn Vec3.len(a: Vec3) -> f64 { std.f64.sqrt(a.len2()) }
+
+pub fn Vec3.unit(a: Vec3) -> Vec3 {
+    let n = a.len()
+    if n > 0.0 { a.div(n) } else { v3z() }
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    a.scale(1.0 - t).add(b.scale(t))
+}
+
+pub fn Vec3.reflect(v: Vec3, n: Vec3) -> Vec3 {
+    v.sub(n.scale(2.0 * v.dot(n)))
+}
+
+pub fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+@derive(Copy)
+pub struct Ray {
+    pub o: Vec3
+    pub d: Vec3
+}
+
+pub fn Ray.at(r: Ray, t: f64) -> Vec3 { r.o.add(r.d.scale(t)) }

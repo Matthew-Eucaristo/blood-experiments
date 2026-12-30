@@ -1,0 +1,67 @@
+namespace blood_raytracer
+
+test "bvh matches brute force on three spheres" {
+    let sc = Scene.empty()
+    sc.prims.push(Prim {
+        kind: .Sphere
+        a: v3(0.0, 0.0, -2.0)
+        b: v3(0.5, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3(1.0, 0.0, 0.0), b: v3z(), p: 0.0 }
+    })
+    sc.prims.push(Prim {
+        kind: .Sphere
+        a: v3(1.0, 0.0, -2.0)
+        b: v3(0.5, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3(0.0, 1.0, 0.0), b: v3z(), p: 0.0 }
+    })
+    sc.prims.push(Prim {
+        kind: .Sphere
+        a: v3(-1.0, 0.0, -2.0)
+        b: v3(0.5, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3(0.0, 0.0, 1.0), b: v3z(), p: 0.0 }
+    })
+    let (prims, order, nodes, lights) = build_accel(move sc.prims)
+    sc.prims = prims
+    sc.order = order
+    sc.nodes = nodes
+    sc.lights = lights
+    assert sc.nodes.len() > 0
+    let r = Ray { o: v3z(), d: v3(0.0, 0.0, -1.0) }
+    let bh = bvh_hit(sc.nodes, sc.order, sc.prims, r, TMIN, INF)
+    assert bh is .Some(_)
+    let brute = hit0()
+    let found = false
+    let tmax = INF
+    for p in sc.prims {
+        let ph = prim_hit(p, r, TMIN, tmax)
+        if ph is .Some(h) {
+            found = true
+            tmax = h.t
+            brute = h
+        }
+    }
+    assert found
+    let hit = bh ?? hit0()
+    assert std.f64.abs(hit.t - brute.t) < 1.0e-12
+}
+
+test "bvh miss through empty space" {
+    let sc = Scene.empty()
+    sc.prims.push(Prim {
+        kind: .Sphere
+        a: v3(0.0, 4.0, -2.0)
+        b: v3(0.4, 0.0, 0.0)
+        c: v3z()
+        mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+    })
+    let (prims, order, nodes, lights) = build_accel(move sc.prims)
+    sc.prims = prims
+    sc.order = order
+    sc.nodes = nodes
+    sc.lights = lights
+    let r = Ray { o: v3z(), d: v3(0.0, 0.0, -1.0) }
+    assert bvh_hit(sc.nodes, sc.order, sc.prims, r, TMIN, INF) is .None
+}

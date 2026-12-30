@@ -1,0 +1,66 @@
+namespace blood_raytracer
+
+@derive(Copy)
+pub struct Rng {
+    pub s: u64
+}
+
+pub fn splitmix64(z0: u64) -> u64 {
+    let z = z0.wrapping_add(0x9E3779B97F4A7C15)
+    let z1 = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    let z2 = (z1 ^ (z1 >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z2 ^ (z2 >> 31)
+}
+
+pub fn seed_pixel(scene_seed: u64, x: u64, y: u64, sample: u64) -> Rng {
+    let z0 = scene_seed ^ x.wrapping_mul(0x9E3779B97F4A7C15)
+    let z1 = z0 ^ y.wrapping_mul(0xC2B2AE3D27D4EB4F)
+    let z2 = z1 ^ sample.wrapping_mul(0x165667B19E3779F9)
+    let s = splitmix64(z2)
+    Rng { s: if s == 0 { 0x9E3779B97F4A7C15 } else { s } }
+}
+
+pub fn Rng.next_u64(rng: Rng) -> (u64, Rng) {
+    let x0 = rng.s
+    let x1 = x0 ^ (x0 >> 12)
+    let x2 = x1 ^ (x1 << 25)
+    let x3 = x2 ^ (x2 >> 27)
+    let out = x3.wrapping_mul(0x2545F4914F6CDD1D)
+    (out, Rng { s: x3 })
+}
+
+pub fn Rng.next(rng: Rng) -> (f64, Rng) {
+    let (bits, n) = rng.next_u64()
+    ((bits >> 11).to_f64() * (1.0 / 9007199254740992.0), n)
+}
+
+pub fn random_unit(rng: Rng) -> (Vec3, Rng) {
+    let (u0, r1) = rng.next()
+    let (u1, r2) = r1.next()
+    let z = u0 * 2.0 - 1.0
+    let a = u1 * (2.0 * PI)
+    let r = std.f64.sqrt(std.f64.max(0.0, 1.0 - z * z))
+    (v3(r * std.f64.cos(a), r * std.f64.sin(a), z), r2)
+}
+
+pub fn random_in_disk(rng: Rng) -> (Vec3, Rng) {
+    let (u0, r1) = rng.next()
+    let (u1, r2) = r1.next()
+    let rad = std.f64.sqrt(u0)
+    let a = u1 * (2.0 * PI)
+    (v3(rad * std.f64.cos(a), rad * std.f64.sin(a), 0.0), r2)
+}
+
+pub fn cosine_dir(n: Vec3, rng: Rng) -> (Vec3, Rng) {
+    let (r1, s1) = rng.next()
+    let (r2, s2) = s1.next()
+    let phi = 2.0 * PI * r1
+    let x = std.f64.cos(phi) * std.f64.sqrt(r2)
+    let y = std.f64.sin(phi) * std.f64.sqrt(r2)
+    let z = std.f64.sqrt(std.f64.max(0.0, 1.0 - r2))
+    let w = n.unit()
+    let helper = if std.f64.abs(w.x) > 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let v = w.cross(helper).unit()
+    let u = v.cross(w)
+    (u.scale(x).add(v.scale(y)).add(w.scale(z)).unit(), s2)
+}

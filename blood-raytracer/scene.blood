@@ -1,0 +1,205 @@
+namespace blood_raytracer
+
+pub struct Scene {
+    pub prims: Vec<Prim>
+    pub order: Vec<u64>
+    pub nodes: Vec<BvhNode>
+    pub lights: Vec<u64>
+    pub zenith: Vec3
+    pub horizon: Vec3
+    pub lookfrom: Vec3
+    pub lookat: Vec3
+    pub vup: Vec3
+    pub vfov: f64
+    pub aperture: f64
+    pub focus: f64
+    pub exposure: f64
+    pub width: u64
+    pub height: u64
+    pub spp: u64
+    pub max_depth: u64
+    pub seed: u64
+}
+
+pub fn Scene.empty() -> Scene {
+    Scene {
+        prims: []
+        order: []
+        nodes: []
+        lights: []
+        zenith: v3z()
+        horizon: v3z()
+        lookfrom: v3z()
+        lookat: v3z()
+        vup: v3(0.0, 1.0, 0.0)
+        vfov: 40.0
+        aperture: 0.0
+        focus: 0.0
+        exposure: 1.0
+        width: 400
+        height: 225
+        spp: 8
+        max_depth: 8
+        seed: 1
+    }
+}
+
+pub fn build_accel(move prims: Vec<Prim>) -> (Vec<Prim>, Vec<u64>, Vec<BvhNode>, Vec<u64>) {
+    let n = prims.len()
+    let order = Vec.with_capacity<u64>(n)
+    let lights = Vec.with_capacity<u64>(n)
+    let nodes: Vec<BvhNode> = []
+    let i: u64 = 0
+    while i < n {
+        order.push(i)
+        if prims[i].mat.kind is .Light && prims[i].kind is .Quad {
+            lights.push(i)
+        }
+        i += 1
+    }
+    if n > 0 {
+        let _root = bvh_build(mut nodes, mut order, prims, 0, n)
+    }
+    (prims, order, nodes, lights)
+}
+
+priv fn tokenize(text: str) -> Vec<str> {
+    let b: [u8] = text
+    let tok: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '#' {
+            if cur.len() > 0 {
+                tok.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+            }
+            while i < b.len() && b[i] != '\n' { i += 1 }
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if cur.len() > 0 {
+                tok.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(c)
+        }
+        i += 1
+    }
+    if cur.len() > 0 { tok.push(std.text.from_utf8_lossy(cur.view_of())) }
+    tok
+}
+
+priv fn num(t: [str], i: u64) -> f64 {
+    if i >= t.len() { return 0.0 }
+    std.num.parse_f64(t[i]) ?? 0.0
+}
+
+priv fn parse_mat(t: [str], i0: u64) -> (Mat, u64) {
+    let i = i0
+    let k = if i < t.len() { t[i] } else { "lambert" }
+    i += 1
+    if k == "lambert" {
+        let m = Mat { kind: .Lambert, a: v3(num(t, i), num(t, i + 1), num(t, i + 2)), b: v3z(), p: 0.0 }
+        (m, i + 3)
+    } else if k == "metal" {
+        let m = Mat { kind: .Metal, a: v3(num(t, i), num(t, i + 1), num(t, i + 2)), b: v3z(), p: num(t, i + 3) }
+        (m, i + 4)
+    } else if k == "glass" {
+        let m = Mat { kind: .Glass, a: v3(1.0, 1.0, 1.0), b: v3z(), p: num(t, i) }
+        (m, i + 1)
+    } else if k == "light" {
+        let m = Mat { kind: .Light, a: v3(num(t, i), num(t, i + 1), num(t, i + 2)), b: v3z(), p: 0.0 }
+        (m, i + 3)
+    } else if k == "checker" {
+        let m = Mat {
+            kind: .Checker
+            a: v3(num(t, i), num(t, i + 1), num(t, i + 2))
+            b: v3(num(t, i + 3), num(t, i + 4), num(t, i + 5))
+            p: num(t, i + 6)
+        }
+        (m, i + 7)
+    } else {
+        (Mat { kind: .Lambert, a: v3(0.8, 0.8, 0.8), b: v3z(), p: 0.0 }, i)
+    }
+}
+
+pub fn load_scene(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let t = tokenize(text)
+    if t.len() < 2 || t[0] != "brt" { fail std.Malformed { at: 0 } }
+    let sc = Scene.empty()
+    let i: u64 = 2
+    while i < t.len() {
+        let k = t[i]
+        i += 1
+        if k == "width" {
+            sc.width = num(t, i).to_u64()
+            i += 1
+        } else if k == "height" {
+            sc.height = num(t, i).to_u64()
+            i += 1
+        } else if k == "spp" {
+            sc.spp = num(t, i).to_u64()
+            i += 1
+        } else if k == "max_depth" {
+            sc.max_depth = num(t, i).to_u64()
+            i += 1
+        } else if k == "seed" {
+            sc.seed = num(t, i).to_u64()
+            i += 1
+        } else if k == "exposure" {
+            sc.exposure = num(t, i)
+            i += 1
+        } else if k == "camera" {
+            sc.lookfrom = v3(num(t, i), num(t, i + 1), num(t, i + 2))
+            sc.lookat = v3(num(t, i + 3), num(t, i + 4), num(t, i + 5))
+            sc.vup = v3(num(t, i + 6), num(t, i + 7), num(t, i + 8))
+            sc.vfov = num(t, i + 9)
+            sc.aperture = num(t, i + 10)
+            sc.focus = num(t, i + 11)
+            i += 12
+        } else if k == "sky" {
+            sc.zenith = v3(num(t, i), num(t, i + 1), num(t, i + 2))
+            sc.horizon = v3(num(t, i + 3), num(t, i + 4), num(t, i + 5))
+            i += 6
+        } else if k == "sphere" {
+            let p = Prim {
+                kind: .Sphere
+                a: v3(num(t, i), num(t, i + 1), num(t, i + 2))
+                b: v3(num(t, i + 3), 0.0, 0.0)
+                c: v3z()
+                mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+            }
+            i += 4
+            let (mat, ni) = parse_mat(t, i)
+            i = ni
+            p.mat = mat
+            sc.prims.push(p)
+        } else if k == "quad" {
+            let p = Prim {
+                kind: .Quad
+                a: v3(num(t, i), num(t, i + 1), num(t, i + 2))
+                b: v3(num(t, i + 3), num(t, i + 4), num(t, i + 5))
+                c: v3(num(t, i + 6), num(t, i + 7), num(t, i + 8))
+                mat: Mat { kind: .Lambert, a: v3z(), b: v3z(), p: 0.0 }
+            }
+            i += 9
+            let (mat, ni) = parse_mat(t, i)
+            i = ni
+            p.mat = mat
+            sc.prims.push(p)
+        } else {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    let (prims, order, nodes, lights) = build_accel(move sc.prims)
+    sc.prims = prims
+    sc.order = order
+    sc.nodes = nodes
+    sc.lights = lights
+    sc
+}
