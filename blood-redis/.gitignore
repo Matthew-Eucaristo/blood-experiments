@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/blood-redis
+/blood-redis-dev
+bench/tmp/
+bench/run/
+__pycache__/
+*.pyc
+.cache/

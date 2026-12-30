@@ -1,0 +1,114 @@
+namespace blood_redis
+
+pub fn arg_value(args: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == name {
+            return .Some(args[i + 1].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn parse_u64_or(text: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => fallback, std.Overflow {} => fallback }
+}
+
+pub fn load_config() -> Config needs { std.sys.Env } {
+    let args = std.os.args()
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        return Config {
+            port: 0,
+            idle_ns: 0,
+            max_conns: 0,
+            max_bulk: 0,
+        }
+    }
+    let port_text = arg_value(args, "--port") ?? (std.sys.Env.var("PORT") ?? "6379")
+    let idle_ms = parse_u64_or(arg_value(args, "--idle-ms") ?? "0", 0)
+    let max_conns = parse_u64_or(arg_value(args, "--max-conns") ?? "10000", 10000)
+    let max_bulk = parse_u64_or(arg_value(args, "--max-bulk") ?? "67108864", 67108864)
+    let port_n = parse_u64_or(port_text, 6379)
+    Config {
+        port: if port_n > 65535 { 6379 } else { port_n.to_u16() },
+        idle_ns: idle_ms * 1000000,
+        max_conns: if max_conns == 0 { 10000 } else { max_conns },
+        max_bulk: if max_bulk == 0 { DEFAULT_MAX_BULK } else { max_bulk },
+    }
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-redis: experimental Redis-compatible in-memory server, not production-ready")
+    std.sys.Stdio.eprintln("binds 127.0.0.1 only. persistence is not implemented.")
+    std.sys.Stdio.eprintln("usage: blood-redis [--host 127.0.0.1] [--port 6379] [--idle-ms 0] [--max-conns 10000] [--max-bulk 67108864]")
+}
+
+pub fn request_stop(flag: Shared<Atomic<bool>>) {
+    std.sync.Shared.with(flag, { a => a.store(true, .Relaxed) })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    provide { std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if has_flag(args, "--help") || has_flag(args, "-h") {
+            print_help()
+            return 0
+        }
+        let cfg = std.sync.Shared.new(load_config())
+        std.sys.Stdio.eprintln("blood-redis is experimental and not production-ready")
+        let stop = std.sync.Shared.new_atomic<bool>(false)
+        let signals = try {
+            std.sys.Signals.open([.Int, .Term])?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-redis: cannot watch signals")
+                std.sync.Shared.release_atomic(move stop)
+                std.sync.Shared.release(move cfg)
+                return 1
+            },
+        }
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            tasks.push_linear(fork {
+                let cfg_h = cfg.share()
+                let cfg_s = std.sync.Shared.with(cfg_h, { c => c })
+                std.sync.Shared.release(move cfg_h)
+                let stop_s = stop.share()
+                worker_main(cfg_s, move stop_s)
+            })
+            loop {
+                if stopped(stop) {
+                    break
+                }
+                let got = try {
+                    std.sys.Signals.wait(signals, .Some(200000000))?
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                if got is .Some(_) {
+                    request_stop(stop)
+                    break
+                }
+                continue
+            }
+            request_stop(stop)
+            tasks.drain_with { move t =>
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+        std.sys.Signals.close(move signals) ?? ()
+        std.sync.Shared.release_atomic(move stop)
+        std.sync.Shared.release(move cfg)
+        0
+    }
+}

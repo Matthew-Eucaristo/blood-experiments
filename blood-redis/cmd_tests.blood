@@ -1,0 +1,141 @@
+namespace blood_redis
+
+priv fn A(parts: Vec<str>) -> Vec<Vec<u8>> {
+    let args: Vec<Vec<u8>> = []
+    for p in parts {
+        args.push(str_bytes(p))
+    }
+    args
+}
+
+priv fn run(mut store: Store, parts: Vec<str>, now: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = apply(mut store, A(parts), now, mut out)
+    out.to_str() ?? ""
+}
+
+test "SET then GET round-trips" {
+    let s = Store.new()
+    assert run(mut s, ["SET", "a", "hello"], 0) == "+OK\r\n"
+    assert run(mut s, ["GET", "a"], 0) == "$5\r\nhello\r\n"
+}
+
+test "GET missing is a null bulk" {
+    let s = Store.new()
+    assert run(mut s, ["GET", "nope"], 0) == "$-1\r\n"
+}
+
+test "SET NX and XX" {
+    let s = Store.new()
+    assert run(mut s, ["SET", "k", "1", "NX"], 0) == "+OK\r\n"
+    assert run(mut s, ["SET", "k", "2", "NX"], 0) == "$-1\r\n"
+    assert run(mut s, ["GET", "k"], 0) == "$1\r\n1\r\n"
+    assert run(mut s, ["SET", "k", "3", "XX"], 0) == "+OK\r\n"
+    assert run(mut s, ["GET", "k"], 0) == "$1\r\n3\r\n"
+    assert run(mut s, ["SET", "missing", "z", "XX"], 0) == "$-1\r\n"
+}
+
+test "SET EX then TTL then expiry" {
+    let s = Store.new()
+    assert run(mut s, ["SET", "k", "v", "EX", "2"], 1000) == "+OK\r\n"
+    let ttl = run(mut s, ["TTL", "k"], 1000)
+    assert ttl == ":2\r\n"
+    assert run(mut s, ["GET", "k"], 1000 + 2 * NS_PER_SEC) == "$-1\r\n"
+}
+
+test "INCR DECR and overflow" {
+    let s = Store.new()
+    assert run(mut s, ["INCR", "n"], 0) == ":1\r\n"
+    assert run(mut s, ["INCRBY", "n", "9"], 0) == ":10\r\n"
+    assert run(mut s, ["DECR", "n"], 0) == ":9\r\n"
+    assert run(mut s, ["SET", "m", "9223372036854775807"], 0) == "+OK\r\n"
+    assert run(mut s, ["INCR", "m"], 0) == "-ERR increment or decrement would overflow\r\n"
+    assert run(mut s, ["GET", "m"], 0) == "$19\r\n9223372036854775807\r\n"
+}
+
+test "INCR rejects a non-integer string" {
+    let s = Store.new()
+    let _ = run(mut s, ["SET", "k", "nope"], 0)
+    assert run(mut s, ["INCR", "k"], 0) == "-ERR value is not an integer or out of range\r\n"
+}
+
+test "DEL EXISTS MGET MSET DBSIZE FLUSHALL" {
+    let s = Store.new()
+    let _ = run(mut s, ["MSET", "a", "1", "b", "2"], 0)
+    assert run(mut s, ["MGET", "a", "missing", "b"], 0) == "*3\r\n$1\r\n1\r\n$-1\r\n$1\r\n2\r\n"
+    assert run(mut s, ["EXISTS", "a", "b", "c"], 0) == ":2\r\n"
+    assert run(mut s, ["DBSIZE"], 0) == ":2\r\n"
+    assert run(mut s, ["DEL", "a", "a", "c"], 0) == ":1\r\n"
+    assert run(mut s, ["FLUSHALL"], 0) == "+OK\r\n"
+    assert run(mut s, ["DBSIZE"], 0) == ":0\r\n"
+}
+
+test "list LPUSH LRANGE LPOP LLEN WRONGTYPE" {
+    let s = Store.new()
+    assert run(mut s, ["LPUSH", "l", "a", "b", "c"], 0) == ":3\r\n"
+    assert run(mut s, ["LRANGE", "l", "0", "-1"], 0) == "*3\r\n$1\r\nc\r\n$1\r\nb\r\n$1\r\na\r\n"
+    assert run(mut s, ["RPUSH", "l", "d"], 0) == ":4\r\n"
+    assert run(mut s, ["LLEN", "l"], 0) == ":4\r\n"
+    assert run(mut s, ["LPOP", "l"], 0) == "$1\r\nc\r\n"
+    assert run(mut s, ["RPOP", "l"], 0) == "$1\r\nd\r\n"
+    let _ = run(mut s, ["SET", "s", "x"], 0)
+    assert run(mut s, ["LPUSH", "s", "y"], 0).contains("WRONGTYPE")
+}
+
+test "sets SADD SMEMBERS SISMEMBER SCARD SREM" {
+    let s = Store.new()
+    assert run(mut s, ["SADD", "s", "a", "b", "a"], 0) == ":2\r\n"
+    assert run(mut s, ["SCARD", "s"], 0) == ":2\r\n"
+    assert run(mut s, ["SISMEMBER", "s", "b"], 0) == ":1\r\n"
+    assert run(mut s, ["SISMEMBER", "s", "z"], 0) == ":0\r\n"
+    let mem = run(mut s, ["SMEMBERS", "s"], 0)
+    assert mem.contains("$1\r\na\r\n")
+    assert mem.contains("$1\r\nb\r\n")
+    assert run(mut s, ["SREM", "s", "a", "nope"], 0) == ":1\r\n"
+    assert run(mut s, ["SCARD", "s"], 0) == ":1\r\n"
+}
+
+test "hashes HSET HGET HGETALL HDEL" {
+    let s = Store.new()
+    assert run(mut s, ["HSET", "h", "f", "1", "g", "2"], 0) == ":2\r\n"
+    assert run(mut s, ["HGET", "h", "f"], 0) == "$1\r\n1\r\n"
+    assert run(mut s, ["HGET", "h", "no"], 0) == "$-1\r\n"
+    let all = run(mut s, ["HGETALL", "h"], 0)
+    assert all.starts_with("*4\r\n")
+    assert all.contains("$1\r\nf\r\n")
+    assert all.contains("$1\r\n1\r\n")
+    assert run(mut s, ["HDEL", "h", "f"], 0) == ":1\r\n"
+    assert run(mut s, ["HLEN", "h"], 0) == ":1\r\n"
+    assert run(mut s, ["HEXISTS", "h", "g"], 0) == ":1\r\n"
+}
+
+test "PING ECHO HELLO QUIT TYPE" {
+    let s = Store.new()
+    assert run(mut s, ["PING"], 0) == "+PONG\r\n"
+    assert run(mut s, ["PING", "hi"], 0) == "$2\r\nhi\r\n"
+    assert run(mut s, ["ECHO", "ab"], 0) == "$2\r\nab\r\n"
+    let hello = run(mut s, ["HELLO", "2"], 0)
+    assert hello.starts_with("*14\r\n")
+    assert run(mut s, ["HELLO", "3"], 0).contains("NOPROTO")
+    let _ = run(mut s, ["SET", "k", "v"], 0)
+    assert run(mut s, ["TYPE", "k"], 0) == "+string\r\n"
+    assert run(mut s, ["TYPE", "missing"], 0) == "+none\r\n"
+    let out = std.bytes.Bytes.new()
+    assert apply(mut s, A(["QUIT"]), 0, mut out)
+    assert (out.to_str() ?? "") == "+OK\r\n"
+}
+
+test "arity and unknown command errors" {
+    let s = Store.new()
+    assert run(mut s, ["GET"], 0).contains("wrong number of arguments")
+    assert run(mut s, ["NOPE"], 0) == "-ERR unknown command 'NOPE'\r\n"
+}
+
+test "PERSIST and PTTL" {
+    let s = Store.new()
+    let _ = run(mut s, ["SET", "k", "v", "PX", "5000"], 0)
+    assert run(mut s, ["PTTL", "k"], 0) == ":5000\r\n"
+    assert run(mut s, ["PERSIST", "k"], 0) == ":1\r\n"
+    assert run(mut s, ["TTL", "k"], 0) == ":-1\r\n"
+    assert run(mut s, ["PTTL", "missing"], 0) == ":-2\r\n"
+}

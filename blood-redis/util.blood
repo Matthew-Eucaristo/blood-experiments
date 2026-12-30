@@ -1,0 +1,154 @@
+namespace blood_redis
+
+pub const NS_PER_SEC: u64 = 1000000000
+pub const NS_PER_MS: u64 = 1000000
+pub const I64_MAX: i64 = 9223372036854775807
+pub const I64_MIN: i64 = -9223372036854775808
+pub const I64_MIN_MAG: u64 = 9223372036854775808
+
+pub fn owned_bytes(d: [u8]) -> Vec<u8> {
+    d.to_vec()
+}
+
+pub fn str_bytes(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+pub fn eq_cmd(arg: [u8], name: str) -> bool {
+    let s = try {
+        std.bytes.to_str_ascii(arg)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    std.text.eq_ignore_ascii_case(s, name)
+}
+
+pub fn parse_u64_digits(d: [u8]) -> Option<u64> {
+    if d.len() == 0 {
+        return .None
+    }
+    let n: u64 = 0
+    for b in d {
+        if b < '0' || b > '9' {
+            return .None
+        }
+        let digit = (b - '0').to_u64()
+        if n > (std.u64.MAX - digit) / 10 {
+            return .None
+        }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+pub fn parse_i64_strict(d: [u8]) -> Option<i64> {
+    if d.len() == 0 {
+        return .None
+    }
+    if d[0] == '+' {
+        return .None
+    }
+    let neg = d[0] == '-'
+    let start: u64 = if neg { 1 } else { 0 }
+    if start >= d.len() {
+        return .None
+    }
+    let mag: u64 = 0
+    let i = start
+    while i < d.len() {
+        let c = d[i]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        let digit = (c - '0').to_u64()
+        if mag > (std.u64.MAX - digit) / 10 {
+            return .None
+        }
+        mag = mag * 10 + digit
+        i += 1
+    }
+    if neg {
+        if mag > I64_MIN_MAG {
+            return .None
+        }
+        if mag == I64_MIN_MAG {
+            return .Some(I64_MIN)
+        }
+        .Some(0 - mag.to_i64())
+    } else {
+        if mag > 9223372036854775807 {
+            return .None
+        }
+        .Some(mag.to_i64())
+    }
+}
+
+pub fn add_i64(a: i64, b: i64) -> Option<i64> {
+    if b > 0 {
+        if a > I64_MAX - b {
+            return .None
+        }
+    } else if b < 0 {
+        if a < I64_MIN - b {
+            return .None
+        }
+    }
+    .Some(a + b)
+}
+
+pub fn i64_bytes(n: i64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_i64(n)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn ascii_lower_eq_first(arg: [u8], a: u8, b: u8) -> bool {
+    if arg.len() == 0 {
+        return false
+    }
+    let c = arg[0]
+    if c >= 'A' && c <= 'Z' {
+        c + 32 == a || c + 32 == b
+    } else {
+        c == a || c == b
+    }
+}
+
+pub fn saturating_add_ns(now: u64, delta: u64) -> u64 {
+    if now > std.u64.MAX - delta {
+        std.u64.MAX
+    } else {
+        now + delta
+    }
+}
+
+pub fn ns_from_seconds(sec: u64) -> Option<u64> {
+    if sec > std.u64.MAX / NS_PER_SEC {
+        .None
+    } else {
+        .Some(sec * NS_PER_SEC)
+    }
+}
+
+pub fn ns_from_millis(ms: u64) -> Option<u64> {
+    if ms > std.u64.MAX / NS_PER_MS {
+        .None
+    } else {
+        .Some(ms * NS_PER_MS)
+    }
+}
+
+/// Convert a Redis index (possibly negative) into a u64 offset, clamped to [0, len].
+pub fn clamped_index(idx: i64, len: u64) -> u64 {
+    if idx < 0 {
+        let mag = (0 - idx).to_u64()
+        if mag >= len {
+            0
+        } else {
+            len - mag
+        }
+    } else {
+        let u = idx.to_u64()
+        if u > len { len } else { u }
+    }
+}

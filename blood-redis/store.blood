@@ -1,0 +1,188 @@
+namespace blood_redis
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Str
+    List
+    Set
+    Hash
+}
+
+pub struct Store {
+    strings: Map<Vec<u8>, Vec<u8>>,
+    lists: Map<Vec<u8>, std.VecDeque<Vec<u8>>>,
+    sets: Map<Vec<u8>, Set<Vec<u8>>>,
+    hashes: Map<Vec<u8>, Map<Vec<u8>, Vec<u8>>>,
+    expires: Map<Vec<u8>, u64>,
+}
+
+pub fn Store.new() -> Store {
+    Store {
+        strings: Map.new(),
+        lists: Map.new(),
+        sets: Map.new(),
+        hashes: Map.new(),
+        expires: Map.new(),
+    }
+}
+
+pub fn Store.dbsize(s: Store) -> u64 {
+    s.strings.len() + s.lists.len() + s.sets.len() + s.hashes.len()
+}
+
+pub fn Store.expire_count(s: Store) -> u64 {
+    s.expires.len()
+}
+
+pub fn Store.flush(mut s: Store) {
+    s.strings.clear()
+    s.lists.clear()
+    s.sets.clear()
+    s.hashes.clear()
+    s.expires.clear()
+}
+
+/// Drop `key` if its deadline has passed. Returns true when the key is gone.
+pub fn Store.expire_due(mut s: Store, key: Vec<u8>, now: u64) -> bool {
+    match s.expires.lookup(key) {
+        .None => false,
+        .Some(t) => {
+            if now < t {
+                false
+            } else {
+                Store.drop_key(mut s, key)
+                true
+            }
+        },
+    }
+}
+
+pub fn Store.drop_key(mut s: Store, key: Vec<u8>) -> bool {
+    let a = s.strings.remove(key) is .Some(_)
+    let b = s.lists.remove(key) is .Some(_)
+    let c = s.sets.remove(key) is .Some(_)
+    let d = s.hashes.remove(key) is .Some(_)
+    let _ = s.expires.remove(key)
+    a || b || c || d
+}
+
+pub fn Store.exists(s: Store, key: Vec<u8>) -> bool {
+    s.strings.contains(key) || s.lists.contains(key) || s.sets.contains(key) || s.hashes.contains(key)
+}
+
+pub fn Store.kind_of(s: Store, key: Vec<u8>) -> Option<Kind> {
+    if s.strings.contains(key) {
+        .Some(.Str)
+    } else if s.lists.contains(key) {
+        .Some(.List)
+    } else if s.sets.contains(key) {
+        .Some(.Set)
+    } else if s.hashes.contains(key) {
+        .Some(.Hash)
+    } else {
+        .None
+    }
+}
+
+pub fn Store.set_expire(mut s: Store, key: Vec<u8>, at: u64) {
+    s.expires.insert(key.clone(), at)
+}
+
+pub fn Store.clear_expire(mut s: Store, key: Vec<u8>) {
+    let _ = s.expires.remove(key)
+}
+
+pub fn Store.ttl_ns(s: Store, key: Vec<u8>) -> Option<u64> {
+    s.expires.lookup(key)
+}
+
+pub fn Store.sweep(mut s: Store, now: u64, limit: u64) -> u64 {
+    let stale: Vec<Vec<u8>> = []
+    s.expires.for_each { k, t =>
+        if stale.len() < limit && now >= t {
+            stale.push(k.clone())
+        }
+    }
+    let n = stale.len()
+    for k in stale {
+        Store.drop_key(mut s, k)
+    }
+    n
+}
+
+pub fn Store.put_string(mut s: Store, key: Vec<u8>, move val: Vec<u8>) {
+    let _ = s.lists.remove(key)
+    let _ = s.sets.remove(key)
+    let _ = s.hashes.remove(key)
+    s.strings.insert(key.clone(), move val)
+}
+
+pub fn Store.get_string_view(s: Store, key: Vec<u8>) -> Option<view Vec<u8>> {
+    s.strings.get_view(key)
+}
+
+pub fn Store.take_string(mut s: Store, key: Vec<u8>) -> Option<Vec<u8>> {
+    s.strings.remove(key)
+}
+
+pub fn Store.put_list(mut s: Store, key: Vec<u8>, move list: std.VecDeque<Vec<u8>>) {
+    s.lists.insert(key.clone(), move list)
+}
+
+pub fn Store.take_list(mut s: Store, key: Vec<u8>) -> Option<std.VecDeque<Vec<u8>>> {
+    s.lists.remove(key)
+}
+
+pub fn Store.list_len(s: Store, key: Vec<u8>) -> Option<u64> {
+    match s.lists.get_view(key) {
+        .Some(d) => .Some(d.len()),
+        .None => .None,
+    }
+}
+
+pub fn Store.take_set(mut s: Store, key: Vec<u8>) -> Option<Set<Vec<u8>>> {
+    s.sets.remove(key)
+}
+
+pub fn Store.put_set(mut s: Store, key: Vec<u8>, move set: Set<Vec<u8>>) {
+    s.sets.insert(key.clone(), move set)
+}
+
+pub fn Store.set_len(s: Store, key: Vec<u8>) -> Option<u64> {
+    match s.sets.get_view(key) {
+        .Some(d) => .Some(d.len()),
+        .None => .None,
+    }
+}
+
+pub fn Store.set_has(s: Store, key: Vec<u8>, member: Vec<u8>) -> Option<bool> {
+    match s.sets.get_view(key) {
+        .Some(d) => .Some(d.contains(member)),
+        .None => .None,
+    }
+}
+
+pub fn Store.take_hash(mut s: Store, key: Vec<u8>) -> Option<Map<Vec<u8>, Vec<u8>>> {
+    s.hashes.remove(key)
+}
+
+pub fn Store.put_hash(mut s: Store, key: Vec<u8>, move h: Map<Vec<u8>, Vec<u8>>) {
+    s.hashes.insert(key.clone(), move h)
+}
+
+pub fn Store.hash_len(s: Store, key: Vec<u8>) -> Option<u64> {
+    match s.hashes.get_view(key) {
+        .Some(d) => .Some(d.len()),
+        .None => .None,
+    }
+}
+
+pub fn Store.hash_get(s: Store, key: Vec<u8>, field: Vec<u8>) -> Option<Option<Vec<u8>>> {
+    match s.hashes.get_view(key) {
+        .None => .None,
+        .Some(h) => match h.lookup(field) {
+            .Some(v) => .Some(.Some(v.clone())),
+            .None => .Some(.None),
+        },
+    }
+}

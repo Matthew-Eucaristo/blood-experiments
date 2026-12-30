@@ -1,0 +1,54 @@
+namespace blood_redis
+
+test "string put get and overwrite of another type" {
+    let s = Store.new()
+    Store.put_string(mut s, str_bytes("a"), str_bytes("1"))
+    assert Store.dbsize(s) == 1
+    assert Store.kind_of(s, str_bytes("a")) is .Some(.Str)
+    let list = std.VecDeque.new<Vec<u8>>()
+    list.push_back(str_bytes("x"))
+    Store.put_list(mut s, str_bytes("a"), move list)
+    let _ = Store.take_string(mut s, str_bytes("a"))
+    Store.put_string(mut s, str_bytes("a"), str_bytes("z"))
+    assert Store.kind_of(s, str_bytes("a")) is .Some(.Str)
+    assert Store.list_len(s, str_bytes("a")) is .None
+}
+
+test "drop_key removes expiry too" {
+    let s = Store.new()
+    Store.put_string(mut s, str_bytes("k"), str_bytes("v"))
+    Store.set_expire(mut s, str_bytes("k"), 10)
+    assert Store.drop_key(mut s, str_bytes("k"))
+    assert !Store.exists(s, str_bytes("k"))
+    assert Store.ttl_ns(s, str_bytes("k")) is .None
+}
+
+test "expire_due deletes a stale key" {
+    let s = Store.new()
+    Store.put_string(mut s, str_bytes("k"), str_bytes("v"))
+    Store.set_expire(mut s, str_bytes("k"), 5)
+    assert !Store.expire_due(mut s, str_bytes("k"), 4)
+    assert Store.exists(s, str_bytes("k"))
+    assert Store.expire_due(mut s, str_bytes("k"), 5)
+    assert !Store.exists(s, str_bytes("k"))
+}
+
+test "sweep removes a batch of expired keys" {
+    let s = Store.new()
+    Store.put_string(mut s, str_bytes("a"), str_bytes("1"))
+    Store.put_string(mut s, str_bytes("b"), str_bytes("2"))
+    Store.set_expire(mut s, str_bytes("a"), 1)
+    Store.set_expire(mut s, str_bytes("b"), 9)
+    let n = Store.sweep(mut s, 5, 64)
+    assert n == 1
+    assert !Store.exists(s, str_bytes("a"))
+    assert Store.exists(s, str_bytes("b"))
+}
+
+test "flush clears everything" {
+    let s = Store.new()
+    Store.put_string(mut s, str_bytes("a"), str_bytes("1"))
+    Store.set_expire(mut s, str_bytes("a"), 9)
+    Store.flush(mut s)
+    assert Store.dbsize(s) == 0
+}
