@@ -2,9 +2,9 @@
 
 From-scratch rewrites of familiar systems tools in [Blood](https://blood-lang.org), measured honestly against the originals.
 
-This repository is a notebook, not a product. Each folder is one experiment: implement a useful slice of a well-known tool in Blood, check it against the original, and publish the numbers. Blood is a young systems language — memory-safe, no garbage collector, typed effects — and the point of these projects is to find out what that feels like on real parsers, codecs, search, a tiny HTTP server, a tiny Redis-compatible store, a CPU path tracer, and a UCI chess engine.
+This repository is a notebook, not a product. Each folder is one experiment: implement a useful slice of a well-known tool in Blood, check it against the original, and publish the numbers. Blood is a young systems language — memory-safe, no garbage collector, typed effects — and the point of these projects is to find out what that feels like on real parsers, codecs, search, a tiny HTTP server, a tiny Redis-compatible store, a CPU path tracer, a UCI chess engine, and a CSV reader with a small SQL subset.
 
-The originals remain the right tools. [FFmpeg](https://ffmpeg.org), [jq](https://jqlang.github.io/jq/), [GNU grep](https://www.gnu.org/software/grep/), [ripgrep](https://github.com/BurntSushi/ripgrep), [nginx](https://nginx.org), Go `net/http`, Node.js, hyper, [Redis](https://redis.io), [Valkey](https://valkey.io), and [Stockfish](https://stockfishchess.org) are faster on the workloads that matter, support more of their languages, and are what you should run in production. blood-raytracer is not a rewrite of a named product: it is a from-scratch tracer with C++, Rust, and Go ports of the same algorithm. blood-chess is the same idea for a UCI engine: same generator in C++ and Rust, Stockfish as an established-engine reference. The programs here are learning experiments. They are not replacements, drop-in clones, or claims that Blood is “done.”
+The originals remain the right tools. [FFmpeg](https://ffmpeg.org), [jq](https://jqlang.github.io/jq/), [GNU grep](https://www.gnu.org/software/grep/), [ripgrep](https://github.com/BurntSushi/ripgrep), [nginx](https://nginx.org), Go `net/http`, Node.js, hyper, [Redis](https://redis.io), [Valkey](https://valkey.io), [Stockfish](https://stockfishchess.org), and [DuckDB](https://duckdb.org) are faster on the workloads that matter, support more of their languages, and are what you should run in production. blood-raytracer is not a rewrite of a named product: it is a from-scratch tracer with C++, Rust, and Go ports of the same algorithm. blood-chess is the same idea for a UCI engine: same generator in C++ and Rust, Stockfish as an established-engine reference. blood-csv is a CSV scan plus a small SQL subset, not a DuckDB. The programs here are learning experiments. They are not replacements, drop-in clones, or claims that Blood is “done.”
 
 More experiments will land the same way. One folder per project, its own Blood package, its own README and comparison.
 
@@ -21,6 +21,7 @@ Language: [blood-lang.org](https://blood-lang.org) · compiler: [anomalyco/blood
 | [blood-redis](blood-redis/) | Experimental RESP2 in-memory key-value server | Redis 8.12.2 and Valkey 9.2.2 | 0.0.26 | [README](blood-redis/README.md) · [COMPARISON](blood-redis/COMPARISON.md) |
 | [blood-raytracer](blood-raytracer/) | CPU path tracer: Lambert/metal/glass, NEE, BVH, DoF, threads | same algorithm in C++, Rust, Go (Python on tiny images) | 0.0.26 | [README](blood-raytracer/README.md) · [COMPARISON](blood-raytracer/COMPARISON.md) |
 | [blood-chess](blood-chess/) | From-scratch UCI chess engine: magics, PVS, handwritten eval | same algorithm in C++ and Rust; Stockfish 19 and Weiss 2.0 as references | 0.0.28 | [README](blood-chess/README.md) · [COMPARISON](blood-chess/COMPARISON.md) |
+| [blood-csv](blood-csv/) | From-scratch RFC 4180 CSV reader and a small SQL subset | DuckDB 2.0.1 CSV scan, Polars 2.2.0 `scan_csv`, Miller 6.13.0 | 0.0.28 | [README](blood-csv/README.md) · [COMPARISON](blood-csv/COMPARISON.md) |
 
 Each project is a self-contained Blood package. There is no root `package.blood`.
 
@@ -34,21 +35,24 @@ Like-with-like summaries:
 - **blood-jq** — geometric mean of the 12 queries in that tier. See [blood-jq/COMPARISON.md](blood-jq/COMPARISON.md).
 - **blood-grep** — **selective** geometric means. Dense-output cases and single-file `-l` early-exit are reported separately in [blood-grep/COMPARISON.md](blood-grep/COMPARISON.md) and are not in these headlines.
 - **blood-chess** — five-job same-algorithm perft geomean versus C++ and Rust ports of this generator. Stockfish is a reference, not that geomean. See [blood-chess/COMPARISON.md](blood-chess/COMPARISON.md). Chess is not on the CLI chart.
+- **blood-csv** — geometric mean versus DuckDB 2.0.1 **CSV scan**, 1 thread, queries listed in [blood-csv/COMPARISON.md](blood-csv/COMPARISON.md). Light is startup-heavy. DuckDB is normally used with its own storage or Parquet; this is not that comparison.
 
 Tiers are analogous job sizes (small / medium / large), not identical inputs. Campaigns ran on similar 4-core Xeon hosts with ~16 GiB RAM, but they are separate measurement runs with different hyperfine settings. Treat the table as a map of the experiments, not a single bake-off.
 
-| Workload | blood-ffmpeg vs FFmpeg 6.1.1 | blood-jq vs jq 1.7 | blood-grep vs GNU grep 3.11 | blood-grep vs ripgrep 16.0.0 |
-|---|---:|---:|---:|---:|
-| Startup | 72.45×† | 3.68× | 1.12× | 1.89× |
-| Light | 12.20×‡ | 1.71× | 1.06× | 1.75× |
-| Medium | 1.22×‡ | 0.21× | 0.36× | 0.20× |
-| Heavy | 0.72×‡ | 0.23× | 0.40× | 0.23× |
-| Directory (3,000 files) | — | — | 0.56× | 0.51× |
-| Linux subset (486.6 MiB) | — | — | 0.46× | 0.14× |
+| Workload | blood-ffmpeg vs FFmpeg 6.1.1 | blood-jq vs jq 1.7 | blood-grep vs GNU grep 3.11 | blood-grep vs ripgrep 16.0.0 | blood-csv vs DuckDB 2.0.1 |
+|---|---:|---:|---:|---:|---:|
+| Startup | 72.45×† | 3.68× | 1.12× | 1.89× | 21.73×§ |
+| Light | 12.20×‡ | 1.71× | 1.06× | 1.75× | 5.31× |
+| Medium | 1.22×‡ | 0.21× | 0.36× | 0.20× | 0.85× |
+| Heavy | 0.72×‡ | 0.23× | 0.40× | 0.23× | 0.66× |
+| Directory (3,000 files) | — | — | 0.56× | 0.51× | — |
+| Linux subset (486.6 MiB) | — | — | 0.46× | 0.14× | — |
 
 † `bffmpeg -version` vs `ffmpeg -version` (0.508 ms vs 36.819 ms). This is process start, not a codec geomean, and it is omitted from the chart so the job means stay readable.
 
 ‡ Geometric mean **without probe operations and without `channel_mix_51_stereo`** (28 ops per tier). Including probes, still excluding 5.1: light 17.08×, medium 2.03×, heavy 0.98×.
+
+§ `blood-csv --version` vs DuckDB `SELECT 1` (1.46 ms vs 31.78 ms). Light csv is a 30-query geomean still dominated by that start cost. Medium/heavy are the scan comparison. DuckDB CSV scan, not DuckDB-on-Parquet.
 
 ![Headline geometric-mean speedup across Blood CLI experiments](charts/overview.png)
 
@@ -63,8 +67,9 @@ Correctness on the implemented subset, from the same campaigns:
 | blood-redis | 32 / 32 Blood unit tests; 13 / 13 socket tests, including a differential pass against Redis 8.12.2 and 400 randomized command sequences. |
 | blood-raytracer | 13 / 13 Blood unit tests; 5 / 5 tiny images bit-exact vs C++, Rust, Go (and Python on three-spheres); ray counts agreed; 1-thread and 4-thread pixels matched. |
 | blood-chess | 29 / 29 Blood unit tests; wiki perft (startpos d6 = 119,060,324; Kiwipete d5 = 193,690,690) exact; 19 special-rule EPDs vs Stockfish 19; C++/Rust perft and search (20×d11) node counts identical; 0 divide mismatches; Hash/TT persist+clear; 0 illegal moves in 840 match games at 5+0.05. |
+| blood-csv | 26 / 26 Blood unit tests; 1000 / 1000 randomized queries vs DuckDB 2.0.1 (rel 1e-6 / abs 1e-9 floats); every bench query shape; threads=1 matched parallel; chunk splits at every offset of a quoted-newline file. |
 
-The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http and blood-redis are not on that chart: they are throughput comparisons, not CLI wall-time geomeans, and they do not share a chart with each other either. blood-raytracer is also off that chart: it is a same-algorithm language bake-off, not a rewrite of FFmpeg/jq/grep. blood-chess is off that chart too: perft wall time versus same-algorithm ports is a different metric from CLI geomeans, HTTP req/s, Redis ops/s, and raytracer render time.
+The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http and blood-redis are not on that chart: they are throughput comparisons, not CLI wall-time geomeans, and they do not share a chart with each other either. blood-raytracer is also off that chart: it is a same-algorithm language bake-off, not a rewrite of FFmpeg/jq/grep. blood-chess is off that chart too: perft wall time versus same-algorithm ports is a different metric from CLI geomeans, HTTP req/s, Redis ops/s, and raytracer render time. blood-csv **is** on the CLI chart: it is whole-process wall time versus DuckDB's CSV scan.
 
 ### blood-http (separate comparison)
 
@@ -151,7 +156,7 @@ The chess chart is rebuilt from `blood-chess/bench/results.json` by `python3 scr
 ### Footnotes on methodology
 
 1. **Speedup definition is not the same everywhere.** CLI tools, blood-raytracer, and blood-chess perft use `baseline / Blood` (or `peer / Blood`) wall time (>1 = Blood faster). blood-http uses `blood / peer` requests per second and blood-redis uses `blood / peer` operations per second (>1 = Blood faster). Do not read the HTTP, Redis, raytracer, or chess tables as if they were a geomean of the CLI chart.
-2. **What goes into a CLI mean is not uniform:** ffmpeg drops probes and the non-comparable 5.1 mix, grep drops dense and single-file `-l`, jq averages all 12 queries in the tier (two heavy inputs are much smaller than 65 MiB).
+2. **What goes into a CLI mean is not uniform:** ffmpeg drops probes and the non-comparable 5.1 mix, grep drops dense and single-file `-l`, jq averages all 12 queries in the tier (two heavy inputs are much smaller than 65 MiB), csv averages the listed queries in each size tier against DuckDB CSV scan (light is startup-heavy; Miller/Polars are in the project COMPARISON, not this table).
 3. **Startup is cheap in Blood** because these binaries link libc and a small runtime. FFmpeg loads a large codec set before it prints a version string; that 37 ms gap is most of the light-tier ffmpeg story. blood-http's published `startup.json` times are dominated by a 20 ms `wait_port` poll and are not used as headlines.
 4. **Wall times include process start** for the CLI tools. Light CLI tiers are launch-cost measurements. Heavy tiers are the throughput comparison. blood-chess perft and search time only `go` on a persistent UCI session; startup is a separate table.
 5. **Memory models differ.** blood-ffmpeg and blood-jq read the whole input into owned Blood values. blood-grep streams 1 MiB chunks and stays at a few MiB RSS. blood-http's nginx RSS sums master and worker `VmRSS` and double-counts shared pages. Peak RSS is in each COMPARISON; it is not collapsed into the speedup chart.
@@ -161,7 +166,8 @@ The chess chart is rebuilt from `blood-chess/bench/results.json` by `python3 scr
 9. **Redis and Valkey do more work per command** than blood-redis even with persistence off (expiry metadata, a much larger command table, eviction bookkeeping). blood-redis is a RESP2 subset on `127.0.0.1`. The 1M-key GET (0.92× Redis) is a hits cell on a populated store; it is not the 100k GET headline.
 10. **blood-raytracer is a same-algorithm bake-off.** C++, Rust, and Go ports share the scene files, RNG, BVH, `f64`, and bounce limits. A 10% C++ lead on three-spheres is a compiler/codegen gap, not extra features. Go's 1.56–2.26× is the same work, bit-exact pixels. Python is omitted from the headlines. Peak RSS is child `VmHWM`; `wait4` `ru_maxrss` after fork from Python is the parent high-water mark and is not used.
 11. **blood-chess is a same-algorithm perft bake-off plus an established-engine reference.** C++ and Rust ports share embedded magics, bulk-count, eval, and the search kernel. Timed perft/search is persistent UCI (`go` only); startup is separate. Stockfish 19 `go perft` is a different generator; NPS and depth versus Stockfish are not like-for-like. Match Elo uses Stockfish `UCI_Elo` at 5+0.05, not FIDE or CCRL. Peak RSS is child (and Blood search-fork) `VmHWM`.
-12. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
+12. **blood-csv is a CSV scan, not DuckDB.** Timed jobs all read the same RFC 4180 file so parse is in the number for everyone. DuckDB's usual path is its own storage or Parquet; a `CREATE TABLE` then COUNT row is labelled not equivalent. Explicit types for every engine. Peak RSS is child `VmHWM`. 1-thread and all-cores tables are never mixed. ±5% is a tie.
+13. Absolute times will move on another machine. The ratios above are the published campaigns in this repo.
 
 ## What I learned so far
 
@@ -176,6 +182,7 @@ The chess chart is rebuilt from `blood-chess/bench/results.json` by `python3 scr
 9. **A from-scratch Redis subset loses the headline table and the eight-workload geomean.** Single-core GET was 0.94× Redis 8.12.2 (outside a ±5% tie band). SET was 0.89× and HSET 0.78×, at the same ~83% of one core. Pipeline 16 GET is a tie (0.97×); pipeline 16 PING is a win (1.16×) and is not the ranking. The 1M-key GET (hits) was 0.92×. Hashes at 100k keys used 125 MiB RSS versus Redis 19 MiB; equal-op LPUSH used 41 MiB versus 25 MiB. None of the cells were generator-bound. That is a measurement of this experiment, not a claim that Blood is a faster Redis.
 10. **The interesting remaining work is the unglamorous inner loop:** SIMD, a streaming JSON/NDJSON reader, LPC, a regex prefilter or DFA, layout-aware mixers, zero-copy static files. Blood already expresses the architecture. The originals spent years on those loops.
 11. **A from-scratch UCI engine is slower than C++ and Rust ports of the same generator, and is not in Stockfish's class.** The five-job perft geomean is 0.903× vs C++ and 0.875× vs Rust (persistent UCI, embedded magics). The C++ geomean was 0.839 on the previous campaign; C++ perft medians moved while Blood and Rust stayed about level, so those three C++ ties depend on this build. At 5+0.05 Blood scored 51.8% vs Stockfish `UCI_Elo` 2200 over 200 games (+12 ±49, a toss-up) and lost 0–40 to full Stockfish 19 and 0–40 to Weiss 2.0. That is this experiment at this time control, not a FIDE rating and not a claim that Blood is a faster chess engine.
+12. **A from-scratch CSV scan can beat DuckDB on COUNT of a cold process and still lose the heavy geomean.** 10M COUNT is 1.59× vs DuckDB 2.0.1 CSV scan; the 8-query heavy geomean is 0.66×. GROUP BY and full sort are the holes. Polars `scan_csv` on 10M is faster still (heavy geomean 0.35×). This is not DuckDB-on-Parquet and not a replacement.
 
 ## How to build
 
@@ -187,7 +194,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood --version
 ```
 
-Each project pins a toolchain in `package.blood` (`0.0.25` for ffmpeg and jq, `0.0.26` for grep, http, redis, and raytracer, `0.0.28` for chess). A newer `blood` on PATH will refuse an older pin. Download the pinned compilers from that newer Blood, then select them per command:
+Each project pins a toolchain in `package.blood` (`0.0.25` for ffmpeg and jq, `0.0.26` for grep, http, redis, and raytracer, `0.0.28` for chess and csv). A newer `blood` on PATH will refuse an older pin. Download the pinned compilers from that newer Blood, then select them per command:
 
 ```sh
 blood toolchain install 0.0.25
@@ -239,6 +246,12 @@ cd ../blood-chess
 BLOOD_TOOLCHAIN=0.0.28 BLOOD_CPU=native blood build --release -o blood-chess
 BLOOD_TOOLCHAIN=0.0.28 BLOOD_CPU=native blood test
 python3 tests/correctness.py
+
+# blood-csv (Blood 0.0.28)
+cd ../blood-csv
+BLOOD_TOOLCHAIN=0.0.28 BLOOD_CPU=native blood build --release -o blood-csv
+BLOOD_TOOLCHAIN=0.0.28 blood test
+python3 tests/diff_duckdb.py 1000
 ```
 
 Smoke commands, fixture generation, and full benchmark campaigns live in each project README. Benchmarks need extra tools (hyperfine, GNU `time`, the original binary, or for HTTP: nginx/njs, Go, Node, Rust, `oha`, `wrk`, `taskset`; for Redis: Redis, Valkey, `memtier_benchmark`, `taskset`; for chess: Stockfish 19, Weiss, fastchess, `taskset`) and write large generated corpora that are gitignored.
@@ -277,6 +290,7 @@ blood-experiments/
   blood-redis/                   Blood 0.0.26 package
   blood-raytracer/               Blood 0.0.26 package
   blood-chess/                   Blood 0.0.28 package
+  blood-csv/                     Blood 0.0.28 package
 ```
 
 Every experiment follows the same shape:
@@ -288,10 +302,10 @@ Every experiment follows the same shape:
 - `bench/charts/` — per-project figures
 - its own `.gitignore` for binaries, `.blood/`, and generated corpora
 
-A new experiment is another `blood-<name>/` folder in this list and a row in the tables above. CLI wall-time tools also get a series in `scripts/overview_chart.py`. HTTP throughput stays on `scripts/http_overview_chart.py`. Redis-compatible ops/s stays on `scripts/redis_overview_chart.py`. Same-algorithm language bake-offs (blood-raytracer) stay on `scripts/raytracer_overview_chart.py`. Same-algorithm chess perft (blood-chess) stays on `scripts/chess_overview_chart.py`. Do not mix those metrics on one chart. Do not add a root Blood package; root-level ignore rules must not match a project directory name.
+A new experiment is another `blood-<name>/` folder in this list and a row in the tables above. CLI wall-time tools also get a series in `scripts/overview_chart.py`. HTTP throughput stays on `scripts/http_overview_chart.py`. Redis-compatible ops/s stays on `scripts/redis_overview_chart.py`. Same-algorithm language bake-offs (blood-raytracer) stay on `scripts/raytracer_overview_chart.py`. Same-algorithm chess perft (blood-chess) stays on `scripts/chess_overview_chart.py`. Do not mix those metrics on one chart. Do not add a root Blood package; root-level ignore rules must not match a project directory name (`blood-jq`, `blood-grep`, `blood-http`, `blood-redis`, `blood-raytracer`, `blood-chess`, `blood-csv`, …).
 
 ## License
 
 MIT. See [LICENSE](LICENSE). Copyright 2026 Matthew Eucaristo.
 
-The original tools these experiments are measured against have their own licenses. Nothing here redistributes FFmpeg, jq, GNU grep, ripgrep, nginx, Go, Node.js, Rust, Redis, Valkey, Stockfish, or Weiss.
+The original tools these experiments are measured against have their own licenses. Nothing here redistributes FFmpeg, jq, GNU grep, ripgrep, nginx, Go, Node.js, Rust, Redis, Valkey, Stockfish, Weiss, DuckDB, Polars, or Miller.

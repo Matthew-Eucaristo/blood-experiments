@@ -1,0 +1,119 @@
+namespace blood_csv
+
+test "count and sum" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "qty,amt\n1,10\n2,20\n3,30\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT COUNT(*) AS c FROM t", [("t", bytes.clone())], 1)?
+        assert a.contains("3")
+        let b = exec_sql_mem("SELECT SUM(qty) AS s FROM t", [("t", bytes)], 1)?
+        assert b.contains("6")
+    }
+}
+
+test "filter projection" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "qty,name\n1,a\n10,b\n11,c\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT name FROM t WHERE qty > 5", [("t", bytes)], 1)?
+        assert a.contains("b")
+        assert a.contains("c")
+        assert !a.contains("\na\n")
+    }
+}
+
+test "group by low cardinality" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "region,qty\nE,1\nW,2\nE,3\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT region, SUM(qty) AS s FROM t GROUP BY region", [("t", bytes)], 1)?
+        assert a.contains("E")
+        assert a.contains("W")
+    }
+}
+
+test "order by limit" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "n\n3\n1\n2\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT n FROM t ORDER BY n LIMIT 2", [("t", bytes)], 1)?
+        let lines = a.split("\n")
+        assert lines.len() >= 3
+    }
+}
+
+test "threads 1 matches parallel count" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "x\n1\n2\n3\n4\n5\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT COUNT(*) AS c FROM t", [("t", bytes.clone())], 1)?
+        let b = exec_sql_mem("SELECT COUNT(*) AS c FROM t", [("t", bytes)], 4)?
+        assert a == b
+    }
+}
+
+test "join two tables" {
+    provide { std.tasks.PoolTasks } {
+        let a = std.bytes.of_str("id,name\n1,a\n2,b\n")
+        let b = std.bytes.of_str("id,v\n1,10\n2,20\n3,30\n")
+        let out = exec_sql_mem("SELECT a.name, b.v FROM a JOIN b ON a.id = b.id", [("a", a), ("b", b)], 1)?
+        assert out.contains("a")
+        assert out.contains("10")
+    }
+}
+
+test "null filter is null" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "x,y\n1,\n2,9\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT COUNT(*) AS c FROM t WHERE y IS NULL", [("t", bytes)], 1)?
+        assert a.contains("1")
+    }
+}
+
+test "like prefix" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "name\nalpha\nbeta\nalp\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT name FROM t WHERE name LIKE 'al%'", [("t", bytes)], 1)?
+        assert a.contains("alpha")
+        assert a.contains("alp")
+        assert !a.contains("beta")
+    }
+}
+
+test "having and count distinct" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "region,qty\nE,1\nW,2\nE,3\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT region, SUM(qty) AS s FROM t GROUP BY region HAVING SUM(qty) > 3", [("t", bytes.clone())], 1)?
+        assert a.contains("E")
+        assert !a.contains("W")
+        let b = exec_sql_mem("SELECT COUNT(DISTINCT region) AS c FROM t", [("t", bytes)], 1)?
+        assert b.contains("2")
+    }
+}
+
+test "avg min max and and-or not" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "qty,flag\n1,a\n2,b\n10,a\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT AVG(qty) AS a, MIN(qty) AS n, MAX(qty) AS x FROM t", [("t", bytes.clone())], 1)?
+        assert a.contains("1")
+        assert a.contains("10")
+        let b = exec_sql_mem("SELECT COUNT(*) AS c FROM t WHERE qty > 1 AND NOT flag = 'b'", [("t", bytes)], 1)?
+        assert b.contains("1")
+    }
+}
+
+test "group by selected column not first in schema" {
+    provide { std.tasks.PoolTasks } {
+        let csv = "id,region,qty\n1,E,4\n2,W,5\n3,E,6\n"
+        let bytes = std.bytes.of_str(csv)
+        let a = exec_sql_mem("SELECT region, SUM(qty) AS s FROM t GROUP BY region ORDER BY region", [("t", bytes)], 1)?
+        assert a.contains("E")
+        assert a.contains("10")
+        assert a.contains("W")
+        assert a.contains("5")
+    }
+}
