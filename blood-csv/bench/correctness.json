@@ -1,0 +1,1045 @@
+{
+  "duckdb_bench_files": [
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "9c10b41d542ce899",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "9c10b41d542ce899",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "a33b2b6befc9dbb3",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "a33b2b6befc9dbb3",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "78cf88bb60b83f52",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "78cf88bb60b83f52",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "project",
+      "threads": 1,
+      "ok": true,
+      "hash": "574fff62ae44e5bf",
+      "rows": 77
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "project",
+      "threads": 4,
+      "ok": true,
+      "hash": "574fff62ae44e5bf",
+      "rows": 77
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "a529cfb1ddee42eb",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "a529cfb1ddee42eb",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "group_high",
+      "threads": 1,
+      "ok": true,
+      "hash": "7467928558b2cdd4",
+      "rows": 1000
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "group_high",
+      "threads": 4,
+      "ok": true,
+      "hash": "7467928558b2cdd4",
+      "rows": 1000
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "multi_agg",
+      "threads": 1,
+      "ok": true,
+      "hash": "ffe49232aa160625",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "multi_agg",
+      "threads": 4,
+      "ok": true,
+      "hash": "54148f85dd43181e",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count_distinct",
+      "threads": 1,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count_distinct",
+      "threads": 4,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "topn",
+      "threads": 1,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "topn",
+      "threads": 4,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sort",
+      "threads": 1,
+      "ok": true,
+      "hash": "f6ad3234b0e9f0a8",
+      "rows": 1000
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sort",
+      "threads": 4,
+      "ok": true,
+      "hash": "f6ad3234b0e9f0a8",
+      "rows": 1000
+    },
+    {
+      "file": "numeric_10k.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "2f09c6d8fd91491f",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10k.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "2f09c6d8fd91491f",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10k.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "2fde6c759b217370",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10k.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "2fde6c759b217370",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "90495aaf112cc9de",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "90495aaf112cc9de",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "9cec71e529b36778",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "9cec71e529b36778",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "project",
+      "threads": 1,
+      "ok": true,
+      "hash": "018e5cc79893ed20",
+      "rows": 9086
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "project",
+      "threads": 4,
+      "ok": true,
+      "hash": "018e5cc79893ed20",
+      "rows": 9086
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "2dd619ef910d6784",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "2dd619ef910d6784",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "group_high",
+      "threads": 1,
+      "ok": true,
+      "hash": "3a85528ca49529e0",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "group_high",
+      "threads": 4,
+      "ok": true,
+      "hash": "3a85528ca49529e0",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "multi_agg",
+      "threads": 1,
+      "ok": true,
+      "hash": "60ed141c7e66ed62",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "multi_agg",
+      "threads": 4,
+      "ok": true,
+      "hash": "7e56c295a4918fb9",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count_distinct",
+      "threads": 1,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count_distinct",
+      "threads": 4,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "topn",
+      "threads": 1,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "topn",
+      "threads": 4,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sort",
+      "threads": 1,
+      "ok": true,
+      "hash": "f72313cbfa503de8",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sort",
+      "threads": 4,
+      "ok": true,
+      "hash": "f72313cbfa503de8",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "50823b0acc36a0eb",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "50823b0acc36a0eb",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "6580d32380807877",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "6580d32380807877",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "project",
+      "threads": 1,
+      "ok": true,
+      "hash": "97d832df7e722bec",
+      "rows": 90202
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "project",
+      "threads": 4,
+      "ok": true,
+      "hash": "97d832df7e722bec",
+      "rows": 90202
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "4560b741a292d065",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "4560b741a292d065",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "group_high",
+      "threads": 1,
+      "ok": true,
+      "hash": "b5ce510ab0701e25",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "group_high",
+      "threads": 4,
+      "ok": true,
+      "hash": "b5ce510ab0701e25",
+      "rows": 100000
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "multi_agg",
+      "threads": 1,
+      "ok": true,
+      "hash": "42e35c71e928078a",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "multi_agg",
+      "threads": 4,
+      "ok": true,
+      "hash": "00fdb4da51e55c5d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count_distinct",
+      "threads": 1,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count_distinct",
+      "threads": 4,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "topn",
+      "threads": 1,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "topn",
+      "threads": 4,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "sort",
+      "threads": 1,
+      "ok": true,
+      "hash": "4234939c7c72ce0d",
+      "rows": 1000000
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "sort",
+      "threads": 4,
+      "ok": true,
+      "hash": "4234939c7c72ce0d",
+      "rows": 1000000
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "f3f1eb8333b49ee8",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "f3f1eb8333b49ee8",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "6ca5ba9d0f26142f",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "6ca5ba9d0f26142f",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "2636d6b26b586b87",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "2636d6b26b586b87",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "844cde699f179ad9",
+      "rows": 10
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "844cde699f179ad9",
+      "rows": 10
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "group_high",
+      "threads": 1,
+      "ok": true,
+      "hash": "3e6fb8de28f05a49",
+      "rows": 1000000
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "group_high",
+      "threads": 4,
+      "ok": true,
+      "hash": "3e6fb8de28f05a49",
+      "rows": 1000000
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "multi_agg",
+      "threads": 1,
+      "ok": true,
+      "hash": "3e2a99a2217a2295",
+      "rows": 10
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "multi_agg",
+      "threads": 4,
+      "ok": true,
+      "hash": "4789ddf0e93d7bd8",
+      "rows": 10
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count_distinct",
+      "threads": 1,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count_distinct",
+      "threads": 4,
+      "ok": true,
+      "hash": "4c982b602f5a31ac",
+      "rows": 1
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "topn",
+      "threads": 1,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "topn",
+      "threads": 4,
+      "ok": true,
+      "hash": "f62190a1178ac36d",
+      "rows": 10
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "90bff285351dee29",
+      "rows": 1
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "90bff285351dee29",
+      "rows": 1
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "60015bf283ed08a7",
+      "rows": 1
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "60015bf283ed08a7",
+      "rows": 1
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "8b018393c8768570",
+      "rows": 10
+    },
+    {
+      "file": "numeric_50m.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "8b018393c8768570",
+      "rows": 10
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "5dc16106d4ef963e",
+      "rows": 1
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "5dc16106d4ef963e",
+      "rows": 1
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "54a6293b54edf7b1",
+      "rows": 8
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "54a6293b54edf7b1",
+      "rows": 8
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "group_high",
+      "threads": 1,
+      "ok": true,
+      "hash": "70737cc6435c2eb2",
+      "rows": 5001
+    },
+    {
+      "file": "string_100k.csv",
+      "qid": "group_high",
+      "threads": 4,
+      "ok": true,
+      "hash": "70737cc6435c2eb2",
+      "rows": 5001
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "3bbf5a96f91d0532",
+      "rows": 1
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "3bbf5a96f91d0532",
+      "rows": 1
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "group_low",
+      "threads": 1,
+      "ok": true,
+      "hash": "17ca9671e9ca5e18",
+      "rows": 8
+    },
+    {
+      "file": "string_1m.csv",
+      "qid": "group_low",
+      "threads": 4,
+      "ok": true,
+      "hash": "17ca9671e9ca5e18",
+      "rows": 8
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "a696ef53a1c1090f",
+      "rows": 1
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "a696ef53a1c1090f",
+      "rows": 1
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "filter",
+      "threads": 1,
+      "ok": true,
+      "hash": "9cdfe5ddf3b75920",
+      "rows": 1
+    },
+    {
+      "file": "quoted_100k.csv",
+      "qid": "filter",
+      "threads": 4,
+      "ok": true,
+      "hash": "9cdfe5ddf3b75920",
+      "rows": 1
+    },
+    {
+      "file": "quoted_1m.csv",
+      "qid": "count",
+      "threads": 1,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "quoted_1m.csv",
+      "qid": "count",
+      "threads": 4,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "quoted_1m.csv",
+      "qid": "sum",
+      "threads": 1,
+      "ok": true,
+      "hash": "1d076a8005d514f5",
+      "rows": 1
+    },
+    {
+      "file": "quoted_1m.csv",
+      "qid": "sum",
+      "threads": 4,
+      "ok": true,
+      "hash": "1d076a8005d514f5",
+      "rows": 1
+    },
+    {
+      "file": "join_left_100k.csv",
+      "qid": "join",
+      "threads": 1,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "join_left_100k.csv",
+      "qid": "join",
+      "threads": 4,
+      "ok": true,
+      "hash": "36477e17e6873076",
+      "rows": 1
+    },
+    {
+      "file": "join_left_1m.csv",
+      "qid": "join",
+      "threads": 1,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    },
+    {
+      "file": "join_left_1m.csv",
+      "qid": "join",
+      "threads": 4,
+      "ok": true,
+      "hash": "6d88edbba1c6c12e",
+      "rows": 1
+    }
+  ],
+  "peer_sanity": [
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count",
+      "peer": "polars",
+      "ok": true,
+      "value": "1000",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "count",
+      "peer": "miller",
+      "ok": true,
+      "value": "1000"
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sum",
+      "peer": "polars",
+      "ok": true,
+      "value": "50482",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "sum",
+      "peer": "miller",
+      "ok": true,
+      "value": "50482"
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "filter",
+      "peer": "polars",
+      "ok": true,
+      "value": "77",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_1k.csv",
+      "qid": "filter",
+      "peer": "miller",
+      "ok": true,
+      "value": "77"
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count",
+      "peer": "polars",
+      "ok": true,
+      "value": "100000",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "count",
+      "peer": "miller",
+      "ok": true,
+      "value": "100000"
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sum",
+      "peer": "polars",
+      "ok": true,
+      "value": "4953778",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_100k.csv",
+      "qid": "sum",
+      "peer": "miller",
+      "ok": true,
+      "value": "4953778"
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count",
+      "peer": "polars",
+      "ok": true,
+      "value": "1000000",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "count",
+      "peer": "miller",
+      "ok": true,
+      "value": "1000000"
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "filter",
+      "peer": "polars",
+      "ok": true,
+      "value": "90202",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_1m.csv",
+      "qid": "filter",
+      "peer": "miller",
+      "ok": true,
+      "value": "90202"
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count",
+      "peer": "polars",
+      "ok": true,
+      "value": "10000000",
+      "engine": "streaming"
+    },
+    {
+      "file": "numeric_10m.csv",
+      "qid": "count",
+      "peer": "miller",
+      "ok": true,
+      "value": "10000000"
+    },
+    {
+      "file": "join_left_100k.csv",
+      "qid": "join",
+      "peer": "miller",
+      "ok": true,
+      "value": "100000"
+    }
+  ]
+}

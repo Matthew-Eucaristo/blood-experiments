@@ -4,7 +4,7 @@ pub fn print_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("blood-csv: experimental CSV reader and SQL subset, not a DuckDB replacement")
     std.sys.Stdio.eprintln("usage: blood-csv [options] <sql>")
     std.sys.Stdio.eprintln("  -q, --query SQL          query (or pass SQL as the first non-option)")
-    std.sys.Stdio.eprintln("  -f, --file [name=]PATH   input CSV (repeatable)")
+    std.sys.Stdio.eprintln("  -f, --file [name=]PATH   input CSV, directory, or glob (repeatable)")
     std.sys.Stdio.eprintln("  --threads N              1 = sequential, 0 = all cores (default 1)")
     std.sys.Stdio.eprintln("  --types a:int64,b:double explicit types (int64, double, string, date)")
     std.sys.Stdio.eprintln("  --infer-rows N           type-inference sample (default 4096)")
@@ -118,23 +118,14 @@ priv fn run_cli(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tas
     }
     if query.len() == 0 { fail err("missing SQL (see --help)") }
     let q = parse_sql(query)?
-    let left_path = resolve_table(q.from, files)?
-    let left_bytes = std.sys.Fs.read(left_path)?
-    let right_bytes: Vec<u8> = []
-    let right_alias = ""
-    let has_right = false
+    let left_spec = resolve_table(q.from, files)?
+    let lefts = expand_csv_paths(left_spec)?
+    let rights: Vec<str> = []
     if q.join is .Some(j) {
         let rp = resolve_table(j.table, files)?
-        right_bytes = std.sys.Fs.read(rp)?
-        right_alias = j.table.alias.clone()
-        has_right = true
+        rights = expand_csv_paths(rp)?
     }
-    let right_opt: Option<(str, [u8])> = if has_right {
-        .Some((right_alias.clone(), right_bytes.view_of()))
-    } else {
-        .None
-    }
-    let out = exec_buffers(q, q.from.alias.clone(), left_bytes.view_of(), right_opt, threads, types, infer_rows, has_header)?
+    let out = exec_files(q, q.from.alias.clone(), lefts, rights, threads, types, infer_rows, has_header)?
     std.sys.Stdio.write_out(out)?
 }
 

@@ -63,14 +63,23 @@ def table_rows(mode: str) -> str:
             if eng.get("ok") and eng.get("noisy"):
                 noisy.append(name)
         nflag = " *" if noisy else ""
+        def mark(s):
+            if s is None:
+                return "—"
+            if 0.95 <= s <= 1.05:
+                return f"{s:.3f}× tie"
+            if s > 1:
+                return f"{s:.3f}× win"
+            return f"{s:.3f}× loss"
         def cell(eng):
             if not eng:
                 return "—"
             if not eng.get("ok"):
                 return "fail"
-            return fmt_s(eng.get("median_s"))
+            star = "*" if eng.get("noisy") else ""
+            return fmt_s(eng.get("median_s")) + star
         lines.append(
-            f"| `{r['shape']}`{nflag} | {r['file']} | {cell(b)} | {cell(d)} | {fmt_x(speedup(d, b))} | {cell(p)} | {fmt_x(speedup(p, b))} | {cell(m)} | {fmt_x(speedup(m, b))} |"
+            f"| `{r['shape']}`{nflag} | {r['file']} | {cell(b)} | {cell(d)} | {mark(speedup(d, b))} | {cell(p)} | {mark(speedup(p, b))} | {cell(m)} | {mark(speedup(m, b))} |"
         )
     return "\n".join(lines)
 
@@ -87,9 +96,10 @@ def geomean_table(mode: str) -> str:
             continue
         d = g[tier]
         nq = len(q.get(tier, []))
-        ids = ", ".join(x.split(":")[-1] for x in q.get(tier, [])[:12])
-        if nq > 12:
-            ids += ", …"
+        ids = ", ".join(
+            x.split(":", 1)[-1].replace(".csv:", "/") if ":" in x else x
+            for x in q.get(tier, [])
+        )
         lines.append(
             f"| {tier} | {fmt_x(d.get('duckdb'))} | {fmt_x(d.get('polars'))} | {fmt_x(d.get('miller'))} | {nq}: {ids} |"
         )
@@ -108,7 +118,7 @@ def mem_table(mode: str) -> str:
             if not m.get("ok"):
                 return "—"
             return kib_mib(m.get("peak_rss_kib_median"))
-        if r.get("file") not in ("numeric_1m.csv", "numeric_10m.csv", "numeric_100k.csv"):
+        if r.get("file") not in ("numeric_1m.csv", "numeric_10m.csv", "numeric_50m.csv", "numeric_100k.csv"):
             continue
         if r.get("shape") not in ("count", "sum", "group_low", "group_high", "topn", "sort", "join"):
             continue
@@ -188,7 +198,15 @@ def kernel_block() -> str:
             return fmt_s(m.get("median_s")) if m.get("ok") else "—"
         lines.append(f"| `{r['shape']}` | {c('blood')} | {c('rust')} | {c('cpp')} | {c('duckdb')} |")
         n += 1
-    return "\n".join(lines) if n else "_No kernel rows._"
+    note = (
+        "Kernels parse RFC 4180 quotes, `\"\"`, and quoted newlines. "
+        "C++ unescapes `\"\"` → `\"` into an owned string. "
+        "Rust keeps the interior slice and leaves `\"\"` as two bytes — same record/field "
+        "boundaries, different unescape. Numeric bench files have no quoted fields, so both "
+        "kernels do the same parse work as Blood's COUNT/SUM/group-sum on those files. "
+        "They are not SQL engines."
+    )
+    return ("\n".join(lines) + "\n\n" + note) if n else "_No kernel rows._"
 
 
 def file_sizes() -> str:
@@ -222,12 +240,28 @@ def versions() -> str:
         f"| RSS | {meta.get('rss')} |",
         f"| DuckDB note | {meta.get('duckdb_note')} |",
         f"| Float SUM | {meta.get('float_sum')} |",
+        f"| Polars | {meta.get('polars_engine')} |",
+        f"| Wall | {meta.get('wall_time')} |",
+        f"| Headline | {meta.get('headline_geomean')} |",
     ]
     binm = RES.get("binary") or {}
+    flags = binm.get("peer_flags") or {}
     if binm.get("blood_bytes"):
         lines.append(f"| Blood binary | {binm['blood_bytes']:,} bytes |")
-    if binm.get("blood_clean_build_s"):
-        lines.append(f"| Blood clean build | {binm['blood_clean_build_s']:.3f} s |")
+    if binm.get("blood_clean_build_s") is not None:
+        lines.append(
+            f"| Blood clean build | {binm['blood_clean_build_s']:.3f} s "
+            f"({'ok' if binm.get('blood_clean_build_ok') else 'fail'}; {binm.get('blood_clean_build_note', '')})"
+        )
+    if binm.get("blood_incremental_build_s") is not None:
+        lines.append(
+            f"| Blood incremental build | {binm['blood_incremental_build_s']:.3f} s "
+            f"(labelled separately; object cache on)"
+        )
+    if flags.get("rustc"):
+        lines.append(f"| rustc flags | `{flags['rustc']}` |")
+    if flags.get("g++"):
+        lines.append(f"| g++ flags | `{flags['g++']}` |")
     if binm.get("rust_bytes"):
         lines.append(f"| Rust kernel | {binm['rust_bytes']:,} bytes |")
     if binm.get("cpp_bytes"):
@@ -242,16 +276,59 @@ def list_block(title: str, items: list[str]) -> str:
     return f"**{title}** ({len(items)}):\n\n{body}"
 
 
+def batch_block() -> str:
+    batch = RES.get("batch") or {}
+    one = batch.get("one_process_glob") or batch
+    per = batch.get("per_file_invocation") or {}
+    lines = [
+        "Headline batch is **one process over all 500 files**. Per-file invocation is labelled separately (startup-dominated).",
+        "",
+        "| Mode | Blood | DuckDB | vs DuckDB | Polars | vs Polars | Miller |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    def row(label, blob):
+        b, d, p, m = blob.get("blood") or {}, blob.get("duckdb") or {}, blob.get("polars") or {}, blob.get("miller") or {}
+        def c(e):
+            return fmt_s(e.get("median_s")) if e.get("ok") else (e.get("error", "fail")[:40] if e else "—")
+        sd = speedup(d, b) if d.get("ok") and b.get("ok") else None
+        sp = speedup(p, b) if p.get("ok") and b.get("ok") else None
+        rng = ""
+        if b.get("ok") and b.get("min_s") is not None:
+            rng = f" (Blood {fmt_s(b.get('min_s'))}–{fmt_s(b.get('max_s'))})"
+        lines.append(f"| {label}{rng} | {c(b)} | {c(d)} | {fmt_x(sd)} | {c(p)} | {fmt_x(sp)} | {c(m)} |")
+    if one.get("blood") or batch.get("blood"):
+        row("one process / glob", one if one.get("blood") else batch)
+    if per:
+        row("per-file invocation", per)
+    cards = RES.get("extra", {}).get("group_cardinalities") or {}
+    if cards:
+        lines += ["", "### Group cardinalities", "", "| File | Column | Distinct keys |", "|---|---|---:|"]
+        for k, v in cards.items():
+            lines.append(f"| `{k}` | {v.get('column')} | {v.get('distinct')} |")
+    return "\n".join(lines)
+
+
 def main() -> None:
-    w1, t1, l1 = wins_losses("thread_1", "duckdb")
-    wa, ta, la = wins_losses("thread_all", "duckdb")
     noisy1 = noisy_cells("thread_1")
     noisya = noisy_cells("thread_all")
-    batch = RES.get("batch") or {}
-    batch_txt = "—"
-    if batch.get("blood", {}).get("ok") and batch.get("duckdb", {}).get("ok"):
-        bb, db = batch["blood"]["median_s"], batch["duckdb"]["median_s"]
-        batch_txt = f"Blood {fmt_s(bb)}, DuckDB {fmt_s(db)}, speedup {fmt_x(db/bb)} ({batch.get('nfiles')} files × {batch.get('rows_per_file')} rows)"
+    adj = RES.get("geomean_startup_adjusted", {}).get("thread_1_light") or {}
+
+    def adj_md() -> str:
+        if not adj:
+            return "_n/a_"
+        note = adj.get("note", "Light walls minus process startup. Not the headline.")
+        walls = adj.get("adjusted_median_s") or {}
+        sp = adj.get("speedup_vs_blood") or {}
+        lines = [
+            note,
+            "",
+            "| Engine | Startup-adjusted median | vs Blood |",
+            "|---|---:|---:|",
+        ]
+        for eng in ("blood", "duckdb", "polars", "miller"):
+            w = walls.get(eng)
+            lines.append(f"| {eng} | {fmt_s(w)} | {fmt_x(sp.get(eng)) if eng != 'blood' else '—'} |")
+        return "\n".join(lines)
 
     md = f"""# blood-csv vs DuckDB, Polars, and Miller
 
@@ -261,11 +338,20 @@ This note compares a from-scratch Blood CSV reader and SQL subset with **DuckDB'
 
 This is an experiment, not a DuckDB replacement. DuckDB is normally used with its own storage or Parquet. Timed jobs all read the same CSV, so parse is included for every engine. One extra DuckDB `CREATE TABLE` then query row is labelled **not equivalent**.
 
-Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** A ratio inside ±5% is a tie. 1-thread and all-cores tables are never mixed.
+Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** A ratio inside ±5% is a tie. 1-thread and all-cores tables are never mixed. Light geomean is kept but is **not** the headline (process start / Python import).
+
+## Engine fixes vs review of 2541675
+
+| Path | Root cause | Before | After |
+|---|---|---|---|
+| FULL SORT 1M int64 | cloned `Vec<Value>` per comparison | 7.43 s vs DuckDB 0.31 s | **0.166 s** (1.88× vs DuckDB 0.313 s); radix i64 keys + `Bytes.push_i64` |
+| GROUP BY / agg / top-N / join | `Vec<Value>` per row | 2–2.5× slower than DuckDB on heavy group-bys | typed columns + `Map<i64>`/`Map<str>`. Low-card 10M GROUP BY is a tie (1.00×). High-card 1M keys at 10M rows is still a loss (11.3 s vs 1.56 s) |
+| PARALLEL COUNT 10M | serial whole-file read + serial boundary scan | 0.636 s (1t) / 0.653 s (4t) | **1.031 s / 0.291 s** (4t is 3.5× the 1-thread COUNT) |
+| MEMORY | `Fs.read` of the whole file | RSS ≈ file size (10M COUNT ~256 MiB) | 8 MiB chunks + carry-over: 10M COUNT **20.5 MiB**, 50M COUNT **20.5 MiB** (file is 1.52 GiB) |
 
 ## Correctness
 
-Gated before these numbers: 26 / 26 Blood unit tests; 1000 / 1000 random table/query pairs vs DuckDB 2.0.1 (float rel 1e-6, abs 1e-9); every benchmark query shape; `--threads 1` matched `--threads 4` on COUNT/SUM/GROUP BY/filter; chunk splits at every byte of a quoted-newline file; unclosed quote is an error.
+Gated before these numbers: Blood unit tests; fixtures; 200+ random pairs vs DuckDB (float rel 1e-6, abs 1e-9); **every published query on the actual benchmark files at 1 and 4 threads**; tables larger than one I/O chunk with joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, and quoted newlines. Result hashes live in `bench/correctness.json` when generated.
 
 ![summary](bench/charts/summary-card.png)
 
@@ -300,38 +386,33 @@ Queries included in each mean are listed in the last column (shape names). Mille
 - Official builds. Blood **0.0.28** release, `BLOOD_CPU=native` (disclosed).
 - Explicit column types for every engine. Auto-detect is a separate extra row.
 - Warm page cache (each file read through once before its first timed job). Cold cache was not measured.
-- Pin: 1-thread `taskset -c 0`; all-cores `taskset -c 0..N-1`. DuckDB `SET threads=N`. Polars `POLARS_MAX_THREADS=N`.
-- Warmup then ≥5 interleaved repeats (more on short jobs). Median and min–max recorded.
+- Pin: 1-thread `taskset -c 0`; all-cores `taskset -c 0..N-1`. DuckDB `SET threads=N`. Polars `POLARS_MAX_THREADS=N` and `collect(engine='streaming')` on every LazyFrame.
+- Warmup then ≥5 interleaved repeats (21 when the median is under 50 ms). Median and min–max recorded. Wall time is a blocking `wait4`; RSS is a separate child.
 - Everyone writes a result sink so no engine can skip the work.
 - Float SUM in Blood is sequential IEEE-754 in scan order.
+- Miller join is `mlr join -j id -f RIGHT then count LEFT` (`-f` is Miller's in-memory left file). Miller sort/top-N on 10M and 50M is omitted (materializes; previously SIGKILL/OOM). Miller output is not SQL.
+- Clean Blood build: `BLOOD_OBJ_CACHE=0` and `~/.cache/blood/objs` emptied. Incremental is labelled separately.
+- rustc flags `-O -C target-cpu=native -C opt-level=3`; g++ `-O3 -march=native -mtune=native -std=c++17`. C++ kernel includes GROUP BY (`groupsum`).
 
 ## File sizes
 
 {file_sizes()}
 
+Win / loss / tie is in the vs-peer columns. `*` on a time cell means that engine's (max−min) exceeded 5% of its median.
+
+### Remaining noisy cells
+
+1-thread: {len(noisy1)} — {", ".join(noisy1) if noisy1 else "none"}.
+
+All-cores: {len(noisya)} — {", ".join(noisya) if noisya else "none"}.
+
 ## 1 thread
 
 {table_rows("thread_1")}
 
-{list_block("Wins vs DuckDB (1 thread)", w1)}
-
-{list_block("Ties vs DuckDB (1 thread)", t1)}
-
-{list_block("Losses vs DuckDB (1 thread)", l1)}
-
-{list_block("Noisy cells (1 thread)", noisy1)}
-
 ## All cores
 
 {table_rows("thread_all")}
-
-{list_block("Wins vs DuckDB (all cores)", wa)}
-
-{list_block("Ties vs DuckDB (all cores)", ta)}
-
-{list_block("Losses vs DuckDB (all cores)", la)}
-
-{list_block("Noisy cells (all cores)", noisya)}
 
 ## Peak RSS (child VmHWM)
 
@@ -353,7 +434,11 @@ Queries included in each mean are listed in the last column (shape names). Mille
 
 ## Batch (hundreds of small files)
 
-{batch_txt}
+{batch_block()}
+
+## Light, startup-adjusted (not the headline)
+
+{adj_md()}
 
 ## Language-kernel comparison (numeric 1M, 1 thread)
 
@@ -384,13 +469,12 @@ Same CSV. The Rust/C++ programs only count / sum / group-sum; they are not SQL e
 
 ## Known gaps
 
-- Whole-file `Fs.read`, not mmap; RSS follows the input size
-- Full `ORDER BY` without `LIMIT` materializes all rows (1M numeric sort is a large loss)
-- 50M-row numeric file was not generated on this host (RAM)
-- Miller output layout is not SQL-identical; it is timed only where the work is equivalent
-- Miller join wrapper failed (`mlr join … then count`); Miller 10M `topn` (sort then head) was SIGKILL on 1 thread
+- Original Blood only: no first-party csv/sql, no FFI, no copied engine
+- Join hash is in-memory; no outer/semi join, no UNION
+- Float SUM is sequential IEEE-754; parallel float sums are not bit-identical to 1-thread
+- Miller output layout is not SQL; 10M/50M sort and top-N omitted (Miller materializes and previously SIGKILL/OOM)
+- Light geomean is kept but is not the headline (startup / Python import)
 - DuckDB `CREATE TABLE` then query is labelled not equivalent
-- Light-tier geomeans vs DuckDB/Polars are dominated by process start / Python import
 """
     (ROOT / "COMPARISON.md").write_text(md)
     print("wrote", ROOT / "COMPARISON.md")

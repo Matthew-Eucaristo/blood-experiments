@@ -7,7 +7,9 @@ ORDER BY queries compare row lists; other queries compare as a multiset.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import math
 import os
 import random
@@ -82,19 +84,9 @@ def rows_equal(a: list[list[str]], b: list[list[str]], ordered: bool) -> bool:
         return False
     if ordered:
         return all(row_close(ra, rb) for ra, rb in zip(a, b))
-    used = [False] * len(b)
-    for ra in a:
-        hit = False
-        for i, rb in enumerate(b):
-            if used[i]:
-                continue
-            if row_close(ra, rb):
-                used[i] = True
-                hit = True
-                break
-        if not hit:
-            return False
-    return True
+    sa = sorted(a)
+    sb = sorted(b)
+    return all(row_close(ra, rb) for ra, rb in zip(sa, sb))
 
 
 def blood_cmd(sql: str, files: list[tuple[str, str]], types: dict[str, str], threads: int) -> list[str]:
@@ -160,11 +152,16 @@ def compare(
     types: dict[str, str],
     ordered: bool | None = None,
     threads: int = 1,
+    timeout: int = 180,
 ) -> None:
     if ordered is None:
         ordered = "ORDER BY" in sql.upper()
-    bc, bout, berr = run_blood(sql, files, types, threads)
-    dc, dout, derr = run_duck(sql, files, types, threads)
+    bc, bout, berr = run(blood_cmd(sql, files, types, threads), timeout=timeout)
+    dc, dout, derr = run(
+        [str(DUCKDB), "-no-agent", "-csv", "-header", "-nullvalue", "", "-c", duck_sql(sql, files, types, threads)],
+        env=duck_env(),
+        timeout=timeout,
+    )
     if bc != 0:
         raise AssertionError(f"blood-csv failed ({bc}): {berr or bout}\nSQL: {sql}")
     if dc != 0:
@@ -268,6 +265,12 @@ def rand_value(rng: random.Random, kind: str) -> object:
     return rng.choice(["alpha", "beta", "gamma", "al", "zz", "dup", "dup"])
 
 
+def result_hash(header: list[str], rows: list[list[str]], ordered: bool) -> str:
+    body = rows if ordered else sorted(rows)
+    blob = ("|".join(header) + "\n" + "\n".join(",".join(r) for r in body)).encode()
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
 def random_table(rng: random.Random, tmp: Path, idx: int) -> tuple[Path, dict[str, str], int]:
     ncols = rng.randint(2, 5)
     kinds = ["int64", "double", "string", "date"]
@@ -336,6 +339,85 @@ def random_cases(tmp: Path, n: int) -> int:
         if (i + 1) % 100 == 0:
             print(f"  random {i + 1}/{n}", flush=True)
     return ok
+
+
+def large_random_and_threads(tmp: Path) -> None:
+    """Tables larger than one 8 MiB I/O chunk, plus multi-thread diffs."""
+    rng = random.Random(42)
+    n = 120_000
+    path = tmp / "large.csv"
+    write_csv(path, ["id", "qty", "amt", "region", "ghi", "name", "when"], [
+        [
+            i,
+            rng.randint(0, 99),
+            rng.random() * 10,
+            rng.choice(["E", "W", "N", "S", "C"]),
+            i % 10007,
+            rng.choice(["austin", "berlin", "kyoto", "rome", "oslo"]),
+            f"2020-{(i % 12) + 1:02d}-{(i % 28) + 1:02d}",
+        ]
+        for i in range(n)
+    ])
+    types = {
+        "id": "int64", "qty": "int64", "amt": "double", "region": "string",
+        "ghi": "int64", "name": "string", "when": "date",
+    }
+    files = [("t", str(path))]
+    queries = [
+        "SELECT COUNT(*) AS c FROM t",
+        "SELECT SUM(qty) AS s FROM t",
+        "SELECT COUNT(*) AS c FROM t WHERE qty > 90",
+        "SELECT region, SUM(qty) AS s FROM t GROUP BY region",
+        "SELECT ghi, SUM(qty) AS s FROM t GROUP BY ghi",
+        "SELECT region, name, COUNT(*) AS n FROM t GROUP BY region, name",
+        "SELECT region, SUM(qty) AS s FROM t GROUP BY region HAVING SUM(qty) > 10",
+        "SELECT COUNT(DISTINCT region) AS c FROM t",
+        "SELECT qty FROM t ORDER BY qty LIMIT 10",
+        "SELECT qty FROM t ORDER BY qty DESC LIMIT 5",
+        "SELECT name FROM t WHERE name LIKE 'k%'",
+        "SELECT id FROM t ORDER BY id LIMIT 20",
+        "SELECT name FROM t WHERE name LIKE '%o'",
+    ]
+    qpath = tmp / "quoted_nl.csv"
+    with qpath.open("w", encoding="utf-8", newline="") as f:
+        f.write("id,note\n")
+        for i in range(3000):
+            if i % 17 == 0:
+                f.write(f'{i},"line\n{i}"\n')
+            else:
+                f.write(f"{i},plain{i}\n")
+    qtypes = {"id": "int64", "note": "string"}
+    for sql in queries:
+        if "when > DATE" in sql:
+            # blood-csv has no DATE literal; compare COUNT of parsed dates via string
+            continue
+        compare(sql, files, types, threads=1)
+        compare(sql, files, types, threads=4)
+        bc1, o1, _ = run_blood(sql, files, types, 1)
+        bc4, o4, _ = run_blood(sql, files, types, 4)
+        if bc1 or bc4:
+            raise AssertionError(f"thread mismatch run fail {sql}")
+        h1, r1 = parse_csv_text(o1)
+        h4, r4 = parse_csv_text(o4)
+        if not rows_equal(r1, r4, "ORDER BY" in sql):
+            raise AssertionError(f"1 vs 4 thread mismatch\n{sql}")
+    compare("SELECT COUNT(*) AS c FROM t", [("t", str(qpath))], qtypes, threads=1)
+    compare("SELECT COUNT(*) AS c FROM t", [("t", str(qpath))], qtypes, threads=4)
+    left = tmp / "jl.csv"
+    right = tmp / "jr.csv"
+    write_csv(left, ["id", "qty"], [[i % 5000, i] for i in range(20_000)])
+    write_csv(right, ["id", "extra"], [[i, i * 3] for i in range(5000)])
+    jsql = "SELECT COUNT(*) AS c FROM a JOIN b ON a.id = b.id"
+    jfiles = [("a", str(left)), ("b", str(right))]
+    jtypes = {"id": "int64", "qty": "int64", "extra": "int64"}
+    compare(jsql, jfiles, jtypes, threads=1)
+    compare(jsql, jfiles, jtypes, threads=4)
+    # NULL ordering
+    np = tmp / "nulls.csv"
+    # unquoted empty = NULL; csv.writer would emit quoted "" for a lone None.
+    np.write_text("qty\n\n1\n\n3\n2\n", encoding="utf-8")
+    compare("SELECT qty FROM t ORDER BY qty", [("t", str(np))], {"qty": "int64"}, threads=1)
+    compare("SELECT qty FROM t ORDER BY qty DESC", [("t", str(np))], {"qty": "int64"}, threads=4)
 
 
 def parallel_and_chunks(tmp: Path) -> None:
@@ -420,28 +502,250 @@ def bench_query_set(tmp: Path) -> None:
     )
 
 
+def bench_files_compare() -> list[dict]:
+    """Compare Blood vs DuckDB on every published query against the real files."""
+    data = ROOT / "bench" / "data"
+    if not data.exists():
+        return []
+    jobs = []
+    num = {
+        "id": "int64", "qty": "int64", "amt": "double", "region": "string",
+        "ghi": "int64", "flag": "int64",
+    }
+    queries = [
+        ("count", "SELECT COUNT(*) AS c FROM t"),
+        ("sum", "SELECT SUM(qty) AS s FROM t"),
+        ("filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90"),
+        ("project", "SELECT id, qty FROM t WHERE qty > 90"),
+        ("group_low", "SELECT region, SUM(qty) AS s FROM t GROUP BY region"),
+        ("group_high", "SELECT ghi, SUM(qty) AS s FROM t GROUP BY ghi"),
+        ("multi_agg", "SELECT region, COUNT(*) AS n, SUM(qty) AS s, AVG(amt) AS a, MIN(qty) AS mn, MAX(qty) AS mx FROM t GROUP BY region"),
+        ("count_distinct", "SELECT COUNT(DISTINCT region) AS c FROM t"),
+        ("topn", "SELECT qty FROM t ORDER BY qty DESC LIMIT 10"),
+        ("sort", "SELECT qty FROM t ORDER BY qty"),
+    ]
+    files = [
+        ("numeric_1k.csv", queries),
+        ("numeric_10k.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("sum", "SELECT SUM(qty) AS s FROM t"),
+        ]),
+        ("numeric_100k.csv", queries),
+        ("numeric_1m.csv", [q for q in queries if q[0] != "sort"] + [("sort", "SELECT qty FROM t ORDER BY qty")]),
+        ("numeric_10m.csv", [q for q in queries if q[0] not in ("sort", "project")]),
+        ("numeric_50m.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90"),
+            ("group_low", "SELECT region, SUM(qty) AS s FROM t GROUP BY region"),
+        ]),
+        ("string_100k.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("filter", "SELECT COUNT(*) AS c FROM t WHERE city = 'kyoto'"),
+            ("group_low", "SELECT city, COUNT(*) AS n FROM t GROUP BY city"),
+            ("group_high", "SELECT name, COUNT(*) AS n FROM t GROUP BY name"),
+        ]),
+        ("string_1m.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("filter", "SELECT COUNT(*) AS c FROM t WHERE city = 'kyoto'"),
+            ("group_low", "SELECT city, COUNT(*) AS n FROM t GROUP BY city"),
+        ]),
+        ("quoted_100k.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("sum", "SELECT SUM(qty) AS s FROM t"),
+            ("filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90"),
+        ]),
+        ("quoted_1m.csv", [
+            ("count", "SELECT COUNT(*) AS c FROM t"),
+            ("sum", "SELECT SUM(qty) AS s FROM t"),
+        ]),
+    ]
+    type_map = {
+        "string_100k.csv": {"id": "int64", "name": "string", "city": "string", "comment": "string"},
+        "string_1m.csv": {"id": "int64", "name": "string", "city": "string", "comment": "string"},
+        "quoted_100k.csv": {"id": "int64", "note": "string", "qty": "int64"},
+        "quoted_1m.csv": {"id": "int64", "note": "string", "qty": "int64"},
+    }
+    report = []
+    for fname, qs in files:
+        path = data / fname
+        if not path.exists():
+            continue
+        types = type_map.get(fname, num)
+        for qid, sql in qs:
+            for th in (1, 4):
+                print(f"  diff {fname} {qid} threads={th}", flush=True)
+                ordered = "ORDER BY" in sql.upper()
+                timeout = 900 if "50m" in fname else (600 if "10m" in fname or qid == "sort" else 180)
+                try:
+                    compare(sql, [("t", str(path))], types, ordered=ordered, threads=th, timeout=timeout)
+                    bc, bout, _ = run_blood(sql, [("t", str(path))], types, th)
+                    bh, br = parse_csv_text(bout)
+                    report.append({
+                        "file": fname, "qid": qid, "threads": th, "ok": True,
+                        "hash": result_hash(bh, br, ordered), "rows": len(br),
+                    })
+                except AssertionError as e:
+                    report.append({
+                        "file": fname, "qid": qid, "threads": th, "ok": False,
+                        "error": str(e)[:500],
+                    })
+                    raise
+    # join files
+    pairs = [
+        ("join_left_100k.csv", "join_right_10k.csv"),
+        ("join_left_1m.csv", "join_right_100k.csv"),
+    ]
+    for left, right in pairs:
+        lp, rp = data / left, data / right
+        if not lp.exists():
+            continue
+        sql = "SELECT COUNT(*) AS c FROM a JOIN b ON a.id = b.id"
+        types = {"id": "int64", "qty": "int64", "extra": "int64"}
+        for th in (1, 4):
+            print(f"  diff join {left} threads={th}", flush=True)
+            compare(sql, [("a", str(lp)), ("b", str(rp))], types, ordered=False, threads=th)
+            bc, bout, _ = run_blood(sql, [("a", str(lp)), ("b", str(rp))], types, th)
+            bh, br = parse_csv_text(bout)
+            report.append({
+                "file": left, "qid": "join", "threads": th, "ok": True,
+                "hash": result_hash(bh, br, False), "rows": len(br),
+            })
+    return report
+
+
+def last_int(text: str) -> str:
+    nums = [ln.strip() for ln in text.splitlines() if ln.strip() and ln.strip().lstrip("-").isdigit()]
+    return nums[-1] if nums else ""
+
+
+def peer_sanity() -> list[dict]:
+    """Blood vs Polars (streaming) and Miller on timed COUNT/SUM/filter shapes."""
+    data = ROOT / "bench" / "data"
+    report = []
+    jobs = [
+        ("numeric_1k.csv", "count", "SELECT COUNT(*) AS c FROM t", "qty > 90"),
+        ("numeric_1k.csv", "sum", "SELECT SUM(qty) AS s FROM t", None),
+        ("numeric_1k.csv", "filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90", "qty > 90"),
+        ("numeric_100k.csv", "count", "SELECT COUNT(*) AS c FROM t", None),
+        ("numeric_100k.csv", "sum", "SELECT SUM(qty) AS s FROM t", None),
+        ("numeric_1m.csv", "count", "SELECT COUNT(*) AS c FROM t", None),
+        ("numeric_1m.csv", "filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90", "qty > 90"),
+        ("numeric_10m.csv", "count", "SELECT COUNT(*) AS c FROM t", None),
+        ("join_left_100k.csv", "join", None, None),
+    ]
+    schema = "{'id': pl.Int64, 'qty': pl.Int64, 'amt': pl.Float64, 'region': pl.String, 'ghi': pl.Int64, 'flag': pl.Int64}"
+    mlr = Path.home() / ".local" / "bin" / "mlr"
+    for fname, qid, sql, filt in jobs:
+        path = data / fname
+        if not path.exists():
+            continue
+        if qid == "join":
+            right = data / "join_right_10k.csv"
+            if not right.exists() or not mlr.exists():
+                continue
+            bc, bout, _ = run_blood(
+                "SELECT COUNT(*) AS c FROM a JOIN b ON a.id = b.id",
+                [("a", str(path)), ("b", str(right))],
+                {"id": "int64", "qty": "int64", "extra": "int64"},
+                1,
+            )
+            if bc:
+                raise AssertionError(f"blood join sanity fail {bout}")
+            bh, br = parse_csv_text(bout)
+            blood_n = br[0][0]
+            mc, mout, merr = run([str(mlr), "--csv", "join", "-j", "id", "-f", str(right), "then", "count", str(path)])
+            miller_n = last_int(mout)
+            if miller_n and miller_n != blood_n:
+                raise AssertionError(f"miller join count {miller_n} != blood {blood_n}\n{mout}\n{merr}")
+            report.append({"file": fname, "qid": qid, "peer": "miller", "ok": True, "value": blood_n})
+            continue
+        types = {"id": "int64", "qty": "int64", "amt": "double", "region": "string", "ghi": "int64", "flag": "int64"}
+        bc, bout, _ = run_blood(sql, [("t", str(path))], types, 1)
+        if bc:
+            raise AssertionError(f"blood peer sanity fail {sql}: {bout}")
+        bh, br = parse_csv_text(bout)
+        blood_n = br[0][0]
+        if qid == "count":
+            pcode = (
+                "import polars as pl\n"
+                f"lf=pl.scan_csv({str(path)!r}, schema={schema}, encoding='utf8')\n"
+                "print(lf.select(pl.len().alias('c')).collect(engine='streaming').write_csv())\n"
+            )
+            mcmd = [str(mlr), "--csv", "count", str(path)] if mlr.exists() else None
+        elif qid == "sum":
+            pcode = (
+                "import polars as pl\n"
+                f"lf=pl.scan_csv({str(path)!r}, schema={schema}, encoding='utf8')\n"
+                "print(lf.select(pl.col('qty').sum().alias('s')).collect(engine='streaming').write_csv())\n"
+            )
+            mcmd = [str(mlr), "--csv", "stats1", "-a", "sum", "-f", "qty", str(path)] if mlr.exists() else None
+        else:
+            pcode = (
+                "import polars as pl\n"
+                f"lf=pl.scan_csv({str(path)!r}, schema={schema}, encoding='utf8')\n"
+                "print(lf.filter(pl.col('qty')>90).select(pl.len().alias('c')).collect(engine='streaming').write_csv())\n"
+            )
+            mcmd = [str(mlr), "--csv", "filter", "$qty > 90", "then", "count", str(path)] if mlr.exists() else None
+        pc, pout, perr = run([sys.executable, "-c", pcode], timeout=180)
+        if pc:
+            raise AssertionError(f"polars sanity fail {fname} {qid}: {perr or pout}")
+        ph, pr = parse_csv_text(pout)
+        polars_n = pr[0][0] if pr else last_int(pout)
+        if polars_n != blood_n:
+            raise AssertionError(f"polars {qid} {fname}: {polars_n} != blood {blood_n}\n{pout}")
+        report.append({"file": fname, "qid": qid, "peer": "polars", "ok": True, "value": blood_n, "engine": "streaming"})
+        if mcmd:
+            mc, mout, merr = run(mcmd, timeout=180)
+            if mc:
+                raise AssertionError(f"miller sanity fail {fname} {qid}: {merr or mout}")
+            miller_n = last_int(mout)
+            if miller_n != blood_n:
+                raise AssertionError(f"miller {qid} {fname}: {miller_n} != blood {blood_n}\n{mout}")
+            report.append({"file": fname, "qid": qid, "peer": "miller", "ok": True, "value": blood_n})
+        print(f"  peer ok {fname} {qid} = {blood_n}", flush=True)
+    return report
+
+
 def main() -> int:
     if not BIN.exists():
         print("missing ./blood-csv — build first", file=sys.stderr)
         return 2
     n = RANDOM_N
-    if len(sys.argv) > 1:
-        n = int(sys.argv[1])
+    bench_only = "--bench-files" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--bench-files" and not a.startswith("-")]
+    if args:
+        n = int(args[0])
     with tempfile.TemporaryDirectory(prefix="blood-csv-diff-") as td:
         tmp = Path(td)
+        if bench_only:
+            print("bench files vs DuckDB")
+            rep = bench_files_compare()
+            outp = ROOT / "bench" / "correctness.json"
+            outp.write_text(json.dumps(rep, indent=2))
+            print("wrote", outp, "n=", len(rep))
+            return 0
         print("fixtures")
         fixture_cases(tmp)
         print("bench query shapes")
         bench_query_set(tmp)
         print("threads=1 vs parallel")
         parallel_and_chunks(tmp)
+        print("large random + threads")
+        large_random_and_threads(tmp)
         print("malformed")
         malformed(tmp)
         print("unsupported SQL")
         unsupported()
         print(f"random {n}")
         random_cases(tmp, n)
-    print(f"ok fixtures + bench queries + parallel + malformed + {n} random vs DuckDB")
+        print("bench files vs DuckDB")
+        rep = bench_files_compare()
+        print("polars/miller sanity (timed shapes)")
+        peers = peer_sanity()
+        outp = ROOT / "bench" / "correctness.json"
+        outp.write_text(json.dumps({"duckdb_bench_files": rep, "peer_sanity": peers}, indent=2))
+        print("wrote", outp, "n=", len(rep), "peers=", len(peers))
+    print(f"ok fixtures + bench queries + parallel + large + malformed + {n} random vs DuckDB")
     print(f"float tolerance rel={FLOAT_REL} abs={FLOAT_ABS}")
     return 0
 

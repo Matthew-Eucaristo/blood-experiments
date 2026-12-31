@@ -6,6 +6,7 @@ Everyone reads the same CSV. Wall time is whole-process. Peak RSS is the child's
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -76,7 +77,8 @@ def peak_rss_kib(pid: int) -> int:
     return 0
 
 
-def run_child(cmd: list[str], env: dict[str, str] | None, pin: str | None) -> dict:
+def run_child_wall(cmd: list[str], env: dict[str, str] | None, pin: str | None) -> dict:
+    """Wall time via blocking wait4 (no 1 ms poll). RSS is sampled in run_child_rss."""
     full = cmd
     if pin:
         full = ["taskset", "-c", pin, *cmd]
@@ -88,8 +90,41 @@ def run_child(cmd: list[str], env: dict[str, str] | None, pin: str | None) -> di
         stderr=subprocess.PIPE,
         env=env,
     )
-    peak = 0
     cpu = 0.0
+    try:
+        wpid, status, ru = os.wait4(p.pid, 0)
+        cpu = float(ru.ru_utime + ru.ru_stime)
+        rc = os.waitstatus_to_exitcode(status)
+    except ChildProcessError:
+        rc = p.wait()
+    wall = time.perf_counter() - t0
+    sink_f.close()
+    err = p.stderr.read().decode("utf-8", "replace") if p.stderr else ""
+    sink_bytes = SINK.stat().st_size if SINK.exists() else 0
+    return {
+        "rc": rc,
+        "wall_s": wall,
+        "cpu_s": cpu,
+        "peak_rss_kib": 0,
+        "stderr": err[-4000:],
+        "sink_bytes": sink_bytes,
+        "cmd": [str(x) for x in full],
+    }
+
+
+def run_child_rss(cmd: list[str], env: dict[str, str] | None, pin: str | None) -> dict:
+    """Separate RSS run: poll VmHWM. Wall from this run is discarded."""
+    full = cmd
+    if pin:
+        full = ["taskset", "-c", pin, *cmd]
+    sink_f = SINK.open("wb")
+    p = subprocess.Popen(
+        full,
+        stdout=sink_f,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    peak = 0
     rc = 1
     while True:
         peak = max(peak, peak_rss_kib(p.pid))
@@ -99,21 +134,15 @@ def run_child(cmd: list[str], env: dict[str, str] | None, pin: str | None) -> di
             rc = p.wait()
             break
         if wpid != 0:
-            cpu = float(ru.ru_utime + ru.ru_stime)
             rc = os.waitstatus_to_exitcode(status)
             break
-        time.sleep(0.001)
-    wall = time.perf_counter() - t0
+        time.sleep(0.002)
     sink_f.close()
     err = p.stderr.read().decode("utf-8", "replace") if p.stderr else ""
-    sink_bytes = SINK.stat().st_size if SINK.exists() else 0
     return {
         "rc": rc,
-        "wall_s": wall,
-        "cpu_s": cpu,
         "peak_rss_kib": peak,
         "stderr": err[-4000:],
-        "sink_bytes": sink_bytes,
         "cmd": [str(x) for x in full],
     }
 
@@ -122,18 +151,28 @@ def measure(cmd: list[str], env: dict[str, str] | None, pin: str | None, reps: i
     samples = []
     last = None
     for i in range(warmup):
-        last = run_child(cmd, env, pin)
+        last = run_child_wall(cmd, env, pin)
         if last["rc"] != 0:
             return {"ok": False, "error": last["stderr"] or f"rc={last['rc']}", "cmd": cmd}
     for i in range(reps):
-        last = run_child(cmd, env, pin)
+        last = run_child_wall(cmd, env, pin)
         if last["rc"] != 0:
             return {"ok": False, "error": last["stderr"] or f"rc={last['rc']}", "cmd": cmd, "wall_s": last["wall_s"]}
         samples.append(last)
     walls = [s["wall_s"] for s in samples]
-    rss = [s["peak_rss_kib"] for s in samples]
-    cpus = [s["cpu_s"] for s in samples]
     median = statistics.median(walls)
+    if median < 0.05 and len(samples) < 21:
+        extra = 21 - len(samples)
+        for i in range(extra):
+            last = run_child_wall(cmd, env, pin)
+            if last["rc"] != 0:
+                break
+            samples.append(last)
+        walls = [s["wall_s"] for s in samples]
+        median = statistics.median(walls)
+    rss_run = run_child_rss(cmd, env, pin)
+    rss = rss_run["peak_rss_kib"] if rss_run["rc"] == 0 else 0
+    cpus = [s["cpu_s"] for s in samples]
     span = max(walls) - min(walls)
     return {
         "ok": True,
@@ -141,12 +180,14 @@ def measure(cmd: list[str], env: dict[str, str] | None, pin: str | None, reps: i
         "min_s": min(walls),
         "max_s": max(walls),
         "cpu_s_median": statistics.median(cpus),
-        "reps": reps,
-        "peak_rss_kib_median": statistics.median(rss),
-        "peak_rss_kib_max": max(rss),
+        "reps": len(samples),
+        "peak_rss_kib_median": rss,
+        "peak_rss_kib_max": rss,
         "sink_bytes": samples[-1]["sink_bytes"],
         "noisy": (span > 0.05 * median) if median > 0 else False,
         "samples_s": walls,
+        "rss_separate": True,
+        "wall_blocking_wait4": True,
     }
 
 
@@ -257,7 +298,8 @@ def jobs_for() -> list[dict]:
     if (DATA / "numeric_50m.csv").exists():
         add("heavy", "numeric_50m.csv", TYPES_NUM, DUCK_NUM, POLARS_NUM, [
             ("count", "SELECT COUNT(*) AS c FROM t", "count"),
-            ("sum", "SELECT SUM(qty) AS s FROM t", "sum"),
+            ("filter", "SELECT COUNT(*) AS c FROM t WHERE qty > 90", "filter"),
+            ("group_low", "SELECT region, SUM(qty) AS s FROM t GROUP BY region", "group_low"),
         ])
     return jobs
 
@@ -307,11 +349,13 @@ def engine_cmds(job: dict, threads: int) -> dict[str, tuple[list[str], dict | No
         code = (
             f"a=pl.scan_csv({path!r}, schema={job['polars_schema']}, encoding='utf8')\n"
             f"b=pl.scan_csv({right!r}, schema={job['polars_schema_right']}, encoding='utf8')\n"
-            "print(a.join(b, on='id', how='inner').select(pl.len().alias('c')).collect())\n"
+            "print(a.join(b, on='id', how='inner').select(pl.len().alias('c')).collect(engine='streaming'))\n"
         )
         cmd, env = polars_cmd(code, threads)
         out["polars"] = (cmd, env)
-        out["miller"] = (miller(["--csv", "join", "-j", "id", "-f", path, right, "then", "count"]), None)  # miller join; not SQL-identical output layout
+        # miller: -f is the left (in-memory) file; trailing path is streamed. `then` must
+        # precede the streamed file. Output layout is not SQL.
+        out["miller"] = (miller(["--csv", "join", "-j", "id", "-f", right, "then", "count", path]), None)
         return out
 
     types = job["types"]
@@ -323,38 +367,39 @@ def engine_cmds(job: dict, threads: int) -> dict[str, tuple[list[str], dict | No
     schema = job["polars_schema"]
     shape = job["shape"]
     scan = f"lf=pl.scan_csv({path!r}, schema={schema}, encoding='utf8')\n"
+    coll = ".collect(engine='streaming')"
     if shape == "count":
-        pcode = scan + "print(lf.select(pl.len().alias('c')).collect())\n"
+        pcode = scan + f"print(lf.select(pl.len().alias('c')){coll})\n"
     elif shape == "sum":
-        pcode = scan + "print(lf.select(pl.col('qty').sum().alias('s')).collect())\n"
+        pcode = scan + f"print(lf.select(pl.col('qty').sum().alias('s')){coll})\n"
     elif shape == "filter" and "qty > 90" in sql:
-        pcode = scan + "print(lf.filter(pl.col('qty')>90).select(pl.len().alias('c')).collect())\n"
+        pcode = scan + f"print(lf.filter(pl.col('qty')>90).select(pl.len().alias('c')){coll})\n"
     elif shape == "filter" and "city" in sql:
-        pcode = scan + "print(lf.filter(pl.col('city')=='kyoto').select(pl.len().alias('c')).collect())\n"
+        pcode = scan + f"print(lf.filter(pl.col('city')=='kyoto').select(pl.len().alias('c')){coll})\n"
     elif shape == "project":
-        pcode = scan + "print(lf.filter(pl.col('qty')>90).select('id','qty').collect())\n"
+        pcode = scan + f"print(lf.filter(pl.col('qty')>90).select('id','qty'){coll})\n"
     elif shape == "group_low" and "region" in sql and "SUM" in sql:
-        pcode = scan + "print(lf.group_by('region').agg(pl.col('qty').sum().alias('s')).collect())\n"
+        pcode = scan + f"print(lf.group_by('region').agg(pl.col('qty').sum().alias('s')){coll})\n"
     elif shape == "group_low" and "city" in sql:
-        pcode = scan + "print(lf.group_by('city').agg(pl.len().alias('n')).collect())\n"
+        pcode = scan + f"print(lf.group_by('city').agg(pl.len().alias('n')){coll})\n"
     elif shape == "group_high" and "ghi" in sql:
-        pcode = scan + "print(lf.group_by('ghi').agg(pl.col('qty').sum().alias('s')).collect())\n"
+        pcode = scan + f"print(lf.group_by('ghi').agg(pl.col('qty').sum().alias('s')){coll})\n"
     elif shape == "group_high" and "name" in sql:
-        pcode = scan + "print(lf.group_by('name').agg(pl.len().alias('n')).collect())\n"
+        pcode = scan + f"print(lf.group_by('name').agg(pl.len().alias('n')){coll})\n"
     elif shape == "multi_agg":
         pcode = scan + (
             "print(lf.group_by('region').agg("
             "pl.len().alias('n'), pl.col('qty').sum().alias('s'), pl.col('amt').mean().alias('a'),"
-            "pl.col('qty').min().alias('mn'), pl.col('qty').max().alias('mx')).collect())\n"
+            f"pl.col('qty').min().alias('mn'), pl.col('qty').max().alias('mx')){coll})\n"
         )
     elif shape == "count_distinct":
-        pcode = scan + "print(lf.select(pl.col('region').n_unique().alias('c')).collect())\n"
+        pcode = scan + f"print(lf.select(pl.col('region').n_unique().alias('c')){coll})\n"
     elif shape == "topn":
-        pcode = scan + "print(lf.select('qty').sort('qty', descending=True).head(10).collect())\n"
+        pcode = scan + f"print(lf.select('qty').sort('qty', descending=True).head(10){coll})\n"
     elif shape == "sort":
-        pcode = scan + "print(lf.select('qty').sort('qty').collect())\n"
+        pcode = scan + f"print(lf.select('qty').sort('qty'){coll})\n"
     else:
-        pcode = scan + "print(lf.select(pl.len()).collect())\n"
+        pcode = scan + f"print(lf.select(pl.len()){coll})\n"
     cmd, env = polars_cmd(pcode, threads)
     out["polars"] = (cmd, env)
 
@@ -371,9 +416,12 @@ def engine_cmds(job: dict, threads: int) -> dict[str, tuple[list[str], dict | No
     elif shape == "group_low" and "city" in sql:
         out["miller"] = (miller(["--csv", "count", "-g", "city", path]), None)
     elif shape == "topn":
-        out["miller"] = (miller(["--csv", "sort", "-nr", "qty", "then", "head", "-n", "10", path]), None)
+        # Miller materializes the file for sort; 10M was SIGKILL (OOM) in the first campaign.
+        if "10m" not in Path(path).name and "50m" not in Path(path).name:
+            out["miller"] = (miller(["--csv", "sort", "-nr", "qty", "then", "head", "-n", "10", path]), None)
     elif shape == "sort":
-        out["miller"] = (miller(["--csv", "sort", "-n", "qty", path]), None)
+        if "10m" not in Path(path).name and "50m" not in Path(path).name:
+            out["miller"] = (miller(["--csv", "sort", "-n", "qty", path]), None)
     elif shape == "filter" and "city" in sql:
         out["miller"] = (miller(["--csv", "filter", "$city == \"kyoto\"", "then", "count", path]), None)
 
@@ -384,11 +432,13 @@ def engine_cmds(job: dict, threads: int) -> dict[str, tuple[list[str], dict | No
             out["rust"] = ([str(RUST), "sum", path, "1"], None)
         elif shape == "group_low" and "region" in sql:
             out["rust"] = ([str(RUST), "groupsum", path, "3", "1"], None)
-    if CPP.exists() and shape in ("count", "sum") and "numeric" in Path(path).name:
+    if CPP.exists() and shape in ("count", "sum", "group_low") and "numeric" in Path(path).name:
         if shape == "count":
             out["cpp"] = ([str(CPP), "count", path], None)
         elif shape == "sum":
             out["cpp"] = ([str(CPP), "sum", path, "1"], None)
+        elif shape == "group_low" and "region" in sql:
+            out["cpp"] = ([str(CPP), "groupsum", path, "3", "1"], None)
     return out
 
 
@@ -406,18 +456,23 @@ def versions() -> dict:
     def v(cmd):
         try:
             p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
-            return (p.stdout or "").strip().splitlines()[0][:200]
+            lines = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
+            # DuckDB pretty tables: last non-border line.
+            for ln in reversed(lines):
+                if ln[:1] not in "┌┐└┘│├┤┬┴┼─" and not ln.startswith("─"):
+                    return ln[:200]
+            return (lines[0] if lines else "")[:200]
         except Exception as e:
             return str(e)
 
     polars_v = v([sys.executable, "-c", "import polars as pl; print(pl.__version__)"])
     return {
         "blood": v([str(BIN), "--version"]) if BIN.exists() else None,
-        "duckdb": v([str(DUCKDB), "-no-agent", "-c", "SELECT version();"]),
+        "duckdb": v([str(DUCKDB), "-no-agent", "-csv", "-noheader", "-c", "SELECT version();"]),
         "polars": polars_v,
         "miller": v([str(MLR), "--version"]),
         "rustc": v(["rustc", "--version"]),
-        "gxx": v(["g++", "--version"]),
+        "gxx": (lambda: (subprocess.run(["g++", "--version"], stdout=subprocess.PIPE, text=True).stdout or "").splitlines()[0][:200])(),
         "python": sys.version.split()[0],
     }
 
@@ -431,8 +486,10 @@ def pin_for(threads: int) -> str:
 def reps_for(job: dict) -> tuple[int, int]:
     b = job.get("bytes") or 0
     if b < 200_000:
-        return 9, 2
+        return 15, 3
     if b < 5_000_000:
+        return 11, 2
+    if b < 80_000_000:
         return 7, 1
     return 5, 1
 
@@ -531,40 +588,124 @@ def batch_bench(threads: int) -> dict:
         return {}
     files = sorted(d.glob("*.csv"))
     pin = pin_for(threads)
-    # one process per file, sequential
-    def run_all(make_cmd):
-        t0 = time.perf_counter()
-        peak = 0
-        for p in files:
-            cmd = make_cmd(p)
-            r = run_child(cmd[0], cmd[1], pin)
-            if r["rc"] != 0:
-                return {"ok": False, "error": r["stderr"][:400]}
-            peak = max(peak, r["peak_rss_kib"])
-        return {"ok": True, "median_s": time.perf_counter() - t0, "min_s": None, "max_s": None, "reps": 1, "peak_rss_kib_median": peak, "nfiles": len(files)}
+    glob = str(d / "*.csv")
+    types = "id:int64,qty:int64"
+    duck_glob = (
+        f"SELECT COUNT(*) AS c FROM read_csv('{glob}', header=true, auto_detect=false, "
+        f"columns={{'id': 'BIGINT', 'qty': 'BIGINT'}})"
+    )
+    polars_code = (
+        f"import polars as pl\n"
+        f"print(pl.scan_csv({glob!r}, schema={{'id': pl.Int64, 'qty': pl.Int64}}, encoding='utf8')"
+        f".select(pl.len().alias('c')).collect(engine='streaming'))\n"
+    )
+    miller_glob = miller(["--csv", "cat", "then", "count", *map(str, files)])
+    one = {
+        "blood": measure(blood("SELECT COUNT(*) AS c FROM t", [("t", str(d))], types, threads), None, pin, 5, 1),
+        "duckdb": measure(duck(duck_glob, threads), duck_env(), pin, 5, 1),
+        "polars": measure([sys.executable, "-c", polars_code], {**os.environ, "POLARS_MAX_THREADS": str(threads)}, pin, 5, 1),
+        "miller": measure(miller_glob, None, pin, 5, 1),
+    }
 
-    blood_r = run_all(lambda p: (blood("SELECT COUNT(*) AS c FROM t", [("t", str(p))], "id:int64,qty:int64", threads), None))
-    duck_r = run_all(lambda p: (duck(f"SELECT COUNT(*) AS c FROM {read_csv_sql(str(p), {'id':'BIGINT','qty':'BIGINT'})}", threads), duck_env()))
-    return {"blood": blood_r, "duckdb": duck_r, "nfiles": len(files), "rows_per_file": 200}
+    def run_per_file(make_cmd, n=5):
+        samples = []
+        for _ in range(n):
+            t0 = time.perf_counter()
+            for p in files:
+                cmd = make_cmd(p)
+                r = run_child_wall(cmd[0], cmd[1], pin)
+                if r["rc"] != 0:
+                    return {"ok": False, "error": r["stderr"][:400], "reps": len(samples)}
+            samples.append(time.perf_counter() - t0)
+        return {
+            "ok": True,
+            "median_s": statistics.median(samples),
+            "min_s": min(samples),
+            "max_s": max(samples),
+            "reps": n,
+            "noisy": (max(samples) - min(samples)) > 0.05 * statistics.median(samples),
+            "nfiles": len(files),
+        }
+
+    per_file = {
+        "blood": run_per_file(lambda p: (blood("SELECT COUNT(*) AS c FROM t", [("t", str(p))], types, threads), None)),
+        "duckdb": run_per_file(lambda p: (duck(f"SELECT COUNT(*) AS c FROM {read_csv_sql(str(p), {'id':'BIGINT','qty':'BIGINT'})}", threads), duck_env())),
+        "polars": run_per_file(lambda p: polars_cmd(
+            f"print(pl.scan_csv({str(p)!r}, schema={{'id': pl.Int64, 'qty': pl.Int64}}).select(pl.len().alias('c')).collect(engine='streaming'))",
+            threads,
+        )),
+    }
+    return {
+        "nfiles": len(files),
+        "rows_per_file": 200,
+        "one_process_glob": one,
+        "per_file_invocation": per_file,
+        "note": "Headline batch is one process over all 500 files. per_file_invocation is startup-dominated and labelled separately.",
+    }
 
 
 def binary_meta() -> dict:
     out = {"blood_bytes": BIN.stat().st_size if BIN.exists() else None}
+    env = {
+        **os.environ,
+        "PATH": str(Path.home() / ".blood" / "bin") + ":" + os.environ.get("PATH", ""),
+        "BLOOD_TOOLCHAIN": "0.0.28",
+        "BLOOD_CPU": "native",
+    }
+    cache = Path.home() / ".cache" / "blood" / "objs"
+    ws = Path.home() / ".cache" / "blood" / "v1" / "ws"
+    if cache.exists():
+        shutil.rmtree(cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    if ws.exists():
+        shutil.rmtree(ws)
+    env_clean = {**env, "BLOOD_OBJ_CACHE": "0"}
     t0 = time.perf_counter()
     p = subprocess.run(
-        ["bash", "-lc", "BLOOD_TOOLCHAIN=0.0.28 BLOOD_CPU=native blood build --release -o /tmp/blood-csv-rebuild"],
+        ["blood", "build", "--release", "-o", "/tmp/blood-csv-rebuild"],
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        env={**os.environ, "PATH": str(Path.home() / ".blood" / "bin") + ":" + os.environ.get("PATH", "")},
+        env=env_clean,
     )
     out["blood_clean_build_s"] = time.perf_counter() - t0
     out["blood_clean_build_ok"] = p.returncode == 0
+    out["blood_clean_build_note"] = (
+        "BLOOD_OBJ_CACHE=0; ~/.cache/blood/objs and ~/.cache/blood/v1/ws emptied. "
+        "Incremental is a later default-cache release build (labelled separately)."
+    )
+    # Default object cache on: seed, then time a second release build.
+    env_cache = {k: v for k, v in env.items() if k != "BLOOD_OBJ_CACHE"}
+    subprocess.run(
+        ["blood", "build", "--release", "-o", "/tmp/blood-csv-rebuild-seed"],
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env_cache,
+    )
+    t1 = time.perf_counter()
+    p2 = subprocess.run(
+        ["blood", "build", "--release", "-o", "/tmp/blood-csv-rebuild-inc"],
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env_cache,
+    )
+    out["blood_incremental_build_s"] = time.perf_counter() - t1
+    out["blood_incremental_build_ok"] = p2.returncode == 0
+    if p2.returncode != 0:
+        out["blood_incremental_stderr"] = (p2.stdout or "")[-500:]
     if RUST.exists():
         out["rust_bytes"] = RUST.stat().st_size
     if CPP.exists():
         out["cpp_bytes"] = CPP.stat().st_size
+    out["peer_flags"] = {
+        "rustc": "-O -C target-cpu=native -C opt-level=3",
+        "g++": "-O3 -march=native -mtune=native -std=c++17",
+    }
     return out
 
 
@@ -574,6 +715,60 @@ def geomean(vals: list[float]) -> float | None:
     if not xs:
         return None
     return math.exp(sum(math.log(v) for v in xs) / len(xs))
+
+
+def group_cardinalities() -> dict:
+    out = {}
+    duck = str(DUCKDB)
+    for name, col in [("numeric_1m.csv", "ghi"), ("numeric_10m.csv", "ghi"), ("numeric_50m.csv", "ghi"),
+                      ("string_100k.csv", "name"), ("string_1m.csv", "name")]:
+        path = DATA / name
+        if not path.exists():
+            continue
+        sql = f"SELECT COUNT(DISTINCT {col}) FROM read_csv_auto('{path}', header=true);"
+        p = subprocess.run(
+            [duck, "-no-agent", "-csv", "-noheader", "-c", sql],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=duck_env(), timeout=120,
+        )
+        val = (p.stdout or "").strip().splitlines()
+        out[name] = {"column": col, "distinct": int(val[-1]) if val and val[-1].isdigit() else val, "rc": p.returncode}
+    return out
+
+
+def attach_geomeans_startup_adjusted(blob: dict) -> None:
+    start = blob.get("startup") or {}
+    adj: dict[str, dict[str, list[float]]] = {}
+    included: list[str] = []
+    rows = blob.get("thread_1") or []
+    for row in rows:
+        if row.get("tier") != "light":
+            continue
+        if not row["engines"].get("blood", {}).get("ok"):
+            continue
+        included.append(row["id"])
+        for eng, m in row["engines"].items():
+            if not m.get("ok"):
+                continue
+            su = (start.get(eng) or {}).get("median_s") or 0
+            wall = m["median_s"]
+            adj_wall = max(0.0, wall - su)
+            adj.setdefault(eng, []).append(adj_wall)
+    # speedup vs blood using startup-adjusted walls
+    bloods = adj.get("blood") or []
+    speeds: dict[str, list[float]] = {}
+    if bloods:
+        for eng, walls in adj.items():
+            if eng == "blood":
+                continue
+            for a, b in zip(walls, bloods):
+                if b > 0 and a > 0:
+                    speeds.setdefault(eng, []).append(a / b)
+    blob.setdefault("geomean_startup_adjusted", {})["thread_1_light"] = {
+        "note": "max(0, median_wall - process_startup). Not the headline. Light jobs are import/startup dominated.",
+        "adjusted_median_s": {eng: statistics.median(vs) if vs else None for eng, vs in adj.items()},
+        "speedup_vs_blood": {eng: geomean(vs) for eng, vs in speeds.items()},
+        "queries": included,
+    }
 
 
 def attach_geomeans(blob: dict) -> None:
@@ -617,6 +812,9 @@ def main() -> int:
             "tie": "ratio inside 0.95..1.05 is a tie",
             "duckdb_note": "DuckDB is normally used with its own storage or Parquet. Timed jobs are CSV scans so parse is included.",
             "float_sum": "Blood SUM(double) is sequential IEEE-754 addition in scan order.",
+            "polars_engine": "collect(engine='streaming') on every LazyFrame; POLARS_MAX_THREADS set to the job's thread count",
+            "wall_time": "blocking wait4; RSS sampled in a separate child",
+            "headline_geomean": "medium and heavy 1-thread vs DuckDB; light is startup-dominated and is not the headline",
             "versions": versions(),
         },
         "startup": startup_bench(),
@@ -636,9 +834,11 @@ def main() -> int:
         RESULTS.write_text(json.dumps(blob, indent=2))
     print("=== extras ===", flush=True)
     blob["extra"]["autodetect_and_duckdb_load"] = autodectect_and_load(1)
+    blob["extra"]["group_cardinalities"] = group_cardinalities()
     blob["batch"] = batch_bench(1)
     blob["binary"] = binary_meta()
     attach_geomeans(blob)
+    attach_geomeans_startup_adjusted(blob)
     RESULTS.write_text(json.dumps(blob, indent=2))
     print("wrote", RESULTS)
     return 0

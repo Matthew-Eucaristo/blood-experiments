@@ -46,8 +46,9 @@ Unquoted empty → null. Quoted empty → empty string. Integers that fit in i64
 
 Speed claims are gated on this:
 
-- Blood unit tests (`blood test`): 26 / 26
-- Differential vs DuckDB CLI on every benchmark query shape, plus **1000** randomized table/query pairs (nulls, quotes, unicode, negatives, extreme values, duplicates)
+- Blood unit tests (`blood test`): 29 / 29
+- Differential vs DuckDB on every published query on the **actual** benchmark files at 1 and 4 threads (hashes in `bench/correctness.json`), plus 200 random pairs and larger-than-chunk tables (joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, quoted newlines)
+- Polars `collect(engine='streaming')` and Miller sanity on timed COUNT/SUM/filter (and Miller join)
 - Order-insensitive comparison unless `ORDER BY` fixes the order
 - Float cells: relative 1e-6, absolute 1e-9
 - `--threads 1` matched `--threads 4` on COUNT/SUM/GROUP BY/filter
@@ -55,15 +56,17 @@ Speed claims are gated on this:
 
 ## Results
 
-Measured on a 4-core Xeon guest, warm page cache, Blood 0.0.28 `BLOOD_CPU=native`. Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** ±5% is a tie. Headlines are **1 thread**. DuckDB 2.0.1 CSV scan is the main reference. Polars 2.2.0 light numbers include Python import (~160 ms).
+Measured on a 4-core Xeon guest, warm page cache, Blood 0.0.28 `BLOOD_CPU=native`. Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** ±5% is a tie. Headlines are **1-thread medium and heavy** vs DuckDB CSV scan — not the light geomean (startup / Python import). Polars uses `collect(engine='streaming')`. GROUP BY high is 100k distinct keys at 1M rows and 1M keys at 10M.
 
 | 1 thread geomean | vs DuckDB 2.0.1 | vs Polars 2.2.0 | vs Miller 6.13.0 |
 |---|---:|---:|---:|
-| Light (30 queries) | 5.31× | 20.73× | 6.64× |
-| Medium (16 queries) | 0.85× loss | 1.17× | 9.52× |
-| Heavy (8 queries, 10M) | 0.66× loss | 0.35× loss | 11.75× |
+| Light (30 queries, not the headline) | 7.96× | 30.67× | 10.47× |
+| Medium (16 queries) | 1.21× | 1.65× | 14.61× |
+| Heavy (11 queries, 10M+50M) | 0.79× loss | 0.33× loss | 12.43× |
 
-Light vs DuckDB is process start. Medium is a loss overall (COUNT still leads; GROUP BY, top-N, and especially full sort lose). Heavy COUNT is 1.59× vs DuckDB; multi-agg is 0.40×. Full sort of 1M ints is 0.041×. All-cores heavy vs DuckDB is 0.38×. Batch of 500 tiny files: Blood 0.73 s, DuckDB 18.43 s (startup). Peak RSS on 10M COUNT: Blood 256 MiB (the file), DuckDB 164 MiB. Binary 744 KiB; clean Blood build 0.638 s.
+Full sort of 1M ints is **1.88×** vs DuckDB (was 0.041×). 10M COUNT is a tie (1.01×) at 1.031 s / 0.291 s on 4 threads; RSS 20.5 MiB vs DuckDB 164 MiB. High-card GROUP BY (1M keys at 10M rows) is still a large loss (11.3 s vs 1.56 s). One-process batch of 500 files: Blood 5.07 ms, DuckDB 82.4 ms, Polars 176 ms, Miller 96.5 ms. Clean Blood build 4.93 s; incremental 0.274 s. Binary 902 KiB.
+
+Startup-adjusted light (not the headline) is in [COMPARISON.md](COMPARISON.md).
 
 Full tables, noisy cells, and every loss: [COMPARISON.md](COMPARISON.md). Raw rows: `bench/results.json`.
 
@@ -71,14 +74,14 @@ Full tables, noisy cells, and every loss: [COMPARISON.md](COMPARISON.md). Raw ro
 
 ## Architecture
 
-`find_struct` scans 32-byte lanes for `,` / `"` / CR / LF. Records are parsed into `Span`s; only needed columns are materialized. Aggregates without `GROUP BY` stream; `GROUP BY` uses `Map<Vec<u8>, GRow>`. `ORDER BY LIMIT` keeps a bounded top-N. Parallel mode splits on record starts, never inside a quoted field.
+`find_struct` scans 32-byte lanes for `,` / `"` / CR / LF. Hot paths (`kernel.blood`) project typed columns only: `Map<i64>` / `Map<str>` aggregates, radix i64 sort, bounded top-N, integer join hash. Parallel splits are quote-aware positional `pread`s. Scan/filter/COUNT read 8 MiB chunks with carry-over for a partial record; RSS does not follow file size on those paths.
 
-Files are read with `Fs.read` (whole file). Streaming filters still bound the output; the input buffer is the file.
+Join and high-cardinality `GROUP BY` still materialize their tables. Fallback SQL (multi-column group keys, expressions) can still `Fs.read` a file.
 
 ## Known gaps
 
-- Whole-file load, not mmap or chunked I/O; RSS tracks input size
-- No spill-to-disk; high-cardinality `GROUP BY` and full `ORDER BY` (no `LIMIT`) materialize
+- No spill-to-disk; high-cardinality `GROUP BY` and full `ORDER BY` (no `LIMIT`) materialize keys/rows
 - Join is in-memory hash join of two files
 - No decimal type; dates are days since 1970-01-01
-- 50M-row file skipped when RAM is tight
+- Fallback planner paths may still load a whole file
+- Light geomean is process-startup dominated and is not the headline

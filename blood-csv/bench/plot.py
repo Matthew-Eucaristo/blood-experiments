@@ -88,53 +88,61 @@ def legend_below(ax, ncol: int = 3) -> None:
     )
 
 
-def bar_labels(ax, bars, vals, fmt="{:.2f}×") -> None:
+def bar_labels(ax, bars, vals, fmt="{:.2f}×", off_parity: bool = False) -> None:
+    """Place labels above bars. off_parity=True keeps speedup labels off the 1.0 line."""
     for bar, val in zip(bars, vals):
+        if not val:
+            continue
+        y = bar.get_height()
+        va = "bottom"
+        if off_parity and 0.72 <= val <= 1.35:
+            y = 2.15
         ax.text(
             bar.get_x() + bar.get_width() / 2,
-            bar.get_height(),
+            y,
             fmt.format(val),
             ha="center",
-            va="bottom",
+            va=va,
             fontsize=8,
             color=FG,
         )
 
 
 def summary_card() -> None:
-    g = RESULTS.get("geomean", {}).get("thread_1", {})
+    g1 = RESULTS.get("geomean", {}).get("thread_1", {})
+    ga = RESULTS.get("geomean", {}).get("thread_all", {})
     peers = ["duckdb", "polars", "miller"]
-    tiers = [t for t in ("light", "medium", "heavy") if t in g]
     style()
-    fig, ax = plt.subplots(figsize=(11.2, 6.4))
-    x = np.arange(len(tiers))
-    n = len(peers)
-    width = 0.22
-    offsets = (np.arange(n) - (n - 1) / 2) * width
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 6.5), sharey=True)
     plotted_max = 1.0
-    for i, peer in enumerate(peers):
-        ys = [g.get(t, {}).get(peer) or 0 for t in tiers]
-        plotted_max = max(plotted_max, max(ys) if ys else 1)
-        bars = ax.bar(x + offsets[i], ys, width, color=COLORS[peer], label=f"vs {LABEL[peer]}", zorder=3)
-        bar_labels(ax, bars, ys)
-    ax.axhline(1.0, color=PARITY, linestyle="--", linewidth=1.2, zorder=2, label="parity (1.0×)")
-    ax.set_xticks(x)
-    ax.set_xticklabels([t.capitalize() for t in tiers])
-    ax.set_ylabel("Speedup (peer median / Blood median)")
-    ax.set_title("blood-csv, 1 thread, warm cache — geometric mean by size tier")
-    ax.set_yscale("log")
-    ax.set_ylim(0.2, plotted_max * 1.8)
-    legend_below(ax, ncol=4)
+    for ax, tier in zip(axes, ("medium", "heavy")):
+        modes = [("1 thread", g1), ("all cores", ga)]
+        x = np.arange(len(modes))
+        width = 0.22
+        offsets = (np.arange(len(peers)) - (len(peers) - 1) / 2) * width
+        for i, peer in enumerate(peers):
+            ys = [g.get(tier, {}).get(peer) or 0 for _, g in modes]
+            plotted_max = max(plotted_max, max(ys) if ys else 1)
+            bars = ax.bar(x + offsets[i], ys, width, color=COLORS[peer], label=f"vs {LABEL[peer]}", zorder=3)
+            bar_labels(ax, bars, ys, off_parity=True)
+        ax.axhline(1.0, color=PARITY, linestyle="--", linewidth=1.2, zorder=2)
+        ax.set_xticks(x)
+        ax.set_xticklabels([m[0] for m in modes])
+        ax.set_title(tier.capitalize())
+        ax.set_yscale("log")
+        ax.set_ylabel("Speedup (peer / Blood)" if ax is axes[0] else "")
+    axes[0].legend(loc="upper center", bbox_to_anchor=(1.05, -0.16), ncol=3, frameon=False, fontsize=9)
+    fig.suptitle("blood-csv vs DuckDB / Polars / Miller — medium and heavy, 1-thread vs all-cores")
     fig.text(
         0.5,
         0.01,
-        "CSV scan cost is included for every engine. DuckDB is normally used with its own storage or Parquet; "
-        "this is not a replacement. >1 means Blood finished sooner. ±5% is a tie. Source: bench/results.json.",
+        "Light is omitted: it is process-startup dominated and is not the headline. "
+        ">1 means Blood finished sooner. Labels sit off the parity line. Source: bench/results.json.",
         color=MUTED,
         fontsize=8,
         ha="center",
     )
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.tight_layout(rect=(0, 0.10, 1, 0.94))
     save(fig, "summary-card.png")
 
 
@@ -154,7 +162,7 @@ def geomean_chart(mode: str, title: str, fname: str) -> None:
         ys = [g.get(t, {}).get(peer) or 0 for t in tiers]
         ymax = max(ymax, max(ys) if ys else 1)
         bars = ax.bar(x + offsets[i], ys, width, color=COLORS[peer], label=LABEL[peer], zorder=3)
-        bar_labels(ax, bars, ys)
+        bar_labels(ax, bars, ys, off_parity=True)
     ax.axhline(1.0, color=PARITY, linestyle="--", linewidth=1.2, zorder=2, label="parity")
     ax.set_xticks(x)
     ax.set_xticklabels([t.capitalize() for t in tiers])
@@ -369,11 +377,12 @@ def kernel_chart() -> None:
 
 def batch_chart() -> None:
     b = RESULTS.get("batch") or {}
-    if not b.get("blood"):
+    one = b.get("one_process_glob") or b
+    if not one.get("blood"):
         return
     names, ys, cols = [], [], []
-    for k in ("blood", "duckdb"):
-        m = b.get(k)
+    for k in ("blood", "duckdb", "polars", "miller"):
+        m = one.get(k)
         if m and m.get("ok"):
             names.append(LABEL[k])
             ys.append(m["median_s"])
@@ -381,12 +390,12 @@ def batch_chart() -> None:
     if not names:
         return
     style()
-    fig, ax = plt.subplots(figsize=(8.0, 5.2))
+    fig, ax = plt.subplots(figsize=(8.8, 5.2))
     bars = ax.bar(names, ys, color=cols, zorder=3)
-    bar_labels(ax, bars, ys, "{:.2f} s")
+    bar_labels(ax, bars, ys, "{:.3f} s")
     ax.set_ylabel("Wall time (s)")
     n = b.get("nfiles", "?")
-    ax.set_title(f"Batch: {n} small files, COUNT(*) each, 1 thread")
+    ax.set_title(f"Batch one-process glob: {n} small files, COUNT(*), 1 thread")
     ax.set_ylim(0, max(ys) * 1.25)
     fig.tight_layout()
     save(fig, "batch.png")

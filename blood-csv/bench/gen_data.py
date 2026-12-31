@@ -25,7 +25,9 @@ def write_numeric(path: Path, n: int, seed: int) -> None:
             qty = rng.randint(0, 99)
             amt = rng.randint(-10000, 10000) / 100.0
             region = REGIONS_LOW[rng.randrange(len(REGIONS_LOW))]
-            ghi = i % 10000
+            # GROUP BY high: ≥100k distinct keys at 1M rows, more at 10M.
+            card = max(100_000, n // 10)
+            ghi = i % card
             flag = 1 if rng.random() < 0.3 else 0
             w.writerow([i, qty, f"{amt:.2f}", region, ghi, flag])
 

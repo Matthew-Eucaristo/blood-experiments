@@ -6,12 +6,14 @@ From-scratch CSV reader and a small SQL subset in Blood. Not a DuckDB replacemen
 
 - `csv.blood` — RFC 4180 parser, SIMD `u8x32` structural scan, type inference, quote-aware `chunk_ranges`
 - `sql.blood` — lexer/parser for the supported subset; clear errors for everything else
-- `exec.blood` — scan, filter, projection, hash aggregate, inner equi-join, top-N, optional `PoolTasks` parallel
+- `io.blood` — chunked positional reads, glob/dir expand, quote-prefix for parallel splits
+- `kernel.blood` — typed columnar hot paths (filter, GROUP BY, top-N, join, radix i64 sort)
+- `exec.blood` — planner + fallback; `try_fast_buf` / `exec_files`
 - `value.blood` — int64 / double / string / date / null
 - `main.blood` — CLI
-- `tests/diff_duckdb.py` — fixtures, ≥1000 random queries vs DuckDB, threads=1 vs parallel, malformed input
+- `tests/diff_duckdb.py` — fixtures, random queries vs DuckDB, real bench-file hashes, Polars/Miller sanity
 - `bench/gen_data.py` — deterministic generator (fixed seeds; data is gitignored)
-- `bench/run.py` — campaign; child `VmHWM`, not `ru_maxrss`
+- `bench/run.py` — campaign; blocking `wait4` wall, RSS in a separate child, `VmHWM`
 - `bench/plot.py` — charts from `bench/results.json`
 
 Do not use Blood first-party `csv`, `sql`, or `bsqlite` packages, FFI, or code copied from other engines.

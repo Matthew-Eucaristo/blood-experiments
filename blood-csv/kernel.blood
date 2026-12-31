@@ -1,0 +1,1527 @@
+namespace blood_csv
+
+@derive(Copy, Eq)
+pub enum FilterOp {
+    All
+    IntGt
+    IntLt
+    IntGe
+    IntLe
+    IntEq
+    IntNe
+    StrEq
+}
+
+pub struct Filter {
+    pub kind: FilterOp
+    pub col: u64
+    pub ilit: i64
+    pub slit: str
+}
+
+pub fn col_index_of(e: Expr, env: BindEnv) -> Option<u64> {
+    match e {
+        .Col { table, name, quoted } => {
+            try {
+                let r = resolve_col(env, table, name, quoted)?
+                if r.0 == 0 { .Some(r.1) } else { .None }
+            } catch {
+                Error { .. } => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn classify_filter(q: Query, env: BindEnv) -> Option<Filter> {
+    if q.where_e is .None {
+        return .Some(Filter { kind: .All, col: 0, ilit: 0, slit: "" })
+    }
+    let e = q.where_e ?? return .None
+    match e {
+        .Cmp(op, a, b) => {
+            let left = a.get()
+            let right = b.get()
+            let col = col_index_of(left, env)
+            let lit = right.clone()
+            let swapped = false
+            if col is .None {
+                col = col_index_of(right, env)
+                lit = left.clone()
+                swapped = true
+            }
+            if col is .None { return .None }
+            let c = col ?? 0
+            match move lit {
+                .Lit(v) => match move v {
+                    .Int(n) => {
+                        let k = match op {
+                            .Gt => if swapped { FilterOp.IntLt } else { FilterOp.IntGt }
+                            .Lt => if swapped { FilterOp.IntGt } else { FilterOp.IntLt }
+                            .Ge => if swapped { FilterOp.IntLe } else { FilterOp.IntGe }
+                            .Le => if swapped { FilterOp.IntGe } else { FilterOp.IntLe }
+                            .Eq => FilterOp.IntEq
+                            .Ne => FilterOp.IntNe
+                        }
+                        .Some(Filter { kind: k, col: c, ilit: n, slit: "" })
+                    }
+                    .Str(s) => {
+                        if op is .Eq && !swapped {
+                            .Some(Filter { kind: .StrEq, col: c, ilit: 0, slit: s.clone() })
+                        } else {
+                            .None
+                        }
+                    }
+                    _ => .None
+                }
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn filter_i64(f: Filter, is_null: bool, v: i64) -> bool {
+    if f.kind is .All { return true }
+    if is_null { return false }
+    match f.kind {
+        .All => true
+        .IntGt => v > f.ilit
+        .IntLt => v < f.ilit
+        .IntGe => v >= f.ilit
+        .IntLe => v <= f.ilit
+        .IntEq => v == f.ilit
+        .IntNe => v != f.ilit
+        .StrEq => false
+    }
+}
+
+pub fn filter_str(f: Filter, is_null: bool, s: str) -> bool {
+    if f.kind is .All { return true }
+    if is_null { return false }
+    if f.kind is .StrEq { return s == f.slit }
+    false
+}
+
+pub fn xor_i64_order(n: i64) -> u64 {
+    std.i64.cast_unsigned(n) ^ (1u64 << 63)
+}
+
+pub fn radix_sort_i64(mut keys: Vec<i64>) {
+    let n = keys.len()
+    if n <= 1 { return }
+    let tmp: Vec<i64> = Vec.filled(n, 0i64)
+    let counts: Vec<u64> = Vec.filled(256, 0u64)
+    let shift: u64 = 0
+    while shift < 64 {
+        let i: u64 = 0
+        while i < 256 {
+            counts[i] = 0
+            i += 1
+        }
+        i = 0
+        while i < n {
+            let b = (xor_i64_order(keys[i]) >> shift) & 255
+            counts[b] += 1
+            i += 1
+        }
+        let acc: u64 = 0
+        i = 0
+        while i < 256 {
+            let c = counts[i]
+            counts[i] = acc
+            acc += c
+            i += 1
+        }
+        i = 0
+        while i < n {
+            let b = (xor_i64_order(keys[i]) >> shift) & 255
+            let p = counts[b]
+            tmp[p] = keys[i]
+            counts[b] = p + 1
+            i += 1
+        }
+        i = 0
+        while i < n {
+            keys[i] = tmp[i]
+            i += 1
+        }
+        shift += 8
+    }
+}
+
+pub fn emit_count_csv(alias: str, n: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(alias)
+    b.push_byte('\n')
+    b.push_u64(n)
+    b.push_byte('\n')
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn emit_i64_csv(alias: str, keys: Vec<i64>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(alias)
+    b.push_byte('\n')
+    for k in keys {
+        b.push_i64(k)
+        b.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn emit_i64_pair_csv(h0: str, h1: str, a: Vec<i64>, b: Vec<i64>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(h0)
+    out.push_byte(',')
+    out.push_str(h1)
+    out.push_byte('\n')
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        out.push_i64(a[i])
+        out.push_byte(',')
+        out.push_i64(b[i])
+        out.push_byte('\n')
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn update_slot_i64(mut s: AggSlot, is_null: bool, v: i64) fails { Error } {
+    s.count += 1
+    if s.kind is .CountAll { return }
+    if is_null { return }
+    s.nn += 1
+    match s.kind {
+        .CountAll => {}
+        .Count => {}
+        .CountD => {
+            let t = format_i64(v)
+            let _ = s.distinct.insert(t)
+        }
+        .Sum => add_sum_i64(mut s, v)?
+        .Avg => add_sum_i64(mut s, v)?
+        .Min => {
+            if s.min is .Null || cmp_value(.Int(v), s.min.clone()) is .Less {
+                s.min = .Int(v)
+            }
+        }
+        .Max => {
+            if s.max is .Null || cmp_value(.Int(v), s.max.clone()) is .Greater {
+                s.max = .Int(v)
+            }
+        }
+    }
+}
+
+priv fn add_sum_i64(mut s: AggSlot, v: i64) fails { Error } {
+    if s.use_f {
+        s.sum_f = s.sum_f + v.to_f64()
+    } else {
+        try {
+            s.sum_i = std.i64.checked_add(s.sum_i, v)?
+        } catch {
+            std.Overflow {} => fail err("integer overflow in SUM")
+        }
+    }
+}
+
+pub fn update_slot_f64(mut s: AggSlot, is_null: bool, v: f64) fails { Error } {
+    s.count += 1
+    if s.kind is .CountAll { return }
+    if is_null { return }
+    s.nn += 1
+    match s.kind {
+        .CountAll => {}
+        .Count => {}
+        .CountD => {
+            let t = format_f64(v)
+            let _ = s.distinct.insert(t)
+        }
+        .Sum => {
+            if !s.use_f {
+                s.sum_f = s.sum_i.to_f64()
+                s.use_f = true
+            }
+            s.sum_f = s.sum_f + v
+        }
+        .Avg => {
+            if !s.use_f {
+                s.sum_f = s.sum_i.to_f64()
+                s.use_f = true
+            }
+            s.sum_f = s.sum_f + v
+        }
+        .Min => {
+            if s.min is .Null || cmp_value(.Float(v), s.min.clone()) is .Less {
+                s.min = .Float(v)
+            }
+        }
+        .Max => {
+            if s.max is .Null || cmp_value(.Float(v), s.max.clone()) is .Greater {
+                s.max = .Float(v)
+            }
+        }
+    }
+}
+
+pub fn update_slot_str(mut s: AggSlot, is_null: bool, v: str) fails { Error } {
+    s.count += 1
+    if s.kind is .CountAll { return }
+    if is_null { return }
+    s.nn += 1
+    match s.kind {
+        .CountAll => {}
+        .Count => {}
+        .CountD => {
+            let _ = s.distinct.insert(v.clone())
+        }
+        .Sum => fail err("sql: SUM/AVG of string is unsupported")
+        .Avg => fail err("sql: SUM/AVG of string is unsupported")
+        .Min => {
+            if s.min is .Null || cmp_value(.Str(v.clone()), s.min.clone()) is .Less {
+                s.min = .Str(v.clone())
+            }
+        }
+        .Max => {
+            if s.max is .Null || cmp_value(.Str(v.clone()), s.max.clone()) is .Greater {
+                s.max = .Str(v.clone())
+            }
+        }
+    }
+}
+
+pub fn apply_slots_spans(mut slots: Vec<AggSlot>, buf: [u8], spans: Vec<Span>, schema: Schema) fails { Error } {
+    let i: u64 = 0
+    while i < slots.len() {
+        let s = slots[i]
+        if s.kind is .CountAll {
+            slots[i].count += 1
+            i += 1
+            continue
+        }
+        let col = s.col
+        if col >= schema.types.len() || col >= spans.len() {
+            slots[i].count += 1
+            i += 1
+            continue
+        }
+        match schema.types[col] {
+            .Int => {
+                let p = span_i64(buf, spans[col])?
+                update_slot_i64(mut slots[i], p.0, p.1)?
+            }
+            .Float => {
+                let p = span_f64(buf, spans[col])?
+                update_slot_f64(mut slots[i], p.0, p.1)?
+            }
+            .Str => {
+                let n = field_is_null(spans[col])
+                let t = if n { "" } else { field_text(buf, spans[col]) }
+                update_slot_str(mut slots[i], n, t)?
+            }
+            .Date => {
+                slots[i].count += 1
+                let v = parse_value(buf, spans[col], .Date)?
+                if v is .Null {
+                } else {
+                    slots[i].nn += 1
+                    match slots[i].kind {
+                        .CountAll => {}
+                        .Count => {}
+                        .CountD => {
+                            let _ = slots[i].distinct.insert(value_to_csv(v.clone()))
+                        }
+                        .Min => {
+                            if slots[i].min is .Null || cmp_value(v.clone(), slots[i].min.clone()) is .Less {
+                                slots[i].min = v.clone()
+                            }
+                        }
+                        .Max => {
+                            if slots[i].max is .Null || cmp_value(v.clone(), slots[i].max.clone()) is .Greater {
+                                slots[i].max = v.clone()
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn row_pass(f: Filter, buf: [u8], spans: Vec<Span>, schema: Schema) -> bool fails { Error } {
+    if f.kind is .All { return true }
+    if f.col >= spans.len() { return false }
+    match f.kind {
+        .StrEq => {
+            if field_is_null(spans[f.col]) { return false }
+            let t = field_text(buf, spans[f.col])
+            t == f.slit
+        }
+        .All => true
+        _ => {
+            let p = span_i64(buf, spans[f.col])?
+            filter_i64(f, p.0, p.1)
+        }
+    }
+}
+
+pub fn agg_spans_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, kinds: Vec<(AggKind, u64)>) -> Result<Vec<AggSlot>, Error> {
+    try {
+        let slots = empty_slots(kinds)
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                apply_slots_spans(mut slots, buf, spans, schema)?
+            }
+            pos = nxt ?? pos
+        }
+        .Ok(slots)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn group_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(Map<i64, GRow>, Option<GRow>), Error> {
+    try {
+        let groups: Map<i64, GRow> = Map.new()
+        let nulls = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
+        let has_null = false
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                if gcol >= spans.len() {
+                    pos = nxt ?? pos
+                    continue
+                }
+                let p = span_i64(buf, spans[gcol])?
+                if p.0 {
+                    has_null = true
+                    apply_slots_spans(mut nulls.slots, buf, spans, schema)?
+                    pos = nxt ?? pos
+                    continue
+                }
+                let key = p.1
+                if groups.index_of_opt(key) is .None {
+                    groups.insert(key, GRow { keys: [.Int(key)], slots: empty_slots(kinds) })
+                }
+                let idx = groups.index_of_opt(key) ?? 0
+                let vals = groups.values_view_mut()
+                apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
+            }
+            pos = nxt ?? pos
+        }
+        .Ok((groups, if has_null { .Some(nulls) } else { .None }))
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn group_str_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<Map<str, GRow>, Error> {
+    try {
+        let groups: Map<str, GRow> = Map.new()
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                if gcol >= spans.len() {
+                    pos = nxt ?? pos
+                    continue
+                }
+                if field_is_null(spans[gcol]) {
+                    if groups.index_of_str_opt("") is .None {
+                        groups.insert("", GRow { keys: [Value.Null], slots: empty_slots(kinds) })
+                    }
+                    let idx = groups.index_of_str_opt("") ?? 0
+                    let vals = groups.values_view_mut()
+                    apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
+                    pos = nxt ?? pos
+                    continue
+                }
+                let key = field_text(buf, spans[gcol])
+                if groups.index_of_str_opt(key) is .None {
+                    groups.insert(key.clone(), GRow { keys: [.Str(key.clone())], slots: empty_slots(kinds) })
+                }
+                let idx = groups.index_of_str_opt(key) ?? 0
+                let vals = groups.values_view_mut()
+                apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
+            }
+            pos = nxt ?? pos
+        }
+        .Ok(groups)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn collect_i64_sort_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<(Vec<i64>, u64), Error> {
+    try {
+        let out: Vec<i64> = []
+        let nnull: u64 = 0
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                if col < spans.len() {
+                    let p = span_i64(buf, spans[col])?
+                    if p.0 { nnull += 1 } else { out.push(p.1) }
+                }
+            }
+            pos = nxt ?? pos
+        }
+        .Ok((out, nnull))
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn emit_i64_csv_nulls(alias: str, keys: Vec<i64>, nnull: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(alias)
+    b.push_byte('\n')
+    for k in keys {
+        b.push_i64(k)
+        b.push_byte('\n')
+    }
+    let i: u64 = 0
+    while i < nnull {
+        b.push_byte('\n')
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn collect_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<Vec<i64>, Error> {
+    try {
+        let out: Vec<i64> = []
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                if col < spans.len() {
+                    let p = span_i64(buf, spans[col])?
+                    if !p.0 { out.push(p.1) }
+                }
+            }
+            pos = nxt ?? pos
+        }
+        .Ok(out)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn collect_i64_pair_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, c0: u64, c1: u64) -> Result<(Vec<i64>, Vec<i64>), Error> {
+    try {
+        let a: Vec<i64> = []
+        let b: Vec<i64> = []
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? {
+                if c0 < spans.len() && c1 < spans.len() {
+                    let p0 = span_i64(buf, spans[c0])?
+                    let p1 = span_i64(buf, spans[c1])?
+                    if !p0.0 && !p1.0 {
+                        a.push(p0.1)
+                        b.push(p1.1)
+                    }
+                }
+            }
+            pos = nxt ?? pos
+        }
+        .Ok((a, b))
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn topn_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64, lim: u64, desc: bool) -> Result<Vec<i64>, Error> {
+    try {
+        let best: Vec<i64> = []
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, schema.types.len(), pos)
+            if row_pass(f, buf, spans, schema)? && col < spans.len() {
+                let p = span_i64(buf, spans[col])?
+                if !p.0 {
+                    topn_push(mut best, p.1, lim, desc)
+                }
+            }
+            pos = nxt ?? pos
+        }
+        .Ok(best)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+priv fn reverse_i64(mut keys: Vec<i64>) {
+    let i: u64 = 0
+    if keys.len() == 0 { return }
+    let j = keys.len() - 1
+    while i < j {
+        let t = keys[i]
+        keys[i] = keys[j]
+        keys[j] = t
+        i += 1
+        j -= 1
+    }
+}
+
+priv fn i64_better(desc: bool, x: i64, y: i64) -> bool {
+    if desc { x > y } else { x < y }
+}
+
+priv fn topn_push(mut best: Vec<i64>, v: i64, lim: u64, desc: bool) {
+    if lim == 0 { return }
+    if best.len() < lim {
+        best.push(v)
+        let i = best.len() - 1
+        while i > 0 && i64_better(desc, best[i], best[i - 1]) {
+            let t = best[i]
+            best[i] = best[i - 1]
+            best[i - 1] = t
+            i -= 1
+        }
+        return
+    }
+    let last = best.len() - 1
+    if !i64_better(desc, v, best[last]) { return }
+    best[last] = v
+    let i = last
+    while i > 0 && i64_better(desc, best[i], best[i - 1]) {
+        let t = best[i]
+        best[i] = best[i - 1]
+        best[i - 1] = t
+        i -= 1
+    }
+}
+
+pub fn merge_groups_i64(mut dst: Map<i64, GRow>, src: Map<i64, GRow>) fails { Error } {
+    for e in src.entries() {
+        let k = e.0
+        let g = e.1
+        if dst.index_of_opt(k) is .Some(idx) {
+            let vals = dst.values_view_mut()
+            let i: u64 = 0
+            while i < vals[idx].slots.len() && i < g.slots.len() {
+                merge_slot(mut vals[idx].slots[i], g.slots[i].clone())?
+                i += 1
+            }
+        } else {
+            dst.insert(k, g.clone())
+        }
+    }
+}
+
+pub fn merge_groups_str(mut dst: Map<str, GRow>, src: Map<str, GRow>) fails { Error } {
+    for e in src.entries() {
+        let k = e.0
+        let g = e.1
+        if dst.index_of_str_opt(k) is .Some(idx) {
+            let vals = dst.values_view_mut()
+            let i: u64 = 0
+            while i < vals[idx].slots.len() && i < g.slots.len() {
+                merge_slot(mut vals[idx].slots[i], g.slots[i].clone())?
+                i += 1
+            }
+        } else {
+            dst.insert(k.clone(), g.clone())
+        }
+    }
+}
+
+pub fn merge_topn(mut dst: Vec<i64>, src: Vec<i64>, lim: u64, desc: bool) {
+    for v in src {
+        topn_push(mut dst, v, lim, desc)
+    }
+}
+
+pub fn join_count_range(left: [u8], lo: u64, hi: u64, lschema: Schema, lcol: u64, f: Filter, build: Map<i64, u64>) -> Result<u64, Error> {
+    try {
+        let n: u64 = 0
+        let spans: Vec<Span> = []
+        let pos = lo
+        loop {
+            if pos >= hi { break }
+            let nxt = parse_record(left, pos, mut spans)?
+            if nxt is .None { break }
+            pad_row(mut spans, lschema.types.len(), pos)
+            if row_pass(f, left, spans, lschema)? && lcol < spans.len() {
+                let p = span_i64(left, spans[lcol])?
+                if !p.0 {
+                    if build.get_cloned(p.1) is .Some(c) {
+                        n += c
+                    }
+                }
+            }
+            pos = nxt ?? pos
+        }
+        .Ok(n)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn build_join_i64(buf: [u8], schema: Schema, col: u64) -> Map<i64, u64> fails { Error } {
+    let m: Map<i64, u64> = Map.new()
+    let spans: Vec<Span> = []
+    let pos = schema.body_start
+    loop {
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if col < spans.len() {
+            let p = span_i64(buf, spans[col])?
+            if !p.0 {
+                if m.index_of_opt(p.1) is .Some(idx) {
+                    let vals = m.values_view_mut()
+                    vals[idx] += 1
+                } else {
+                    m.insert(p.1, 1)
+                }
+            }
+        }
+        pos = nxt ?? pos
+    }
+    m
+}
+
+priv fn one_group_col(q: Query, env: BindEnv) -> Option<(u64, ColType)> {
+    if q.group_by.len() != 1 { return .None }
+    let c = col_index_of(q.group_by[0], env) ?? return .None
+    if c >= env.left.types.len() { return .None }
+    .Some((c, env.left.types[c]))
+}
+
+priv fn finish_group_map(q: Query, selects: Vec<SelectItem>, env: BindEnv, groups: Vec<GRow>) -> str fails { Error } {
+    let empty_right: Vec<Value> = []
+    let rows: Vec<Vec<Value>> = []
+    for g in groups {
+        let dummy = keys_to_row(q.group_by, env, g.keys)
+        if q.having is .Some(h) {
+            if !pred_having(h, selects, env, dummy, empty_right, g.slots)? { continue }
+        }
+        rows.push(finish_select_aggs(selects, env, dummy, empty_right, g.slots)?)
+    }
+    finish_rows(q, selects, env, move rows)?
+}
+
+priv fn is_count_all(selects: Vec<SelectItem>) -> bool {
+    selects.len() == 1 && selects[0].expr is .CountAll
+}
+
+priv fn is_single_col(selects: Vec<SelectItem>, env: BindEnv) -> Option<u64> {
+    if selects.len() != 1 { return .None }
+    col_index_of(selects[0].expr, env)
+}
+
+priv fn two_int_cols(selects: Vec<SelectItem>, env: BindEnv) -> Option<(u64, u64)> {
+    if selects.len() != 2 { return .None }
+    let a = col_index_of(selects[0].expr, env) ?? return .None
+    let b = col_index_of(selects[1].expr, env) ?? return .None
+    .Some((a, b))
+}
+
+pub fn try_fast_buf(q: Query, selects: Vec<SelectItem>, env: BindEnv, left: [u8], right: [u8], has_right: bool, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
+    let f = classify_filter(q, env) ?? return .None
+    let schema = env.left.clone()
+    let nth = if nthreads < 1 { 1 } else { nthreads }
+    if has_right {
+        return try_fast_join(q, selects, env, left, right, f, nth)?
+    }
+    if q.group_by.len() == 0 && is_count_all(selects) && f.kind is .All {
+        return .None
+    }
+    if q.group_by.len() == 0 && !expr_has_agg_selects(selects) {
+        return try_fast_scan(q, selects, env, left, f, nth)?
+    }
+    if q.group_by.len() == 0 && expr_has_agg_selects(selects) {
+        return try_fast_agg(q, selects, env, left, f, nth)?
+    }
+    if q.group_by.len() == 1 {
+        return try_fast_group(q, selects, env, left, f, nth)?
+    }
+    .None
+}
+
+priv fn expr_has_agg_selects(selects: Vec<SelectItem>) -> bool {
+    for it in selects {
+        if expr_is_agg(it.expr) { return true }
+    }
+    false
+}
+
+priv fn try_fast_scan(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], f: Filter, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
+    let schema = env.left.clone()
+    let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
+    if q.order_by.len() == 1 && q.limit is .Some(lim) {
+        let oc = col_index_of(q.order_by[0].expr, env) ?? return .None
+        if !(schema.types[oc] is .Int) { return .None }
+        if is_single_col(selects, env) is .None { return .None }
+        let desc = q.order_by[0].desc
+        let best: Vec<i64> = []
+        if nthreads <= 1 || ranges.len() <= 1 {
+            match topn_i64_range(buf, schema.body_start, buf.len(), schema, f, oc, lim, desc) {
+                .Ok(v) => { best = v }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        } else {
+            let parts = std.tasks.par_map(ranges, { r => topn_i64_range(buf, r.0, r.1, schema, f, oc, lim, desc) })
+            for p in parts {
+                match p {
+                    .Ok(v) => merge_topn(mut best, v, lim, desc)
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        return .Some(emit_i64_csv(selects[0].alias, best))
+    }
+    if q.order_by.len() == 1 && q.limit is .None {
+        let oc = col_index_of(q.order_by[0].expr, env) ?? return .None
+        if !(schema.types[oc] is .Int) { return .None }
+        let sc = is_single_col(selects, env) ?? return .None
+        if sc != oc { return .None }
+        let keys: Vec<i64> = []
+        let nnull: u64 = 0
+        if nthreads <= 1 || ranges.len() <= 1 {
+            match collect_i64_sort_range(buf, schema.body_start, buf.len(), schema, f, oc) {
+                .Ok(v) => { keys = v.0; nnull = v.1 }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        } else {
+            let parts = std.tasks.par_map(ranges, { r => collect_i64_sort_range(buf, r.0, r.1, schema, f, oc) })
+            for p in parts {
+                match p {
+                    .Ok(v) => { for x in v.0 { keys.push(x) }; nnull += v.1 }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        radix_sort_i64(mut keys)
+        if q.order_by[0].desc {
+            reverse_i64(mut keys)
+        }
+        return .Some(emit_i64_csv_nulls(selects[0].alias, keys, nnull))
+    }
+    if q.order_by.len() == 0 {
+        if is_count_all(selects) {
+            let n: u64 = 0
+            if f.kind is .All {
+                n = count_records_range(buf, schema.body_start, buf.len())
+            } else if f.kind is .StrEq {
+                n = filter_count_str(buf, schema.body_start, buf.len(), schema, f)?
+            } else {
+                n = filter_count_str(buf, schema.body_start, buf.len(), schema, f)?
+            }
+            return .Some(emit_count_csv(selects[0].alias, n))
+        }
+        if two_int_cols(selects, env) is .Some(pair) {
+            match collect_i64_pair_range(buf, schema.body_start, buf.len(), schema, f, pair.0, pair.1) {
+                .Ok(ab) => {
+                    return .Some(emit_i64_pair_csv(selects[0].alias, selects[1].alias, ab.0, ab.1))
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn filter_count_str(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter) -> u64 fails { Error } {
+    let n: u64 = 0
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if row_pass(f, buf, spans, schema)? { n += 1 }
+        pos = nxt ?? pos
+    }
+    n
+}
+
+priv fn try_fast_agg(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], f: Filter, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
+    let schema = env.left.clone()
+    let kinds = plan_aggs(selects, q.having, env)?
+    let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
+    let slots = empty_slots(kinds)
+    if nthreads <= 1 || ranges.len() <= 1 {
+        match agg_spans_range(buf, schema.body_start, buf.len(), schema, f, kinds) {
+            .Ok(s) => { slots = s }
+            .Err(e) => fail err(e.msg.clone())
+        }
+    } else {
+        let parts = std.tasks.par_map(ranges, { r => agg_spans_range(buf, r.0, r.1, schema, f, kinds) })
+        for p in parts {
+            match p {
+                .Ok(local) => {
+                    let i: u64 = 0
+                    while i < slots.len() && i < local.len() {
+                        merge_slot(mut slots[i], local[i].clone())?
+                        i += 1
+                    }
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+    }
+    let dummy: Vec<Value> = []
+    let empty_right: Vec<Value> = []
+    let out_row = finish_select_aggs(selects, env, dummy, empty_right, slots)?
+    if q.having is .Some(h) {
+        if !(pred_bound(h, env, dummy, empty_right)? is .Some(true)) {
+            let header: Vec<str> = []
+            for it in selects { header.push(it.alias.clone()) }
+            return .Some(rows_to_csv(header, []))
+        }
+    }
+    let header: Vec<str> = []
+    for it in selects { header.push(it.alias.clone()) }
+    .Some(rows_to_csv(header, [out_row]))
+}
+
+priv fn try_fast_group(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], f: Filter, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
+    let g = one_group_col(q, env) ?? return .None
+    let schema = env.left.clone()
+    let kinds = plan_aggs(selects, q.having, env)?
+    let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
+    if g.1 is .Int {
+        let groups: Map<i64, GRow> = Map.new()
+        let null_acc = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
+        let has_null = false
+        if nthreads <= 1 || ranges.len() <= 1 {
+            match group_i64_range(buf, schema.body_start, buf.len(), schema, f, g.0, kinds) {
+                .Ok(m) => {
+                    groups = m.0
+                    if m.1 is .Some(ng) {
+                        has_null = true
+                        let i: u64 = 0
+                        while i < null_acc.slots.len() && i < ng.slots.len() {
+                            merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
+                            i += 1
+                        }
+                    }
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        } else {
+            let parts = std.tasks.par_map(ranges, { r => group_i64_range(buf, r.0, r.1, schema, f, g.0, kinds) })
+            for p in parts {
+                match p {
+                    .Ok(local) => {
+                        merge_groups_i64(mut groups, local.0)?
+                        if local.1 is .Some(ng) {
+                            has_null = true
+                            let i: u64 = 0
+                            while i < null_acc.slots.len() && i < ng.slots.len() {
+                                merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
+                                i += 1
+                            }
+                        }
+                    }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        let rows: Vec<GRow> = []
+        for gval in groups.values() { rows.push(gval.clone()) }
+        if has_null { rows.push(null_acc) }
+        return .Some(finish_group_map(q, selects, env, rows)?)
+    }
+    if g.1 is .Str {
+        let groups: Map<str, GRow> = Map.new()
+        if nthreads <= 1 || ranges.len() <= 1 {
+            match group_str_range(buf, schema.body_start, buf.len(), schema, f, g.0, kinds) {
+                .Ok(m) => { groups = m }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        } else {
+            let parts = std.tasks.par_map(ranges, { r => group_str_range(buf, r.0, r.1, schema, f, g.0, kinds) })
+            for p in parts {
+                match p {
+                    .Ok(local) => merge_groups_str(mut groups, local)?
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        let rows: Vec<GRow> = []
+        for gval in groups.values() { rows.push(gval.clone()) }
+        return .Some(finish_group_map(q, selects, env, rows)?)
+    }
+    .None
+}
+
+priv fn try_fast_join(q: Query, selects: Vec<SelectItem>, env: BindEnv, left: [u8], right: [u8], f: Filter, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
+    if !is_count_all(selects) { return .None }
+    if q.group_by.len() > 0 { return .None }
+    let j = q.join ?? return .None
+    let lc = col_index_of(j.left, env) ?? return .None
+    let rc = col_index_of(j.right, env) ?? return .None
+    let rschema = env.right ?? return .None
+    if !(env.left.types[lc] is .Int) { return .None }
+    if rc >= rschema.types.len() || !(rschema.types[rc] is .Int) { return .None }
+    let build = build_join_i64(right, rschema, rc)?
+    let n = match join_count_range(left, env.left.body_start, left.len(), env.left.clone(), lc, f, build) {
+        .Ok(v) => v
+        .Err(e) => fail err(e.msg.clone())
+    }
+    let _ = nthreads
+    .Some(emit_count_csv(selects[0].alias, n))
+}
+
+priv fn next_win(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Result<Option<(Vec<u8>, u64, Vec<u8>)>, Error> needs { std.sys.Fs } {
+    try {
+        .Ok(window_next(path, pos, hi, move carry)?)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+priv fn path_topn(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, col: u64, lim: u64, desc: bool) -> Result<Vec<i64>, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let best: Vec<i64> = []
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match topn_i64_range(t.0.view_of(), 0, t.0.len(), schema, f, col, lim, desc) {
+                        .Ok(v) => merge_topn(mut best, v, lim, desc)
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok(best)
+}
+
+priv fn path_collect_i64(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<Vec<i64>, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let out: Vec<i64> = []
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match collect_i64_range(t.0.view_of(), 0, t.0.len(), schema, f, col) {
+                        .Ok(v) => { for x in v { out.push(x) } }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn path_collect_i64_sort(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<(Vec<i64>, u64), Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let keys: Vec<i64> = []
+    let nnull: u64 = 0
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match collect_i64_sort_range(t.0.view_of(), 0, t.0.len(), schema, f, col) {
+                        .Ok(v) => { for x in v.0 { keys.push(x) }; nnull += v.1 }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok((keys, nnull))
+}
+
+priv fn path_filter_count(path: str, lo: u64, hi: u64, schema: Schema, f: Filter) -> Result<u64, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let n: u64 = 0
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    try {
+                        n += filter_count_str(t.0.view_of(), 0, t.0.len(), schema, f)?
+                    } catch {
+                        Error { msg } => return .Err(Error { msg: msg.clone() })
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok(n)
+}
+
+priv fn path_collect_pair(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, c0: u64, c1: u64) -> Result<(Vec<i64>, Vec<i64>), Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let a: Vec<i64> = []
+    let b: Vec<i64> = []
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match collect_i64_pair_range(t.0.view_of(), 0, t.0.len(), schema, f, c0, c1) {
+                        .Ok(ab) => {
+                            for x in ab.0 { a.push(x) }
+                            for y in ab.1 { b.push(y) }
+                        }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok((a, b))
+}
+
+priv fn path_agg(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, kinds: Vec<(AggKind, u64)>) -> Result<Vec<AggSlot>, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let slots = empty_slots(kinds)
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match agg_spans_range(t.0.view_of(), 0, t.0.len(), schema, f, kinds) {
+                        .Ok(local) => {
+                            let i: u64 = 0
+                            while i < slots.len() && i < local.len() {
+                                try {
+                                    merge_slot(mut slots[i], local[i].clone())?
+                                } catch {
+                                    Error { msg } => return .Err(Error { msg: msg.clone() })
+                                }
+                                i += 1
+                            }
+                        }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok(slots)
+}
+
+priv fn path_group_i64(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(Map<i64, GRow>, Option<GRow>), Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let groups: Map<i64, GRow> = Map.new()
+    let null_acc: Option<GRow> = .None
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match group_i64_range(t.0.view_of(), 0, t.0.len(), schema, f, gcol, kinds) {
+                        .Ok(local) => {
+                            try {
+                                merge_groups_i64(mut groups, local.0)?
+                            } catch {
+                                Error { msg } => return .Err(Error { msg: msg.clone() })
+                            }
+                            if local.1 is .Some(ng) {
+                                if null_acc is .None {
+                                    null_acc = .Some(ng)
+                                } else {
+                                    let acc = null_acc ?? ng.clone()
+                                    let i: u64 = 0
+                                    while i < acc.slots.len() && i < ng.slots.len() {
+                                        try {
+                                            merge_slot(mut acc.slots[i], ng.slots[i].clone())?
+                                        } catch {
+                                            Error { msg } => return .Err(Error { msg: msg.clone() })
+                                        }
+                                        i += 1
+                                    }
+                                    null_acc = .Some(acc)
+                                }
+                            }
+                        }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok((groups, null_acc))
+}
+
+priv fn path_group_str(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<Map<str, GRow>, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let groups: Map<str, GRow> = Map.new()
+    loop {
+        match next_win(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(t) => {
+                    match group_str_range(t.0.view_of(), 0, t.0.len(), schema, f, gcol, kinds) {
+                        .Ok(local) => {
+                            try {
+                                merge_groups_str(mut groups, local)?
+                            } catch {
+                                Error { msg } => return .Err(Error { msg: msg.clone() })
+                            }
+                        }
+                        .Err(e) => return .Err(e)
+                    }
+                    pos = t.1
+                    carry = t.2
+                }
+            }
+        }
+    }
+    .Ok(groups)
+}
+
+pub fn try_fast_paths(q: Query, selects: Vec<SelectItem>, env: BindEnv, lefts: Vec<str>, rights: Vec<str>, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let f = classify_filter(q, env) ?? return .None
+    if rights.len() > 0 {
+        if lefts.len() != 1 || rights.len() != 1 { return .None }
+        let lsz = try { file_len(lefts[0])? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+        let rsz = try { file_len(rights[0])? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+        let lb = try { read_slice(lefts[0], 0, lsz)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+        let rb = try { read_slice(rights[0], 0, rsz)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+        return try_fast_join(q, selects, env, lb.view_of(), rb.view_of(), f, nthreads)?
+    }
+    if lefts.len() == 0 { return .None }
+    if q.group_by.len() == 0 && is_count_all(selects) && f.kind is .All && q.join is .None {
+        let total: u64 = 0
+        for pth in lefts {
+            let st = try { file_len(pth)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+            total += count_path(pth, env.left.body_start, nthreads)?
+            let _ = st
+        }
+        return .Some(emit_count_csv(selects[0].alias, total))
+    }
+    if lefts.len() > 1 {
+        return try_fast_paths_many(q, selects, env, lefts, f, nthreads)?
+    }
+    let path = lefts[0].clone()
+    let size = try { file_len(path)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+    let schema = env.left.clone()
+    if q.group_by.len() == 0 && !expr_has_agg_selects(selects) {
+        return try_fast_scan_path(q, selects, env, path, size, f, nthreads)?
+    }
+    if q.group_by.len() == 0 && expr_has_agg_selects(selects) {
+        return try_fast_agg_path(q, selects, env, path, size, f, nthreads)?
+    }
+    if q.group_by.len() == 1 {
+        return try_fast_group_path(q, selects, env, path, size, f, nthreads)?
+    }
+    let _ = schema
+    .None
+}
+
+priv fn try_fast_paths_many(q: Query, selects: Vec<SelectItem>, env: BindEnv, lefts: Vec<str>, f: Filter, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if is_count_all(selects) && f.kind is .All {
+        let total: u64 = 0
+        for pth in lefts {
+            total += count_path(pth, env.left.body_start, nthreads)?
+        }
+        return .Some(emit_count_csv(selects[0].alias, total))
+    }
+    let acc_slots: Option<Vec<AggSlot>> = .None
+    let kinds = plan_aggs(selects, q.having, env)?
+    if expr_has_agg_selects(selects) && q.group_by.len() == 0 {
+        let slots = empty_slots(kinds)
+        for pth in lefts {
+            let size = try { file_len(pth)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+            let buf = try { read_slice(pth, 0, size)? } catch { std.sys.IoError { path: p, .. } => fail err("io ${p}") }
+            match agg_spans_range(buf, env.left.body_start, buf.len(), env.left.clone(), f, kinds) {
+                .Ok(local) => {
+                    let i: u64 = 0
+                    while i < slots.len() && i < local.len() {
+                        merge_slot(mut slots[i], local[i].clone())?
+                        i += 1
+                    }
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        let dummy: Vec<Value> = []
+        let empty_right: Vec<Value> = []
+        let out_row = finish_select_aggs(selects, env, dummy, empty_right, slots)?
+        let header: Vec<str> = []
+        for it in selects { header.push(it.alias.clone()) }
+        return .Some(rows_to_csv(header, [out_row]))
+    }
+    let _ = acc_slots
+    let _ = nthreads
+    .None
+}
+
+priv fn try_fast_scan_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, path: str, size: u64, f: Filter, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let schema = env.left.clone()
+    let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
+    if q.order_by.len() == 1 && q.limit is .Some(lim) {
+        let oc = col_index_of(q.order_by[0].expr, env) ?? return .None
+        if !(schema.types[oc] is .Int) { return .None }
+        if is_single_col(selects, env) is .None { return .None }
+        let desc = q.order_by[0].desc
+        let best: Vec<i64> = []
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_topn(path, r.0, r.1, schema, f, oc, lim, desc)
+        })
+        for p in parts {
+            match p {
+                .Ok(v) => merge_topn(mut best, v, lim, desc)
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        return .Some(emit_i64_csv(selects[0].alias, best))
+    }
+    if q.order_by.len() == 1 && q.limit is .None {
+        let oc = col_index_of(q.order_by[0].expr, env) ?? return .None
+        let sc = is_single_col(selects, env) ?? return .None
+        if sc != oc || !(schema.types[oc] is .Int) { return .None }
+        let keys: Vec<i64> = []
+        let nnull: u64 = 0
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_collect_i64_sort(path, r.0, r.1, schema, f, oc)
+        })
+        for p in parts {
+            match p {
+                .Ok(v) => { for x in v.0 { keys.push(x) }; nnull += v.1 }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        radix_sort_i64(mut keys)
+        if q.order_by[0].desc { reverse_i64(mut keys) }
+        return .Some(emit_i64_csv_nulls(selects[0].alias, keys, nnull))
+    }
+    if q.order_by.len() == 0 && is_count_all(selects) {
+        if f.kind is .All {
+            let n = count_path(path, schema.body_start, nthreads)?
+            return .Some(emit_count_csv(selects[0].alias, n))
+        }
+        let n: u64 = 0
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_filter_count(path, r.0, r.1, schema, f)
+        })
+        for p in parts {
+            match p {
+                .Ok(v) => { n += v }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        return .Some(emit_count_csv(selects[0].alias, n))
+    }
+    if q.order_by.len() == 0 && two_int_cols(selects, env) is .Some(pair) {
+        let a: Vec<i64> = []
+        let b: Vec<i64> = []
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_collect_pair(path, r.0, r.1, schema, f, pair.0, pair.1)
+        })
+        for p in parts {
+            match p {
+                .Ok(ab) => {
+                    for x in ab.0 { a.push(x) }
+                    for y in ab.1 { b.push(y) }
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        return .Some(emit_i64_pair_csv(selects[0].alias, selects[1].alias, a, b))
+    }
+    .None
+}
+
+priv fn try_fast_agg_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, path: str, size: u64, f: Filter, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let schema = env.left.clone()
+    let kinds = plan_aggs(selects, q.having, env)?
+    let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
+    let slots = empty_slots(kinds)
+    let parts = std.tasks.par_map(ranges, { r =>
+        path_agg(path, r.0, r.1, schema, f, kinds)
+    })
+    for p in parts {
+        match p {
+            .Ok(local) => {
+                let i: u64 = 0
+                while i < slots.len() && i < local.len() {
+                    merge_slot(mut slots[i], local[i].clone())?
+                    i += 1
+                }
+            }
+            .Err(e) => fail err(e.msg.clone())
+        }
+    }
+    let dummy: Vec<Value> = []
+    let empty_right: Vec<Value> = []
+    let out_row = finish_select_aggs(selects, env, dummy, empty_right, slots)?
+    let header: Vec<str> = []
+    for it in selects { header.push(it.alias.clone()) }
+    .Some(rows_to_csv(header, [out_row]))
+}
+
+priv fn try_fast_group_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, path: str, size: u64, f: Filter, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let g = one_group_col(q, env) ?? return .None
+    let schema = env.left.clone()
+    let kinds = plan_aggs(selects, q.having, env)?
+    let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
+    if g.1 is .Int {
+        let groups: Map<i64, GRow> = Map.new()
+        let null_acc = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
+        let has_null = false
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_group_i64(path, r.0, r.1, schema, f, g.0, kinds)
+        })
+        for p in parts {
+            match p {
+                .Ok(local) => {
+                    merge_groups_i64(mut groups, local.0)?
+                    if local.1 is .Some(ng) {
+                        has_null = true
+                        let i: u64 = 0
+                        while i < null_acc.slots.len() && i < ng.slots.len() {
+                            merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
+                            i += 1
+                        }
+                    }
+                }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        let rows: Vec<GRow> = []
+        for gval in groups.values() { rows.push(gval.clone()) }
+        if has_null { rows.push(null_acc) }
+        return .Some(finish_group_map(q, selects, env, rows)?)
+    }
+    if g.1 is .Str {
+        let groups: Map<str, GRow> = Map.new()
+        let parts = std.tasks.par_map(ranges, { r =>
+            path_group_str(path, r.0, r.1, schema, f, g.0, kinds)
+        })
+        for p in parts {
+            match p {
+                .Ok(local) => merge_groups_str(mut groups, local)?
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+        let rows: Vec<GRow> = []
+        for gval in groups.values() { rows.push(gval.clone()) }
+        return .Some(finish_group_map(q, selects, env, rows)?)
+    }
+    .None
+}
+
+pub fn exec_files(q: Query, left_alias: str, lefts: Vec<str>, rights: Vec<str>, threads: u64, explicit: Map<str, ColType>, infer_rows: u64, has_header: bool) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if lefts.len() == 0 { fail err("no input files") }
+    let probe = try {
+        read_prefix(lefts[0], PREFIX_BYTES)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail err("io reading ${p}")
+    }
+    let left_schema = infer_schema(probe.view_of(), has_header, infer_rows, explicit)?
+    let right_schema: Option<Schema> = .None
+    let right_alias = ""
+    if rights.len() > 0 {
+        let rp = try {
+            read_prefix(rights[0], PREFIX_BYTES)?
+        } catch {
+            std.sys.IoError { path: p, .. } => fail err("io reading ${p}")
+        }
+        right_schema = .Some(infer_schema(rp.view_of(), has_header, infer_rows, explicit)?)
+        if q.join is .Some(j) {
+            right_alias = j.table.alias.clone()
+        }
+    }
+    let env = BindEnv {
+        left_alias: left_alias.clone(),
+        left: left_schema.clone(),
+        right_alias: right_alias.clone(),
+        right: right_schema.clone(),
+    }
+    let selects = expand_selects(q, env)?
+    let nthreads = if threads == 0 { std.tasks.Tasks.width() } else { threads }
+    if nthreads < 1 { nthreads = 1 }
+    if try_fast_paths(q, selects, env, lefts, rights, nthreads)? is .Some(s) {
+        return s
+    }
+    let left_bytes = try {
+        std.sys.Fs.read(lefts[0])?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail err("io reading ${p}")
+    }
+    let right_opt: Option<(str, [u8])> = .None
+    let right_owned: Vec<u8> = []
+    if rights.len() > 0 {
+        right_owned = try {
+            std.sys.Fs.read(rights[0])?
+        } catch {
+            std.sys.IoError { path: p, .. } => fail err("io reading ${p}")
+        }
+        right_opt = .Some((right_alias.clone(), right_owned.view_of()))
+    }
+    exec_buffers(q, left_alias, left_bytes.view_of(), right_opt, threads, explicit, infer_rows, has_header)?
+}

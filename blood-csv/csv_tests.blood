@@ -166,3 +166,30 @@ test "type inference int float string date" {
     assert schema.types[2] is .Str
     assert schema.types[3] is .Date
 }
+
+test "unquoted newline count matches parse_record" {
+    let src = std.bytes.of_str("h\n\"a\nb\",1\nc,2\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let parsed = record_starts(buf, true)?
+    assert count_records_range(buf, schema.body_start, buf.len()) == parsed.len()
+}
+
+test "last_record_end stops before a partial quoted record" {
+    let complete = std.bytes.of_str("1,a\n2,b\n")
+    assert last_record_end(complete.view_of()) == complete.len()
+    let partial = std.bytes.of_str("1,a\n2,\"no")
+    assert last_record_end(partial.view_of()) == 4
+}
+
+test "quote-aware chunk ranges cover every row" {
+    let src = std.bytes.of_str("h\n1\n2\n3\n4\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let ranges = chunk_ranges(buf, schema.body_start, 3)?
+    let n: u64 = 0
+    for r in ranges {
+        n += count_records_range(buf, r.0, r.1)
+    }
+    assert n == 4
+}

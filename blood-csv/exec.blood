@@ -635,7 +635,7 @@ pub fn rows_to_csv(header: Vec<str>, rows: Vec<Vec<Value>>) -> str {
     std.text.from_utf8_lossy(b.view_of())
 }
 
-priv fn keys_to_row(group_by: Vec<Expr>, env: BindEnv, keys: Vec<Value>) -> Vec<Value> {
+pub fn keys_to_row(group_by: Vec<Expr>, env: BindEnv, keys: Vec<Value>) -> Vec<Value> {
     let n = env.left.types.len()
     let row = Vec.filled(n, Value.Null)
     let i: u64 = 0
@@ -658,20 +658,26 @@ priv fn keys_to_row(group_by: Vec<Expr>, env: BindEnv, keys: Vec<Value>) -> Vec<
     row
 }
 
-priv fn fast_count_csv(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8]) -> Option<str> {
+priv fn fast_count_csv(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], nthreads: u64) -> Option<str> needs { std.tasks.Tasks } {
     if q.where_e is .Some(_) { return .None }
     if q.group_by.len() > 0 { return .None }
     if q.join is .Some(_) { return .None }
     if selects.len() != 1 { return .None }
     if !(selects[0].expr is .CountAll) { return .None }
     let n = try {
-        count_data_rows(buf, env.left.body_start)?
+        if nthreads <= 1 {
+            count_data_rows(buf, env.left.body_start)?
+        } else {
+            let ranges = chunk_ranges(buf, env.left.body_start, nthreads)?
+            let parts = std.tasks.par_map(ranges, { r => count_records_range(buf, r.0, r.1) })
+            let t: u64 = 0
+            for p in parts { t += p }
+            t
+        }
     } catch {
         Error { .. } => return .None
     }
-    let header = selects[0].alias.clone()
-    let s = "${header}\n${n}\n"
-    .Some(s)
+    .Some(emit_count_csv(selects[0].alias, n))
 }
 
 pub fn exec_buffers(q: Query, left_alias: str, left_buf: [u8], right: Option<(str, [u8])>, threads: u64, explicit: Map<str, ColType>, infer_rows: u64, has_header: bool) -> str needs { std.tasks.Tasks } fails { Error } {
@@ -712,12 +718,15 @@ pub fn exec_buffers(q: Query, left_alias: str, left_buf: [u8], right: Option<(st
     let mask = needed_mask(env, sel_e, extra)
     let nthreads = if threads == 0 { std.tasks.Tasks.width() } else { threads }
     if nthreads < 1 { nthreads = 1 }
+    if try_fast_buf(q, selects, env, left_buf, right_buf, has_right, nthreads)? is .Some(s) {
+        return s
+    }
     if has_right {
         return exec_join(q, selects, env, left_buf, right_buf, mask.0, mask.1, has_header, has_agg)?
     }
     if has_agg {
         if !has_right {
-            if fast_count_csv(q, selects, env, left_buf) is .Some(s) { return s }
+            if fast_count_csv(q, selects, env, left_buf, nthreads) is .Some(s) { return s }
         }
         return exec_agg(q, selects, env, left_buf, mask.0, nthreads, has_header)?
     }
@@ -914,7 +923,7 @@ priv fn finish_scan(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows:
     rows_to_csv(header, out)
 }
 
-priv fn finish_rows(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows: Vec<Vec<Value>>) -> str fails { Error } {
+pub fn finish_rows(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows: Vec<Vec<Value>>) -> str fails { Error } {
     let out = if q.order_by.len() > 0 {
         sort_proj(q, selects, env, move rows)?
     } else {
@@ -985,20 +994,57 @@ priv fn cmp_order_proj(ords: Vec<Order>, selects: Vec<SelectItem>, env: BindEnv,
 priv fn sort_rows(q: Query, env: BindEnv, move rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> fails { Error } {
     let ords = q.order_by.clone()
     let n = rows.len()
-    let idx: Vec<u64> = []
+    if n <= 1 { return rows }
+    let empty: Vec<Value> = []
+    let keys: Vec<Vec<Value>> = []
     let i: u64 = 0
+    while i < n {
+        let k: Vec<Value> = []
+        for o in ords {
+            k.push(eval_bound(o.expr, env, rows[i], empty)?)
+        }
+        keys.push(k)
+        i += 1
+    }
+    let idx: Vec<u64> = []
+    i = 0
     while i < n {
         idx.push(i)
         i += 1
     }
     idx.sort_by({ (ia: u64, ib: u64) -> std.Ordering =>
-        cmp_order(ords, env, rows[ia].clone(), rows[ib].clone())?
-    })?
+        cmp_key_vecs(ords, keys[ia], keys[ib])
+    })
     let out: Vec<Vec<Value>> = []
     for k in idx {
         out.push(rows[k].clone())
     }
     out
+}
+
+priv fn cmp_key_vecs(ords: Vec<Order>, a: Vec<Value>, b: Vec<Value>) -> std.Ordering {
+    let i: u64 = 0
+    while i < ords.len() && i < a.len() && i < b.len() {
+        let va = a[i].clone()
+        let vb = b[i].clone()
+        if va is .Null && vb is .Null {
+            i += 1
+            continue
+        }
+        if va is .Null { return .Greater }
+        if vb is .Null { return .Less }
+        let c = cmp_value(va, vb)
+        if c is .Equal {
+            i += 1
+            continue
+        }
+        if ords[i].desc {
+            if c is .Less { return .Greater }
+            return .Less
+        }
+        return c
+    }
+    .Equal
 }
 
 priv fn cmp_order(ords: Vec<Order>, env: BindEnv, a: Vec<Value>, b: Vec<Value>) -> std.Ordering fails { Error } {
@@ -1088,7 +1134,7 @@ priv fn exec_agg(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], ne
     finish_rows(q, selects, env, move rows)?
 }
 
-priv fn pred_having(h: Expr, selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> bool fails { Error } {
+pub fn pred_having(h: Expr, selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> bool fails { Error } {
     let t = pred_bound(rewrite_aggs(h, slots)?, env, keys, right)?
     t is .Some(true)
 }
@@ -1124,7 +1170,7 @@ priv fn pick_kind(slots: Vec<AggSlot>, k: AggKind) -> AggSlot fails { Error } {
     fail err("sql: missing aggregate for HAVING")
 }
 
-priv fn finish_select_aggs(selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> Vec<Value> fails { Error } {
+pub fn finish_select_aggs(selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> Vec<Value> fails { Error } {
     let out: Vec<Value> = []
     for it in selects {
         if expr_is_agg(it.expr) {

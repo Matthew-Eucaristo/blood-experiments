@@ -41,10 +41,10 @@ Tiers are analogous job sizes (small / medium / large), not identical inputs. Ca
 
 | Workload | blood-ffmpeg vs FFmpeg 6.1.1 | blood-jq vs jq 1.7 | blood-grep vs GNU grep 3.11 | blood-grep vs ripgrep 16.0.0 | blood-csv vs DuckDB 2.0.1 |
 |---|---:|---:|---:|---:|---:|
-| Startup | 72.45×† | 3.68× | 1.12× | 1.89× | 21.73×§ |
-| Light | 12.20×‡ | 1.71× | 1.06× | 1.75× | 5.31× |
-| Medium | 1.22×‡ | 0.21× | 0.36× | 0.20× | 0.85× |
-| Heavy | 0.72×‡ | 0.23× | 0.40× | 0.23× | 0.66× |
+| Startup | 72.45×† | 3.68× | 1.12× | 1.89× | 30.82×§ |
+| Light | 12.20×‡ | 1.71× | 1.06× | 1.75× | 7.96× |
+| Medium | 1.22×‡ | 0.21× | 0.36× | 0.20× | 1.21× |
+| Heavy | 0.72×‡ | 0.23× | 0.40× | 0.23× | 0.79× |
 | Directory (3,000 files) | — | — | 0.56× | 0.51× | — |
 | Linux subset (486.6 MiB) | — | — | 0.46× | 0.14× | — |
 
@@ -52,7 +52,7 @@ Tiers are analogous job sizes (small / medium / large), not identical inputs. Ca
 
 ‡ Geometric mean **without probe operations and without `channel_mix_51_stereo`** (28 ops per tier). Including probes, still excluding 5.1: light 17.08×, medium 2.03×, heavy 0.98×.
 
-§ `blood-csv --version` vs DuckDB `SELECT 1` (1.46 ms vs 31.78 ms). Light csv is a 30-query geomean still dominated by that start cost. Medium/heavy are the scan comparison. DuckDB CSV scan, not DuckDB-on-Parquet.
+§ `blood-csv --version` vs DuckDB `SELECT 1` (1.02 ms vs 31.33 ms). Light csv is a 30-query geomean still dominated by that start cost and is **not** the headline. Medium/heavy are the scan comparison. DuckDB CSV scan, not DuckDB-on-Parquet.
 
 ![Headline geometric-mean speedup across Blood CLI experiments](charts/overview.png)
 
@@ -67,7 +67,7 @@ Correctness on the implemented subset, from the same campaigns:
 | blood-redis | 32 / 32 Blood unit tests; 13 / 13 socket tests, including a differential pass against Redis 8.12.2 and 400 randomized command sequences. |
 | blood-raytracer | 13 / 13 Blood unit tests; 5 / 5 tiny images bit-exact vs C++, Rust, Go (and Python on three-spheres); ray counts agreed; 1-thread and 4-thread pixels matched. |
 | blood-chess | 29 / 29 Blood unit tests; wiki perft (startpos d6 = 119,060,324; Kiwipete d5 = 193,690,690) exact; 19 special-rule EPDs vs Stockfish 19; C++/Rust perft and search (20×d11) node counts identical; 0 divide mismatches; Hash/TT persist+clear; 0 illegal moves in 840 match games at 5+0.05. |
-| blood-csv | 26 / 26 Blood unit tests; 1000 / 1000 randomized queries vs DuckDB 2.0.1 (rel 1e-6 / abs 1e-9 floats); every bench query shape; threads=1 matched parallel; chunk splits at every offset of a quoted-newline file. |
+| blood-csv | 29 / 29 Blood unit tests; 200 random queries vs DuckDB 2.0.1 (rel 1e-6 / abs 1e-9 floats); every published query on the actual bench files at 1 and 4 threads; larger-than-chunk diffs (joins, HAVING, multi-column GROUP BY, NULL order, LIKE, dates, quoted newlines); Polars streaming and Miller sanity on timed COUNT/SUM/filter. |
 
 The CLI chart is rebuilt from the committed JSON by `python3 scripts/overview_chart.py`. It does not launch hyperfine. blood-http and blood-redis are not on that chart: they are throughput comparisons, not CLI wall-time geomeans, and they do not share a chart with each other either. blood-raytracer is also off that chart: it is a same-algorithm language bake-off, not a rewrite of FFmpeg/jq/grep. blood-chess is off that chart too: perft wall time versus same-algorithm ports is a different metric from CLI geomeans, HTTP req/s, Redis ops/s, and raytracer render time. blood-csv **is** on the CLI chart: it is whole-process wall time versus DuckDB's CSV scan.
 

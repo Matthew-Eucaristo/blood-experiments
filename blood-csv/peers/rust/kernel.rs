@@ -2,6 +2,10 @@
 //! Usage: bcsv-kernel count FILE
 //!        bcsv-kernel sum FILE COLINDEX
 //!        bcsv-kernel groupsum FILE GROUPCOL SUMCOL
+//!
+//! Quote handling matches the C++ kernel at record/field boundaries (`"`, `""`,
+//! quoted newlines). Interior `""` is left as two bytes in the field slice
+//! (C++ unescapes to one `"`). Numeric bench files have no quoted fields.
 
 use std::collections::HashMap;
 use std::env;
