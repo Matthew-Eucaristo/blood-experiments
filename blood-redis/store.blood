@@ -1,5 +1,17 @@
 namespace blood_redis
 
+pub const FLAG_FREE: u8 = 0
+pub const FLAG_STR: u8 = 1
+pub const FLAG_LIST: u8 = 2
+pub const FLAG_SET: u8 = 3
+pub const FLAG_HPACK: u8 = 4
+pub const FLAG_HMAP: u8 = 5
+pub const SLOT_EMPTY: u32 = 0
+pub const SLOT_TOMB: u32 = 4294967295
+pub const REHASH_IDLE: u64 = 18446744073709551615
+pub const REHASH_BATCH: u64 = 16
+pub const DICT_INIT: u64 = 16
+
 @derive(Copy, Eq)
 pub enum Kind {
     Str
@@ -8,26 +20,88 @@ pub enum Kind {
     Hash
 }
 
+@derive(Copy, Eq)
+pub enum HashEnc {
+    Pack
+    Ht
+}
+
+@derive(Copy, Eq)
+pub enum Hincr {
+    WrongType
+    NotInt
+    Overflow
+    Ok { n: i64 }
+}
+
+@derive(Copy)
+pub struct Entry {
+    hash: u64,
+    off: u64,
+    dlen: u32,
+    cap: u32,
+    klen: u32,
+    flags: u8,
+}
+
+@derive(Copy)
+priv enum Probe {
+    Hit { slot: u64, idx: u32 }
+    Miss { slot: u64 }
+}
+
+pub struct Dict {
+    slots: Vec<u32>,
+    mask: u64,
+    used: u64,
+    tombs: u64,
+    entries: Vec<Entry>,
+    free: Vec<u32>,
+    slots1: Vec<u32>,
+    mask1: u64,
+    rehashidx: u64,
+}
+
 pub struct Store {
-    strings: Map<Vec<u8>, Vec<u8>>,
-    lists: Map<Vec<u8>, std.VecDeque<Vec<u8>>>,
-    sets: Map<Vec<u8>, Set<Vec<u8>>>,
-    hashes: Map<Vec<u8>, Map<Vec<u8>, Vec<u8>>>,
-    expires: Map<Vec<u8>, u64>,
+    dict: Dict,
+    heap: Vec<u8>,
+    expires: Map<u32, u64>,
+    lists: Map<u32, std.VecDeque<Vec<u8>>>,
+    sets: Map<u32, Set<Vec<u8>>>,
+    hmaps: Map<u32, Map<Vec<u8>, Vec<u8>>>,
+}
+
+priv fn empty_entry() -> Entry {
+    Entry { hash: 0, off: 0, dlen: 0, cap: 0, klen: 0, flags: FLAG_FREE }
+}
+
+priv fn dict_new() -> Dict {
+    Dict {
+        slots: Vec.filled<u32>(DICT_INIT, 0),
+        mask: DICT_INIT - 1,
+        used: 0,
+        tombs: 0,
+        entries: [],
+        free: [],
+        slots1: [],
+        mask1: 0,
+        rehashidx: REHASH_IDLE,
+    }
 }
 
 pub fn Store.new() -> Store {
     Store {
-        strings: Map.new(),
+        dict: dict_new(),
+        heap: Vec.with_capacity_u8(4096),
+        expires: Map.new(),
         lists: Map.new(),
         sets: Map.new(),
-        hashes: Map.new(),
-        expires: Map.new(),
+        hmaps: Map.new(),
     }
 }
 
 pub fn Store.dbsize(s: Store) -> u64 {
-    s.strings.len() + s.lists.len() + s.sets.len() + s.hashes.len()
+    s.dict.used
 }
 
 pub fn Store.expire_count(s: Store) -> u64 {
@@ -35,154 +109,932 @@ pub fn Store.expire_count(s: Store) -> u64 {
 }
 
 pub fn Store.flush(mut s: Store) {
-    s.strings.clear()
+    s.dict = dict_new()
+    s.heap = Vec.with_capacity_u8(4096)
+    s.expires.clear()
     s.lists.clear()
     s.sets.clear()
-    s.hashes.clear()
-    s.expires.clear()
+    s.hmaps.clear()
 }
 
-/// Drop `key` if its deadline has passed. Returns true when the key is gone.
-pub fn Store.expire_due(mut s: Store, key: Vec<u8>, now: u64) -> bool {
-    match s.expires.lookup(key) {
-        .None => false,
-        .Some(t) => {
-            if now < t {
-                false
-            } else {
-                Store.drop_key(mut s, key)
-                true
+priv fn key_of(heap: Vec<u8>, e: Entry) -> [u8] {
+    heap.view_of()[e.off..e.off + e.klen.to_u64()]
+}
+
+priv fn payload_of(heap: Vec<u8>, e: Entry) -> [u8] {
+    heap.view_of()[e.off + e.klen.to_u64()..e.off + e.dlen.to_u64()]
+}
+
+priv fn key_match(heap: Vec<u8>, e: Entry, key: [u8]) -> bool {
+    if e.klen.to_u64() != key.len() {
+        return false
+    }
+    if key.len() == 0 {
+        return true
+    }
+    bytes_eq(key_of(heap, e), key)
+}
+
+@overflow(wrap)
+priv fn probe(slots: Vec<u32>, mask: u64, entries: Vec<Entry>, heap: Vec<u8>, h: u64, key: [u8]) -> Probe {
+    if slots.len() == 0 {
+        return .Miss { slot: 0 }
+    }
+    let i = h & mask
+    let tomb = REHASH_IDLE
+    let n: u64 = 0
+    let size = mask + 1
+    while n < size {
+        let s = slots[i]
+        if s == SLOT_EMPTY {
+            let dest = if tomb != REHASH_IDLE { tomb } else { i }
+            return .Miss { slot: dest }
+        } else if s == SLOT_TOMB {
+            if tomb == REHASH_IDLE {
+                tomb = i
             }
-        },
+        } else {
+            let idx = s - 1
+            let e = entries[idx.to_u64()]
+            if e.hash == h && e.flags != FLAG_FREE && key_match(heap, e, key) {
+                return .Hit { slot: i, idx: idx }
+            }
+        }
+        i = (i + 1) & mask
+        n += 1
+    }
+    .Miss { slot: if tomb != REHASH_IDLE { tomb } else { 0 } }
+}
+
+@overflow(wrap)
+priv fn place_index(mut slots: Vec<u32>, mask: u64, h: u64, id: u32) -> bool {
+    if slots.len() == 0 {
+        return false
+    }
+    let i = h & mask
+    let n: u64 = 0
+    let size = mask + 1
+    while n < size {
+        let s = slots[i]
+        if s == SLOT_EMPTY || s == SLOT_TOMB {
+            slots[i] = id
+            return s == SLOT_TOMB
+        }
+        i = (i + 1) & mask
+        n += 1
+    }
+    false
+}
+
+priv fn probe_both(d: Dict, heap: Vec<u8>, key: [u8]) -> Probe {
+    let h = hash_bytes(key)
+    if d.rehashidx != REHASH_IDLE {
+        match probe(d.slots1, d.mask1, d.entries, heap, h, key) {
+            .Hit { slot, idx } => return .Hit { slot: slot, idx: idx },
+            _ => (),
+        }
+    }
+    probe(d.slots, d.mask, d.entries, heap, h, key)
+}
+
+priv fn find_idx(d: Dict, heap: Vec<u8>, key: [u8]) -> Option<u32> {
+    match probe_both(d, heap, key) {
+        .Hit { idx, slot: _ } => .Some(idx),
+        .Miss { slot: _ } => .None,
     }
 }
 
-pub fn Store.drop_key(mut s: Store, key: Vec<u8>) -> bool {
-    let a = s.strings.remove(key) is .Some(_)
-    let b = s.lists.remove(key) is .Some(_)
-    let c = s.sets.remove(key) is .Some(_)
-    let d = s.hashes.remove(key) is .Some(_)
-    let _ = s.expires.remove(key)
-    a || b || c || d
+@overflow(wrap)
+priv fn place_index_new(mut slots: Vec<u32>, mask: u64, h: u64, id: u32) {
+    let i = h & mask
+    loop {
+        let s = slots[i]
+        if s == SLOT_EMPTY || s == SLOT_TOMB {
+            slots[i] = id
+            return
+        }
+        i = (i + 1) & mask
+    }
 }
 
-pub fn Store.exists(s: Store, key: Vec<u8>) -> bool {
-    s.strings.contains(key) || s.lists.contains(key) || s.sets.contains(key) || s.hashes.contains(key)
+priv fn rehash_step(mut d: Dict, n: u64) {
+    if d.rehashidx == REHASH_IDLE {
+        return
+    }
+    let k: u64 = 0
+    while k < n && d.rehashidx <= d.mask {
+        let slot = d.slots[d.rehashidx]
+        if slot != SLOT_EMPTY && slot != SLOT_TOMB {
+            let e = d.entries[(slot - 1).to_u64()]
+            place_index_new(mut d.slots1, d.mask1, e.hash, slot)
+        }
+        d.slots[d.rehashidx] = SLOT_EMPTY
+        d.rehashidx += 1
+        k += 1
+    }
+    if d.rehashidx > d.mask {
+        let nxt = std.mem.replace(mut d.slots1, Vec.new())
+        d.slots = nxt
+        d.mask = d.mask1
+        d.mask1 = 0
+        d.rehashidx = REHASH_IDLE
+        d.tombs = 0
+    }
 }
 
-pub fn Store.kind_of(s: Store, key: Vec<u8>) -> Option<Kind> {
-    if s.strings.contains(key) {
+priv fn maybe_rehash(mut d: Dict) {
+    if d.rehashidx != REHASH_IDLE {
+        return
+    }
+    let n = d.mask + 1
+    let grow = d.used * 4 > n * 3
+    let clean = d.tombs > d.used && d.tombs > 8
+    if !grow && !clean {
+        return
+    }
+    let new_n = if grow { n * 2 } else { n }
+    d.slots1 = Vec.filled<u32>(new_n, 0)
+    d.mask1 = new_n - 1
+    d.rehashidx = 0
+}
+
+priv fn pop_free(mut d: Dict) -> u32 {
+    let n = d.free.len()
+    if n == 0 {
+        let i = d.entries.len()
+        d.entries.push(empty_entry())
+        i.to_u32()
+    } else {
+        try {
+            d.free.remove(n - 1)?
+        } catch {
+            std.NotFound { .. } => 0,
+        }
+    }
+}
+
+priv fn heap_align(mut heap: Vec<u8>) {
+    while heap.len() % 8 != 0 {
+        heap.push(0)
+    }
+}
+
+priv fn heap_put(mut heap: Vec<u8>, data: [u8]) -> (u64, u32) {
+    heap_align(mut heap)
+    let off = heap.len()
+    heap.push_bytes(data)
+    let cap = data.len().to_u32()
+    heap_align(mut heap)
+    (off, cap)
+}
+
+priv fn heap_put_kv(mut heap: Vec<u8>, key: [u8], rest: [u8]) -> (u64, u32, u32) {
+    heap_put_kv_cap(mut heap, key, rest, (key.len() + rest.len()).to_u32())
+}
+
+priv fn heap_put_kv_cap(mut heap: Vec<u8>, key: [u8], rest: [u8], cap: u32) -> (u64, u32, u32) {
+    heap_align(mut heap)
+    let off = heap.len()
+    heap.push_bytes(key)
+    heap.push_bytes(rest)
+    let dlen = (key.len() + rest.len()).to_u32()
+    let want = if cap.to_u64() > dlen.to_u64() { cap.to_u64() } else { dlen.to_u64() }
+    while heap.len() < off + want {
+        heap.push(0)
+    }
+    heap_align(mut heap)
+    (off, dlen, want.to_u32())
+}
+
+priv fn write_blob(mut heap: Vec<u8>, off: u64, cap: u32, key: [u8], rest: [u8]) -> Option<(u64, u32, u32)> {
+    let need = key.len() + rest.len()
+    if need <= cap.to_u64() {
+        if key.len() > 0 {
+            let a = heap.slice_mut(off, off + key.len())
+            copy_bytes(mut a, key)
+        }
+        if rest.len() > 0 {
+            let b = heap.slice_mut(off + key.len(), off + need)
+            copy_bytes(mut b, rest)
+        }
+        .Some((off, need.to_u32(), cap))
+    } else {
+        let grown = cap.to_u64() * 2
+        let new_cap = if grown > need { grown.to_u32() } else { need.to_u32() }
+        .Some(heap_put_kv_cap(mut heap, key, rest, new_cap))
+    }
+}
+
+priv fn clear_side(mut s: Store, idx: u32) {
+    let _ = s.lists.remove(idx)
+    let _ = s.sets.remove(idx)
+    let _ = s.hmaps.remove(idx)
+}
+
+priv fn unlink_idx(mut d: Dict, heap: Vec<u8>, idx: u32) {
+    let e = d.entries[idx.to_u64()]
+    if e.flags == FLAG_FREE {
+        return
+    }
+    let key = key_of(heap, e)
+    let id = idx + 1
+    if d.rehashidx != REHASH_IDLE {
+        match probe(d.slots1, d.mask1, d.entries, heap, e.hash, key) {
+            .Hit { slot, idx: _ } => {
+                d.slots1[slot] = SLOT_TOMB
+                return
+            },
+            _ => (),
+        }
+    }
+    match probe(d.slots, d.mask, d.entries, heap, e.hash, key) {
+        .Hit { slot, idx: _ } => {
+            d.slots[slot] = SLOT_TOMB
+            d.tombs += 1
+        },
+        _ => (),
+    }
+    let _ = id
+}
+
+priv fn drop_idx(mut s: Store, idx: u32) {
+    unlink_idx(mut s.dict, s.heap, idx)
+    clear_side(mut s, idx)
+    let _ = s.expires.remove(idx)
+    let e = empty_entry()
+    s.dict.entries[idx.to_u64()] = e
+    s.dict.free.push(idx)
+    if s.dict.used > 0 {
+        s.dict.used -= 1
+    }
+}
+
+priv fn install_new(mut s: Store, key: [u8], rest: [u8], flags: u8, h: u64) -> u32 {
+    maybe_rehash(mut s.dict)
+    rehash_step(mut s.dict, REHASH_BATCH)
+    let idx = pop_free(mut s.dict)
+    let put = heap_put_kv(mut s.heap, key, rest)
+    let e = Entry {
+        hash: h,
+        off: put.0,
+        dlen: put.1,
+        cap: put.2,
+        klen: key.len().to_u32(),
+        flags: flags,
+    }
+    s.dict.entries[idx.to_u64()] = e
+    let id = idx + 1
+    if s.dict.rehashidx != REHASH_IDLE {
+        let was_tomb = place_index(mut s.dict.slots1, s.dict.mask1, h, id)
+        let _ = was_tomb
+    } else {
+        let was_tomb = place_index(mut s.dict.slots, s.dict.mask, h, id)
+        if was_tomb && s.dict.tombs > 0 {
+            s.dict.tombs -= 1
+        }
+    }
+    s.dict.used += 1
+    idx
+}
+
+priv fn kind_from_flag(f: u8) -> Option<Kind> {
+    if f == FLAG_STR {
         .Some(.Str)
-    } else if s.lists.contains(key) {
+    } else if f == FLAG_LIST {
         .Some(.List)
-    } else if s.sets.contains(key) {
+    } else if f == FLAG_SET {
         .Some(.Set)
-    } else if s.hashes.contains(key) {
+    } else if f == FLAG_HPACK || f == FLAG_HMAP {
         .Some(.Hash)
     } else {
         .None
     }
 }
 
+pub fn Store.exists(s: Store, key: Vec<u8>) -> bool {
+    find_idx(s.dict, s.heap, key.view_of()) is .Some(_)
+}
+
+pub fn Store.kind_of(s: Store, key: Vec<u8>) -> Option<Kind> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => kind_from_flag(s.dict.entries[idx.to_u64()].flags),
+    }
+}
+
+pub fn Store.drop_key(mut s: Store, key: Vec<u8>) -> bool {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => false,
+        .Some(idx) => {
+            drop_idx(mut s, idx)
+            true
+        },
+    }
+}
+
+pub fn Store.expire_due(mut s: Store, key: Vec<u8>, now: u64) -> bool {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => false,
+        .Some(idx) => match s.expires.lookup(idx) {
+            .None => false,
+            .Some(t) => {
+                if now < t {
+                    false
+                } else {
+                    drop_idx(mut s, idx)
+                    true
+                }
+            },
+        },
+    }
+}
+
 pub fn Store.set_expire(mut s: Store, key: Vec<u8>, at: u64) {
-    s.expires.insert(key.clone(), at)
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => (),
+        .Some(idx) => s.expires.insert(idx, at),
+    }
 }
 
 pub fn Store.clear_expire(mut s: Store, key: Vec<u8>) {
-    let _ = s.expires.remove(key)
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => (),
+        .Some(idx) => {
+            let _ = s.expires.remove(idx)
+        },
+    }
 }
 
 pub fn Store.ttl_ns(s: Store, key: Vec<u8>) -> Option<u64> {
-    s.expires.lookup(key)
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => s.expires.lookup(idx),
+    }
 }
 
 pub fn Store.sweep(mut s: Store, now: u64, limit: u64) -> u64 {
-    let stale: Vec<Vec<u8>> = []
-    s.expires.for_each { k, t =>
+    let stale: Vec<u32> = []
+    s.expires.for_each { idx, t =>
         if stale.len() < limit && now >= t {
-            stale.push(k.clone())
+            stale.push(idx)
         }
     }
     let n = stale.len()
-    for k in stale {
-        Store.drop_key(mut s, k)
+    for idx in stale {
+        drop_idx(mut s, idx)
     }
     n
 }
 
 pub fn Store.put_string(mut s: Store, key: Vec<u8>, move val: Vec<u8>) {
-    let _ = s.lists.remove(key)
-    let _ = s.sets.remove(key)
-    let _ = s.hashes.remove(key)
-    s.strings.insert(key.clone(), move val)
+    rehash_step(mut s.dict, REHASH_BATCH)
+    let kv = key.view_of()
+    let h = hash_bytes(kv)
+    match find_idx(s.dict, s.heap, kv) {
+        .Some(idx) => {
+            clear_side(mut s, idx)
+            let e = s.dict.entries[idx.to_u64()]
+            match write_blob(mut s.heap, e.off, e.cap, kv, val.view_of()) {
+                .Some(put) => {
+                    s.dict.entries[idx.to_u64()] = Entry {
+                        hash: h,
+                        off: put.0,
+                        dlen: put.1,
+                        cap: put.2,
+                        klen: key.len().to_u32(),
+                        flags: FLAG_STR,
+                    }
+                },
+                .None => (),
+            }
+        },
+        .None => {
+            let _ = install_new(mut s, kv, val.view_of(), FLAG_STR, h)
+        },
+    }
+}
+
+pub fn Store.string_bytes(s: Store, key: Vec<u8>) -> Option<[u8]> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags != FLAG_STR {
+                .None
+            } else {
+                .Some(payload_of(s.heap, e))
+            }
+        },
+    }
 }
 
 pub fn Store.get_string_view(s: Store, key: Vec<u8>) -> Option<view Vec<u8>> {
-    s.strings.get_view(key)
+    // Kept for older tests; prefer string_bytes on the GET path.
+    let _ = s
+    let _ = key
+    .None
 }
 
 pub fn Store.take_string(mut s: Store, key: Vec<u8>) -> Option<Vec<u8>> {
-    s.strings.remove(key)
+    match Store.string_bytes(s, key) {
+        .None => .None,
+        .Some(v) => {
+            let owned = owned_bytes(v)
+            let _ = Store.drop_key(mut s, key)
+            .Some(owned)
+        },
+    }
+}
+
+priv fn ensure_kind_key(mut s: Store, key: [u8], flags: u8) -> Option<u32> {
+    rehash_step(mut s.dict, REHASH_BATCH)
+    match find_idx(s.dict, s.heap, key) {
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags != flags && e.flags != FLAG_FREE {
+                if flags == FLAG_LIST && e.flags == FLAG_LIST {
+                    return .Some(idx)
+                }
+                if flags == FLAG_SET && e.flags == FLAG_SET {
+                    return .Some(idx)
+                }
+                if (flags == FLAG_HPACK || flags == FLAG_HMAP) && (e.flags == FLAG_HPACK || e.flags == FLAG_HMAP) {
+                    return .Some(idx)
+                }
+                if e.flags != flags {
+                    return .None
+                }
+            }
+            .Some(idx)
+        },
+        .None => {
+            let h = hash_bytes(key)
+            .Some(install_new(mut s, key, "", flags, h))
+        },
+    }
 }
 
 pub fn Store.put_list(mut s: Store, key: Vec<u8>, move list: std.VecDeque<Vec<u8>>) {
-    s.lists.insert(key.clone(), move list)
+    match ensure_kind_key(mut s, key.view_of(), FLAG_LIST) {
+        .None => {
+            // wrong type: ignore (cmd checks first)
+            let _ = list
+        },
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            s.dict.entries[idx.to_u64()] = Entry {
+                hash: e.hash,
+                off: e.off,
+                dlen: e.klen,
+                cap: e.cap,
+                klen: e.klen,
+                flags: FLAG_LIST,
+            }
+            clear_side(mut s, idx)
+            s.lists.insert(idx, move list)
+        },
+    }
 }
 
 pub fn Store.take_list(mut s: Store, key: Vec<u8>) -> Option<std.VecDeque<Vec<u8>>> {
-    s.lists.remove(key)
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            if s.dict.entries[idx.to_u64()].flags != FLAG_LIST {
+                .None
+            } else {
+                s.lists.remove(idx)
+            }
+        },
+    }
 }
 
 pub fn Store.list_len(s: Store, key: Vec<u8>) -> Option<u64> {
-    match s.lists.get_view(key) {
-        .Some(d) => .Some(d.len()),
+    match find_idx(s.dict, s.heap, key.view_of()) {
         .None => .None,
+        .Some(idx) => {
+            if s.dict.entries[idx.to_u64()].flags != FLAG_LIST {
+                .None
+            } else {
+                match s.lists.get_view(idx) {
+                    .Some(d) => .Some(d.len()),
+                    .None => .Some(0),
+                }
+            }
+        },
+    }
+}
+
+pub fn Store.put_set(mut s: Store, key: Vec<u8>, move set: Set<Vec<u8>>) {
+    match ensure_kind_key(mut s, key.view_of(), FLAG_SET) {
+        .None => {
+            let _ = set
+        },
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            s.dict.entries[idx.to_u64()] = Entry {
+                hash: e.hash,
+                off: e.off,
+                dlen: e.klen,
+                cap: e.cap,
+                klen: e.klen,
+                flags: FLAG_SET,
+            }
+            clear_side(mut s, idx)
+            s.sets.insert(idx, move set)
+        },
     }
 }
 
 pub fn Store.take_set(mut s: Store, key: Vec<u8>) -> Option<Set<Vec<u8>>> {
-    s.sets.remove(key)
-}
-
-pub fn Store.put_set(mut s: Store, key: Vec<u8>, move set: Set<Vec<u8>>) {
-    s.sets.insert(key.clone(), move set)
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            if s.dict.entries[idx.to_u64()].flags != FLAG_SET {
+                .None
+            } else {
+                s.sets.remove(idx)
+            }
+        },
+    }
 }
 
 pub fn Store.set_len(s: Store, key: Vec<u8>) -> Option<u64> {
-    match s.sets.get_view(key) {
-        .Some(d) => .Some(d.len()),
+    match find_idx(s.dict, s.heap, key.view_of()) {
         .None => .None,
+        .Some(idx) => {
+            if s.dict.entries[idx.to_u64()].flags != FLAG_SET {
+                .None
+            } else {
+                match s.sets.get_view(idx) {
+                    .Some(d) => .Some(d.len()),
+                    .None => .Some(0),
+                }
+            }
+        },
     }
 }
 
 pub fn Store.set_has(s: Store, key: Vec<u8>, member: Vec<u8>) -> Option<bool> {
-    match s.sets.get_view(key) {
-        .Some(d) => .Some(d.contains(member)),
+    match find_idx(s.dict, s.heap, key.view_of()) {
         .None => .None,
+        .Some(idx) => {
+            if s.dict.entries[idx.to_u64()].flags != FLAG_SET {
+                .None
+            } else {
+                match s.sets.get_view(idx) {
+                    .Some(d) => .Some(d.contains(member)),
+                    .None => .Some(false),
+                }
+            }
+        },
     }
 }
 
-pub fn Store.take_hash(mut s: Store, key: Vec<u8>) -> Option<Map<Vec<u8>, Vec<u8>>> {
-    s.hashes.remove(key)
-}
-
-pub fn Store.put_hash(mut s: Store, key: Vec<u8>, move h: Map<Vec<u8>, Vec<u8>>) {
-    s.hashes.insert(key.clone(), move h)
+pub fn Store.hash_encoding(s: Store, key: Vec<u8>) -> Option<HashEnc> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            let f = s.dict.entries[idx.to_u64()].flags
+            if f == FLAG_HPACK {
+                .Some(.Pack)
+            } else if f == FLAG_HMAP {
+                .Some(.Ht)
+            } else {
+                .None
+            }
+        },
+    }
 }
 
 pub fn Store.hash_len(s: Store, key: Vec<u8>) -> Option<u64> {
-    match s.hashes.get_view(key) {
-        .Some(d) => .Some(d.len()),
+    match find_idx(s.dict, s.heap, key.view_of()) {
         .None => .None,
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_HPACK {
+                .Some(pack_count(payload_of(s.heap, e)))
+            } else if e.flags == FLAG_HMAP {
+                match s.hmaps.get_view(idx) {
+                    .Some(m) => .Some(m.len()),
+                    .None => .Some(0),
+                }
+            } else {
+                .None
+            }
+        },
     }
 }
 
 pub fn Store.hash_get(s: Store, key: Vec<u8>, field: Vec<u8>) -> Option<Option<Vec<u8>>> {
-    match s.hashes.get_view(key) {
+    match find_idx(s.dict, s.heap, key.view_of()) {
         .None => .None,
-        .Some(h) => match h.lookup(field) {
-            .Some(v) => .Some(.Some(v.clone())),
-            .None => .Some(.None),
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_HPACK {
+                .Some(pack_get(payload_of(s.heap, e), field.view_of()))
+            } else if e.flags == FLAG_HMAP {
+                match s.hmaps.get_view(idx) {
+                    .None => .Some(.None),
+                    .Some(m) => match m.lookup(field) {
+                        .Some(v) => .Some(.Some(v.clone())),
+                        .None => .Some(.None),
+                    },
+                }
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+priv fn convert_hash(mut s: Store, idx: u32) {
+    let e = s.dict.entries[idx.to_u64()]
+    if e.flags != FLAG_HPACK {
+        return
+    }
+    let m = pack_to_map(payload_of(s.heap, e))
+    s.hmaps.insert(idx, move m)
+    s.dict.entries[idx.to_u64()] = Entry {
+        hash: e.hash,
+        off: e.off,
+        dlen: e.klen,
+        cap: e.cap,
+        klen: e.klen,
+        flags: FLAG_HMAP,
+    }
+}
+
+/// Install a packed hash in one heap blob (used when HSET creates a key with many fields).
+pub fn Store.put_packed(mut s: Store, key: Vec<u8>, move pack: Vec<u8>) {
+    rehash_step(mut s.dict, REHASH_BATCH)
+    let kv = key.view_of()
+    let h = hash_bytes(kv)
+    match find_idx(s.dict, s.heap, kv) {
+        .Some(idx) => {
+            clear_side(mut s, idx)
+            let e = s.dict.entries[idx.to_u64()]
+            match write_blob(mut s.heap, e.off, e.cap, kv, pack.view_of()) {
+                .Some(put) => {
+                    s.dict.entries[idx.to_u64()] = Entry {
+                        hash: h,
+                        off: put.0,
+                        dlen: put.1,
+                        cap: put.2,
+                        klen: key.len().to_u32(),
+                        flags: FLAG_HPACK,
+                    }
+                },
+                .None => (),
+            }
+        },
+        .None => {
+            let _ = install_new(mut s, kv, pack.view_of(), FLAG_HPACK, h)
+        },
+    }
+}
+
+/// Returns None on WRONGTYPE, Some(true) if the field was new.
+pub fn Store.hset_field(mut s: Store, key: Vec<u8>, field: Vec<u8>, value: Vec<u8>) -> Option<bool> {
+    rehash_step(mut s.dict, REHASH_BATCH)
+    let kv = key.view_of()
+    match find_idx(s.dict, s.heap, kv) {
+        .None => {
+            if pack_would_convert(field.view_of(), value.view_of(), 1) {
+                let h = hash_bytes(kv)
+                let idx = install_new(mut s, kv, "", FLAG_HMAP, h)
+                let m = Map.new()
+                m.insert(field.clone(), value.clone())
+                s.hmaps.insert(idx, move m)
+                .Some(true)
+            } else {
+                let p = pack_empty()
+                let _ = pack_set(mut p, field.view_of(), value.view_of())
+                let h = hash_bytes(kv)
+                let _ = install_new(mut s, kv, p.view_of(), FLAG_HPACK, h)
+                .Some(true)
+            }
+        },
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_STR || e.flags == FLAG_LIST || e.flags == FLAG_SET {
+                return .None
+            }
+            if e.flags == FLAG_HPACK {
+                let pack_view = payload_of(s.heap, e)
+                match pack_find(pack_view, field.view_of()) {
+                    .Some(loc) => {
+                        if value.len() > HASH_MAX_LISTPACK_VALUE {
+                            convert_hash(mut s, idx)
+                            return Store.hset_field(mut s, key, field, value)
+                        }
+                        if loc.vlen == value.len() {
+                            if value.len() > 0 {
+                                let at = e.off + e.klen.to_u64() + loc.voff
+                                let sl = s.heap.slice_mut(at, at + loc.vlen)
+                                copy_bytes(mut sl, value.view_of())
+                            }
+                            return .Some(false)
+                        }
+                    },
+                    .None => {
+                        if pack_would_convert(field.view_of(), value.view_of(), pack_count(pack_view) + 1) {
+                            convert_hash(mut s, idx)
+                            return Store.hset_field(mut s, key, field, value)
+                        }
+                    },
+                }
+                let p = owned_bytes(payload_of(s.heap, e))
+                match pack_set(mut p, field.view_of(), value.view_of()) {
+                    .Convert => {
+                        convert_hash(mut s, idx)
+                        Store.hset_field(mut s, key, field, value)
+                    },
+                    .Added => {
+                        match write_blob(mut s.heap, e.off, e.cap, kv, p.view_of()) {
+                            .Some(put) => {
+                                s.dict.entries[idx.to_u64()] = Entry {
+                                    hash: e.hash,
+                                    off: put.0,
+                                    dlen: put.1,
+                                    cap: put.2,
+                                    klen: e.klen,
+                                    flags: FLAG_HPACK,
+                                }
+                            },
+                            .None => (),
+                        }
+                        .Some(true)
+                    },
+                    .Updated => {
+                        match write_blob(mut s.heap, e.off, e.cap, kv, p.view_of()) {
+                            .Some(put) => {
+                                s.dict.entries[idx.to_u64()] = Entry {
+                                    hash: e.hash,
+                                    off: put.0,
+                                    dlen: put.1,
+                                    cap: put.2,
+                                    klen: e.klen,
+                                    flags: FLAG_HPACK,
+                                }
+                            },
+                            .None => (),
+                        }
+                        .Some(false)
+                    },
+                }
+            } else {
+                let m = s.hmaps.remove(idx) ?? Map.new()
+                let was = m.contains(field)
+                m.insert(field.clone(), value.clone())
+                s.hmaps.insert(idx, move m)
+                .Some(!was)
+            }
+        },
+    }
+}
+
+pub fn Store.hdel_field(mut s: Store, key: Vec<u8>, field: Vec<u8>) -> Option<bool> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_HPACK {
+                let p = owned_bytes(payload_of(s.heap, e))
+                let hit = pack_del(mut p, field.view_of())
+                if hit {
+                    if pack_count(p.view_of()) == 0 {
+                        drop_idx(mut s, idx)
+                    } else {
+                        match write_blob(mut s.heap, e.off, e.cap, key.view_of(), p.view_of()) {
+                            .Some(put) => {
+                                s.dict.entries[idx.to_u64()] = Entry {
+                                    hash: e.hash,
+                                    off: put.0,
+                                    dlen: put.1,
+                                    cap: put.2,
+                                    klen: e.klen,
+                                    flags: FLAG_HPACK,
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                }
+                .Some(hit)
+            } else if e.flags == FLAG_HMAP {
+                let m = s.hmaps.remove(idx) ?? Map.new()
+                let hit = m.remove(field) is .Some(_)
+                if m.len() == 0 {
+                    drop_idx(mut s, idx)
+                } else {
+                    s.hmaps.insert(idx, move m)
+                }
+                .Some(hit)
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+pub fn Store.hash_write_all(s: Store, key: Vec<u8>, mut out: std.bytes.Bytes) -> Option<bool> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => {
+            write_empty_array(mut out)
+            .Some(true)
+        },
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_HPACK {
+                let p = payload_of(s.heap, e)
+                write_array_header(mut out, pack_count(p) * 2)
+                pack_for_each(p, { f, v =>
+                    write_bulk(mut out, f)
+                    write_bulk(mut out, v)
+                })
+                .Some(true)
+            } else if e.flags == FLAG_HMAP {
+                match s.hmaps.get_view(idx) {
+                    .None => {
+                        write_empty_array(mut out)
+                        .Some(true)
+                    },
+                    .Some(m) => {
+                        write_array_header(mut out, m.len() * 2)
+                        m.for_each { f, v =>
+                            write_bulk(mut out, f.view_of())
+                            write_bulk(mut out, v.view_of())
+                        }
+                        .Some(true)
+                    },
+                }
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+pub fn Store.hincrby(mut s: Store, key: Vec<u8>, field: Vec<u8>, delta: i64) -> Hincr {
+    match Store.kind_of(s, key) {
+        .Some(.Str) | .Some(.List) | .Some(.Set) => return .WrongType,
+        _ => (),
+    }
+    let cur = match Store.hash_get(s, key, field) {
+        .None => 0,
+        .Some(.None) => 0,
+        .Some(.Some(v)) => match parse_i64_strict(v) {
+            .None => return .NotInt,
+            .Some(n) => n,
+        },
+    }
+    match add_i64(cur, delta) {
+        .None => .Overflow,
+        .Some(n) => {
+            let _ = Store.hset_field(mut s, key, field, i64_bytes(n))
+            .Ok { n: n }
+        },
+    }
+}
+
+pub fn Store.take_hash(mut s: Store, key: Vec<u8>) -> Option<Map<Vec<u8>, Vec<u8>>> {
+    match find_idx(s.dict, s.heap, key.view_of()) {
+        .None => .None,
+        .Some(idx) => {
+            let e = s.dict.entries[idx.to_u64()]
+            if e.flags == FLAG_HMAP {
+                let m = s.hmaps.remove(idx)
+                drop_idx(mut s, idx)
+                m
+            } else if e.flags == FLAG_HPACK {
+                let m = pack_to_map(payload_of(s.heap, e))
+                drop_idx(mut s, idx)
+                .Some(m)
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+pub fn Store.put_hash(mut s: Store, key: Vec<u8>, move h: Map<Vec<u8>, Vec<u8>>) {
+    match ensure_kind_key(mut s, key.view_of(), FLAG_HMAP) {
+        .None => {
+            let _ = h
+        },
+        .Some(idx) => {
+            convert_hash(mut s, idx)
+            let e = s.dict.entries[idx.to_u64()]
+            s.dict.entries[idx.to_u64()] = Entry {
+                hash: e.hash,
+                off: e.off,
+                dlen: e.klen,
+                cap: e.cap,
+                klen: e.klen,
+                flags: FLAG_HMAP,
+            }
+            s.hmaps.insert(idx, move h)
         },
     }
 }

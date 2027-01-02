@@ -52,3 +52,133 @@ test "flush clears everything" {
     Store.flush(mut s)
     assert Store.dbsize(s) == 0
 }
+
+test "hash stays packed under 128 fields and 64-byte values" {
+    let s = Store.new()
+    let i: u64 = 0
+    while i < 128 {
+        let f = i64_bytes(i.to_i64())
+        let v = Vec.filled<u8>(64, 'a')
+        assert Store.hset_field(mut s, str_bytes("h"), f, v) is .Some(true)
+        i += 1
+    }
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(128)
+    match Store.hash_get(s, str_bytes("h"), i64_bytes(0)) {
+        .Some(.Some(v)) => assert v.len() == 64,
+        _ => assert false,
+    }
+}
+
+test "hash converts to a table at 129 fields" {
+    let s = Store.new()
+    let i: u64 = 0
+    while i < 128 {
+        let f = i64_bytes(i.to_i64())
+        assert Store.hset_field(mut s, str_bytes("h"), f, str_bytes("v")) is .Some(true)
+        i += 1
+    }
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    assert Store.hset_field(mut s, str_bytes("h"), str_bytes("extra"), str_bytes("v")) is .Some(true)
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Ht)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(129)
+    match Store.hash_get(s, str_bytes("h"), str_bytes("extra")) {
+        .Some(.Some(v)) => assert v == str_bytes("v"),
+        _ => assert false,
+    }
+}
+
+test "hash converts when a value exceeds 64 bytes" {
+    let s = Store.new()
+    assert Store.hset_field(mut s, str_bytes("h"), str_bytes("f"), str_bytes("ok")) is .Some(true)
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    let big = Vec.filled<u8>(65, 'z')
+    assert Store.hset_field(mut s, str_bytes("h"), str_bytes("g"), big) is .Some(true)
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Ht)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(2)
+}
+
+test "HGET HDEL HLEN HEXISTS HINCRBY on packed hashes" {
+    let s = Store.new()
+    assert Store.hset_field(mut s, str_bytes("h"), str_bytes("n"), str_bytes("10")) is .Some(true)
+    assert Store.hset_field(mut s, str_bytes("h"), str_bytes("x"), str_bytes("y")) is .Some(true)
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(2)
+    match Store.hash_get(s, str_bytes("h"), str_bytes("x")) {
+        .Some(.Some(v)) => assert v == str_bytes("y"),
+        _ => assert false,
+    }
+    match Store.hash_get(s, str_bytes("h"), str_bytes("n")) {
+        .Some(.Some(_)) => (),
+        _ => assert false,
+    }
+    match Store.hash_get(s, str_bytes("h"), str_bytes("missing")) {
+        .Some(.None) => (),
+        _ => assert false,
+    }
+    match Store.hincrby(mut s, str_bytes("h"), str_bytes("n"), 2) {
+        .Ok { n } => assert n == 12,
+        _ => assert false,
+    }
+    assert Store.hdel_field(mut s, str_bytes("h"), str_bytes("x")) is .Some(true)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(1)
+    match Store.hash_get(s, str_bytes("h"), str_bytes("x")) {
+        .Some(.None) => (),
+        _ => assert false,
+    }
+    assert Store.hdel_field(mut s, str_bytes("h"), str_bytes("n")) is .Some(true)
+    assert Store.kind_of(s, str_bytes("h")) is .None
+}
+
+test "HGET HDEL HLEN HEXISTS HINCRBY on hashtable hashes" {
+    let s = Store.new()
+    let i: u64 = 0
+    while i < 129 {
+        let f = i64_bytes(i.to_i64())
+        assert Store.hset_field(mut s, str_bytes("h"), f, str_bytes("0")) is .Some(true)
+        i += 1
+    }
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Ht)
+    match Store.hincrby(mut s, str_bytes("h"), i64_bytes(0), 5) {
+        .Ok { n } => assert n == 5,
+        _ => assert false,
+    }
+    match Store.hash_get(s, str_bytes("h"), i64_bytes(0)) {
+        .Some(.Some(v)) => assert v == str_bytes("5"),
+        _ => assert false,
+    }
+    match Store.hash_get(s, str_bytes("h"), i64_bytes(2)) {
+        .Some(.Some(_)) => (),
+        _ => assert false,
+    }
+    match Store.hash_get(s, str_bytes("h"), str_bytes("nope")) {
+        .Some(.None) => (),
+        _ => assert false,
+    }
+    assert Store.hdel_field(mut s, str_bytes("h"), i64_bytes(1)) is .Some(true)
+    assert Store.hash_len(s, str_bytes("h")) is .Some(128)
+    match Store.hash_get(s, str_bytes("h"), i64_bytes(1)) {
+        .Some(.None) => (),
+        _ => assert false,
+    }
+}
+
+test "compact dict round-trips a thousand string keys" {
+    let s = Store.new()
+    let i: u64 = 0
+    while i < 1000 {
+        let k = i64_bytes(i.to_i64())
+        Store.put_string(mut s, k, i64_bytes((i + 7).to_i64()))
+        i += 1
+    }
+    assert Store.dbsize(s) == 1000
+    i = 0
+    while i < 1000 {
+        let k = i64_bytes(i.to_i64())
+        match Store.string_bytes(s, k) {
+            .Some(v) => assert bytes_eq(v, i64_bytes((i + 7).to_i64()).view_of()),
+            .None => assert false,
+        }
+        i += 1
+    }
+}

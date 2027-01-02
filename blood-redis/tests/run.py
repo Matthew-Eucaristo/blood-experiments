@@ -17,6 +17,7 @@ PORT = 17379
 REDIS_PORT = 17380
 REDIS_SERVER = os.environ.get("REDIS_SERVER", str(Path.home() / "toolchains/redis/bin/redis-server"))
 REDIS_CLI = os.environ.get("REDIS_CLI", str(Path.home() / "toolchains/redis/bin/redis-cli"))
+REDIS_BENCH = os.environ.get("REDIS_BENCHMARK", str(Path.home() / "toolchains/redis/bin/redis-benchmark"))
 
 
 class Failure(Exception):
@@ -388,6 +389,10 @@ CASES: list[list[bytes]] = [
     [b"HEXISTS", b"hh", b"g"],
     [b"HLEN", b"hh"],
     [b"HDEL", b"hh", b"f"],
+    [b"HINCRBY", b"hh", b"g", b"3"],
+    [b"HGET", b"hh", b"g"],
+    [b"HEXISTS", b"hh", b"g"],
+    [b"HLEN", b"hh"],
     [b"SET", b"t", b"v", b"EX", b"30"],
     [b"TTL", b"t"],
     [b"PERSIST", b"t"],
@@ -452,9 +457,13 @@ OPS = [
     lambda rng: [b"SADD", f"s{rng.randrange(8)}".encode(), f"m{rng.randrange(12)}".encode()],
     lambda rng: [b"SISMEMBER", f"s{rng.randrange(8)}".encode(), f"m{rng.randrange(12)}".encode()],
     lambda rng: [b"SMEMBERS", f"s{rng.randrange(8)}".encode()],
-    lambda rng: [b"HSET", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(8)}".encode(), b"1"],
-    lambda rng: [b"HGET", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(8)}".encode()],
+    lambda rng: [b"HSET", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(16)}".encode(), b"1"],
+    lambda rng: [b"HGET", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(16)}".encode()],
     lambda rng: [b"HGETALL", f"h{rng.randrange(8)}".encode()],
+    lambda rng: [b"HDEL", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(16)}".encode()],
+    lambda rng: [b"HEXISTS", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(16)}".encode()],
+    lambda rng: [b"HLEN", f"h{rng.randrange(8)}".encode()],
+    lambda rng: [b"HINCRBY", f"h{rng.randrange(8)}".encode(), f"f{rng.randrange(16)}".encode(), str(rng.randrange(-3, 4)).encode()],
     lambda rng: [b"MGET", f"k{rng.randrange(50)}".encode(), f"k{rng.randrange(50)}".encode()],
 ]
 
@@ -469,7 +478,7 @@ def test_random_sequences() -> None:
     try:
         call(REDIS_PORT + 1, [b"FLUSHALL"])
         call(PORT + 6, [b"FLUSHALL"])
-        for i in range(400):
+        for i in range(1200):
             cmd = OPS[rng.randrange(len(OPS))](rng)
             a = call(REDIS_PORT + 1, cmd)
             b = call(PORT + 6, cmd)
@@ -490,6 +499,120 @@ def test_random_sequences() -> None:
     finally:
         stop_proc(blood)
         stop_proc(redis)
+
+
+def hgetall_map(port: int, key: bytes) -> dict[bytes, bytes]:
+    raw = parse_resp(call(port, [b"HGETALL", key]))
+    expect(isinstance(raw, list), f"HGETALL not array {raw!r}")
+    expect(len(raw) % 2 == 0, f"HGETALL odd length {len(raw)}")
+    out = {}
+    for i in range(0, len(raw), 2):
+        out[raw[i]] = raw[i + 1]
+    return out
+
+
+def test_hash_encoding_boundaries() -> None:
+    """Exercise pack (≤128 fields, ≤64-byte values) and hashtable conversion."""
+    if not Path(REDIS_SERVER).exists():
+        raise Failure(f"missing redis-server at {REDIS_SERVER}")
+    redis = start_redis(REDIS_PORT + 2)
+    blood = start_blood(PORT + 7)
+    try:
+        for port in (REDIS_PORT + 2, PORT + 7):
+            call(port, [b"FLUSHALL"])
+        # Stay packed: 128 fields, 64-byte values.
+        val64 = b"v" * 64
+        for i in range(128):
+            field = f"f{i}".encode()
+            a = call(REDIS_PORT + 2, [b"HSET", b"pack", field, val64])
+            b = call(PORT + 7, [b"HSET", b"pack", field, val64])
+            expect(a == b == b":1\r\n", f"HSET pack {i} {a!r} {b!r}")
+        for port in (REDIS_PORT + 2, PORT + 7):
+            expect(call(port, [b"HLEN", b"pack"]) == b":128\r\n", "HLEN 128")
+            expect(call(port, [b"HEXISTS", b"pack", b"f0"]) == b":1\r\n", "HEXISTS pack")
+            expect(call(port, [b"HGET", b"pack", b"f0"]) == f"$64\r\n".encode() + val64 + b"\r\n", "HGET pack")
+            expect(call(port, [b"HINCRBY", b"ctr", b"n", b"4"]) == b":4\r\n", "HINCRBY pack create")
+        m_r = hgetall_map(REDIS_PORT + 2, b"pack")
+        m_b = hgetall_map(PORT + 7, b"pack")
+        expect(m_r == m_b and len(m_r) == 128, f"HGETALL pack {len(m_r)} {len(m_b)}")
+        # Convert: 129th field.
+        a = call(REDIS_PORT + 2, [b"HSET", b"pack", b"extra", b"z"])
+        b = call(PORT + 7, [b"HSET", b"pack", b"extra", b"z"])
+        expect(a == b == b":1\r\n", f"HSET 129 {a!r} {b!r}")
+        for port in (REDIS_PORT + 2, PORT + 7):
+            expect(call(port, [b"HLEN", b"pack"]) == b":129\r\n", "HLEN 129")
+            expect(call(port, [b"HGET", b"pack", b"extra"]) == b"$1\r\nz\r\n", "HGET extra")
+            expect(call(port, [b"HEXISTS", b"pack", b"f127"]) == b":1\r\n", "HEXISTS after convert")
+            expect(call(port, [b"HDEL", b"pack", b"f1"]) == b":1\r\n", "HDEL after convert")
+            expect(call(port, [b"HINCRBY", b"ctr", b"n", b"6"]) == b":10\r\n", "HINCRBY packed counter")
+        m_r = hgetall_map(REDIS_PORT + 2, b"pack")
+        m_b = hgetall_map(PORT + 7, b"pack")
+        expect(m_r == m_b and len(m_r) == 128, f"HGETALL after convert {len(m_r)}")
+        # Convert via value length > 64.
+        call(REDIS_PORT + 2, [b"HSET", b"bigv", b"a", b"ok"])
+        call(PORT + 7, [b"HSET", b"bigv", b"a", b"ok"])
+        big = b"x" * 65
+        a = call(REDIS_PORT + 2, [b"HSET", b"bigv", b"b", big])
+        b = call(PORT + 7, [b"HSET", b"bigv", b"b", big])
+        expect(a == b == b":1\r\n", f"HSET big value {a!r} {b!r}")
+        got_r = call(REDIS_PORT + 2, [b"HGET", b"bigv", b"b"])
+        got_b = call(PORT + 7, [b"HGET", b"bigv", b"b"])
+        expect(got_r == got_b, f"HGET big {got_r[:20]!r} {got_b[:20]!r}")
+        expect(call(PORT + 7, [b"HLEN", b"bigv"]) == b":2\r\n", "HLEN bigv")
+    finally:
+        stop_proc(blood)
+        stop_proc(redis)
+
+
+def test_redis_cli() -> None:
+    if not Path(REDIS_CLI).exists():
+        raise Failure(f"missing redis-cli at {REDIS_CLI}")
+    proc = start_blood(PORT + 8)
+    try:
+        def cli(*args: str) -> str:
+            return subprocess.check_output(
+                [REDIS_CLI, "-h", HOST, "-p", str(PORT + 8), *args],
+                text=True, timeout=5,
+            )
+
+        expect(cli("PING").strip() == "PONG", "redis-cli PING")
+        expect(cli("SET", "k", "hello").strip() == "OK", "redis-cli SET")
+        expect(cli("GET", "k").strip() == "hello", "redis-cli GET")
+        expect(cli("HSET", "h", "f", "1").strip() == "1", "redis-cli HSET")
+        expect(cli("HGET", "h", "f").strip() == "1", "redis-cli HGET")
+        expect(cli("HLEN", "h").strip() == "1", "redis-cli HLEN")
+        expect("f" in cli("HGETALL", "h"), "redis-cli HGETALL")
+        pipe_body = (
+            encode_command([b"SET", b"p", b"1"])
+            + encode_command([b"INCR", b"p"])
+            + encode_command([b"GET", b"p"])
+        )
+        pipe = subprocess.check_output(
+            [REDIS_CLI, "-h", HOST, "-p", str(PORT + 8), "--pipe"],
+            input=pipe_body, timeout=5,
+        ).decode("utf-8", "replace")
+        expect("errors: 0" in pipe.lower() or "replies" in pipe.lower(), f"redis-cli --pipe {pipe!r}")
+    finally:
+        stop_proc(proc)
+
+
+def test_redis_benchmark() -> None:
+    if not Path(REDIS_BENCH).exists():
+        raise Failure(f"missing redis-benchmark at {REDIS_BENCH}")
+    proc = start_blood(PORT + 9)
+    try:
+        raw = subprocess.check_output(
+            [
+                REDIS_BENCH, "-h", HOST, "-p", str(PORT + 9),
+                "-c", "8", "-n", "2000", "-d", "32",
+                "-t", "ping,set,get,incr,hset", "-q",
+            ],
+            text=True, timeout=30,
+        )
+        expect("PING" in raw or "SET" in raw or "requests per second" in raw.lower(), f"redis-benchmark {raw[:200]!r}")
+        expect(call(PORT + 9, [b"PING"]) == b"+PONG\r\n", "died after redis-benchmark")
+    finally:
+        stop_proc(proc)
 
 
 def main() -> int:
@@ -521,14 +644,20 @@ def main() -> int:
                 print(f"FAIL {t.__name__}: {e}")
     finally:
         stop_proc(proc)
-    for t in (test_differential, test_random_sequences):
+    for t in (
+        test_differential,
+        test_random_sequences,
+        test_hash_encoding_boundaries,
+        test_redis_cli,
+        test_redis_benchmark,
+    ):
         try:
             t()
             print(f"ok  {t.__name__}")
         except Exception as e:
             failed += 1
             print(f"FAIL {t.__name__}: {e}")
-    n = len(tests) + 2
+    n = len(tests) + 5
     print(f"{n - failed} passed, {failed} failed")
     return 1 if failed else 0
 

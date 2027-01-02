@@ -14,6 +14,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "bench" / "results.json"
+V1_RAW = ROOT / "bench" / "raw" / "v1-results.json"
 CHARTS = ROOT / "bench" / "charts"
 
 COLORS = {
@@ -367,7 +368,7 @@ def summary_card(data: dict) -> None:
     fig.text(
         0.04,
         0.900,
-        "Experimental RESP2 server in Blood 0.0.26  ·  127.0.0.1  ·  1 server core  ·  48 connections  ·  pipeline 1  ·  100k keys",
+        "Experimental RESP2 server in Blood 0.0.30  ·  127.0.0.1  ·  1 server core  ·  48 connections  ·  pipeline 1  ·  100k keys",
         fontsize=11,
         color="#c8cdd6",
     )
@@ -447,11 +448,17 @@ def summary_card(data: dict) -> None:
         "Tie band ±5%  ·  32-byte values\n"
         "Not the same-key or pipeline-64 case"
     )
+    hset_b = one(data, server="blood", workload="hset", pipeline=1) or {}
+    hset_r = one(data, server="redis", workload="hset", pipeline=1) or {}
+    mem = {m.get("shape"): m for m in (data.get("memory") or []) if m.get("server") == "blood"}
+    h5 = mem.get("hashes_1m_x5") or {}
+    s1m = mem.get("strings_1m") or {}
     col3 = (
         "Read this first\n"
         "Single-threaded, localhost, persistence off\n"
         "Redis 8.12.2  ·  Valkey 9.2.2  ·  jemalloc\n"
-        "Experimental  ·  127.0.0.1  ·  subset of Redis"
+        f"HSET {fmt_ops(hset_b.get('ops_median', 0))} vs redis {fmt_ops(hset_r.get('ops_median', 0))}\n"
+        f"RSS 1M strings {((s1m.get('rss_kb_median') or 0)/1024):.0f} MiB  ·  1M×5 hashes {((h5.get('rss_kb_median') or 0)/1024):.0f} MiB"
     )
     fig.text(0.04, 0.305, "Wins, losses, caveats  ·  single-core, 48 connections, pipeline 1", fontsize=13, color="#e6e6e6", weight="semibold")
     fig.text(0.04, 0.055, col1, fontsize=11.5, color="#e6e6e6", va="bottom", linespacing=1.45)
@@ -461,6 +468,144 @@ def summary_card(data: dict) -> None:
     CHARTS.mkdir(parents=True, exist_ok=True)
     fig.savefig(CHARTS / "summary-card.png", dpi=100, facecolor=fig.get_facecolor())
     plt.close(fig)
+
+
+def memory_shapes_chart(data: dict) -> None:
+    rows = data.get("memory") or []
+    if not rows:
+        return
+    order = ["strings_1m", "hashes_1m_x5", "hashes_100k_x100", "hashes_10k_x1000"]
+    labels = ["1M strings", "1M hashes ×5", "100k hashes ×100", "10k hashes ×1000"]
+    series = {s: [] for s in SERVERS}
+    for shape in order:
+        for s in SERVERS:
+            hit = next((r for r in rows if r.get("server") == s and r.get("shape") == shape), None)
+            series[s].append(((hit or {}).get("rss_kb_median") or 0) / 1024)
+    grouped(
+        "RSS after fill  ·  32-byte values  ·  fresh process  ·  child's VmRSS",
+        "RSS MiB",
+        labels,
+        series,
+        "memory-shapes.png",
+        rotation=12,
+    )
+    series_b = {s: [] for s in SERVERS}
+    for shape in order:
+        for s in SERVERS:
+            hit = next((r for r in rows if r.get("server") == s and r.get("shape") == shape), None)
+            series_b[s].append((hit or {}).get("bytes_per_key") or 0)
+    grouped(
+        "Bytes per key (RSS / key count) after fill",
+        "bytes / key",
+        labels,
+        series_b,
+        "memory-bytes-per-key.png",
+        rotation=12,
+    )
+    series_get = {s: [] for s in SERVERS}
+    series_set = {s: [] for s in SERVERS}
+    for shape in order:
+        for s in SERVERS:
+            hit = next((r for r in rows if r.get("server") == s and r.get("shape") == shape), None)
+            series_get[s].append((hit or {}).get("get_ops_median") or 0)
+            series_set[s].append((hit or {}).get("set_ops_median") or 0)
+    grouped(
+        "HGET / GET after fill, 48 connections, pipeline 1",
+        "ops / s",
+        labels,
+        series_get,
+        "memory-get-throughput.png",
+        rotation=12,
+    )
+    grouped(
+        "HSET / SET overwrite after fill, 48 connections, pipeline 1",
+        "ops / s",
+        labels,
+        series_set,
+        "memory-set-throughput.png",
+        rotation=12,
+    )
+
+
+def v1v2_charts(data: dict) -> None:
+    if not V1_RAW.exists():
+        return
+    v1 = json.loads(V1_RAW.read_text())
+    labels = HEADLINE_LABELS
+    v1_ops = []
+    v2_ops = []
+    redis_ops = []
+    for w in HEADLINE:
+        a = one(v1, server="blood", workload=w, pipeline=1)
+        b = one(data, server="blood", workload=w, pipeline=1)
+        r = one(data, server="redis", workload=w, pipeline=1)
+        v1_ops.append((a or {}).get("ops_median") or 0)
+        v2_ops.append((b or {}).get("ops_median") or 0)
+        redis_ops.append((r or {}).get("ops_median") or 0)
+    fig, ax = plt.subplots(figsize=(11.4, 5.6))
+    x = np.arange(len(labels))
+    width = 0.24
+    ax.bar(x - width, v1_ops, width, label="blood v1 (0.0.26)", color="#8a5a5e")
+    ax.bar(x, v2_ops, width, label="blood v2 (0.0.30)", color=COLORS["blood"])
+    ax.bar(x + width, redis_ops, width, label="redis 8.12.2", color=COLORS["redis"])
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=15, ha="right")
+    ax.set_ylabel("ops / s (median)")
+    ax.set_title("v1 vs v2 vs Redis  ·  1 core, 48 connections, pipeline 1")
+    ax.set_ylim(bottom=0)
+    ax.grid(axis="y", alpha=0.35)
+    ax.legend(frameon=False)
+    save(fig, "v1v2-throughput.png")
+
+    v1_ops16 = []
+    v2_ops16 = []
+    redis_ops16 = []
+    for w in HEADLINE:
+        a = one(v1, server="blood", workload=w, pipeline=16)
+        b = one(data, server="blood", workload=w, pipeline=16)
+        r = one(data, server="redis", workload=w, pipeline=16)
+        v1_ops16.append((a or {}).get("ops_median") or 0)
+        v2_ops16.append((b or {}).get("ops_median") or 0)
+        redis_ops16.append((r or {}).get("ops_median") or 0)
+    fig, ax = plt.subplots(figsize=(11.4, 5.6))
+    x = np.arange(len(labels))
+    ax.bar(x - width, v1_ops16, width, label="blood v1 (0.0.26)", color="#8a5a5e")
+    ax.bar(x, v2_ops16, width, label="blood v2 (0.0.30)", color=COLORS["blood"])
+    ax.bar(x + width, redis_ops16, width, label="redis 8.12.2", color=COLORS["redis"])
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=15, ha="right")
+    ax.set_ylabel("ops / s (median)")
+    ax.set_title("v1 vs v2 vs Redis  ·  pipeline 16")
+    ax.set_ylim(bottom=0)
+    ax.grid(axis="y", alpha=0.35)
+    ax.legend(frameon=False)
+    save(fig, "v1v2-throughput-p16.png")
+
+    # Memory: HSET headline RSS and 1M-key GET RSS from v1 cells vs v2.
+    fig, ax = plt.subplots(figsize=(9.6, 5.2))
+    mem_labels = ["HSET 100k×1 field", "GET 1M strings"]
+    v1_m, v2_m, r_m = [], [], []
+    v1_hset = one(v1, server="blood", workload="hset", pipeline=1)
+    v2_hset = one(data, server="blood", workload="hset", pipeline=1)
+    r_hset = one(data, server="redis", workload="hset", pipeline=1)
+    v1_1m = one(v1, server="blood", workload="get_1m")
+    v2_1m = one(data, server="blood", workload="get_1m")
+    r_1m = one(data, server="redis", workload="get_1m")
+    v1_m = [((v1_hset or {}).get("rss_kb_median") or 0) / 1024, ((v1_1m or {}).get("rss_kb_median") or 0) / 1024]
+    v2_m = [((v2_hset or {}).get("rss_kb_median") or 0) / 1024, ((v2_1m or {}).get("rss_kb_median") or 0) / 1024]
+    r_m = [((r_hset or {}).get("rss_kb_median") or 0) / 1024, ((r_1m or {}).get("rss_kb_median") or 0) / 1024]
+    x = np.arange(len(mem_labels))
+    ax.bar(x - width, v1_m, width, label="blood v1", color="#8a5a5e")
+    ax.bar(x, v2_m, width, label="blood v2", color=COLORS["blood"])
+    ax.bar(x + width, r_m, width, label="redis", color=COLORS["redis"])
+    ax.set_xticks(x)
+    ax.set_xticklabels(mem_labels)
+    ax.set_ylabel("RSS MiB")
+    ax.set_title("v1 vs v2 RSS  ·  headline HSET and 1M string keys")
+    ax.set_ylim(bottom=0)
+    ax.grid(axis="y", alpha=0.35)
+    ax.legend(frameon=False)
+    save(fig, "v1v2-memory.png")
 
 
 def main() -> None:
@@ -474,6 +619,8 @@ def main() -> None:
     large_keyspace(data)
     resource_charts(data)
     memory_per_key_chart(data)
+    memory_shapes_chart(data)
+    v1v2_charts(data)
     soak_chart(data)
     binary_size_chart(data)
     ratio_chart(data)

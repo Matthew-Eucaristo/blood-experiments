@@ -85,6 +85,8 @@ pub fn apply(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.
         cmd_hexists(mut store, args, now, mut out)
     } else if eq_cmd(name, "HLEN") {
         cmd_hlen(mut store, args, now, mut out)
+    } else if eq_cmd(name, "HINCRBY") {
+        cmd_hincrby(mut store, args, now, mut out)
     } else if eq_cmd(name, "DBSIZE") {
         if args.len() != 1 {
             write_arity(mut out, "dbsize")
@@ -161,8 +163,8 @@ priv fn cmd_get(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.byt
     }
     match Store.kind_of(store, key) {
         .None => write_null_bulk(mut out),
-        .Some(.Str) => match Store.get_string_view(store, key) {
-            .Some(v) => write_bulk(mut out, v.view_of()),
+        .Some(.Str) => match Store.string_bytes(store, key) {
+            .Some(v) => write_bulk(mut out, v),
             .None => write_null_bulk(mut out),
         },
         .Some(_) => write_wrongtype(mut out),
@@ -345,11 +347,10 @@ priv fn apply_incr(mut store: Store, key: Vec<u8>, now: u64, delta: i64, mut out
         },
         _ => (),
     }
-    let cur: i64 = match Store.take_string(mut store, key) {
+    let cur: i64 = match Store.string_bytes(store, key) {
         .None => 0,
         .Some(v) => match parse_i64_strict(v) {
             .None => {
-                Store.put_string(mut store, key.clone(), v)
                 write_not_int(mut out)
                 return
             },
@@ -357,10 +358,7 @@ priv fn apply_incr(mut store: Store, key: Vec<u8>, now: u64, delta: i64, mut out
         },
     }
     match add_i64(cur, delta) {
-        .None => {
-            Store.put_string(mut store, key.clone(), i64_bytes(cur))
-            write_overflow(mut out)
-        },
+        .None => write_overflow(mut out),
         .Some(n) => {
             Store.put_string(mut store, key.clone(), i64_bytes(n))
             write_int(mut out, n)
@@ -381,8 +379,8 @@ priv fn cmd_mget(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.by
             write_null_bulk(mut out)
         } else {
             match Store.kind_of(store, key) {
-                .Some(.Str) => match Store.get_string_view(store, key) {
-                    .Some(v) => write_bulk(mut out, v.view_of()),
+                .Some(.Str) => match Store.string_bytes(store, key) {
+                    .Some(v) => write_bulk(mut out, v),
                     .None => write_null_bulk(mut out),
                 },
                 _ => write_null_bulk(mut out),
@@ -539,7 +537,7 @@ priv fn cmd_strlen(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.
     }
     match Store.kind_of(store, key) {
         .None => write_int(mut out, 0),
-        .Some(.Str) => match Store.get_string_view(store, key) {
+        .Some(.Str) => match Store.string_bytes(store, key) {
             .Some(v) => write_int(mut out, v.len().to_i64()),
             .None => write_int(mut out, 0),
         },
@@ -655,6 +653,8 @@ priv fn cmd_pop(mut store: Store, args: Vec<Vec<u8>>, now: u64, left: bool, mut 
             let item = if left { list.pop_front() } else { list.pop_back() }
             if list.len() > 0 {
                 Store.put_list(mut store, key.clone(), move list)
+            } else {
+                let _ = Store.drop_key(mut store, key)
             }
             match item {
                 .Some(v) => write_bulk(mut out, v),
@@ -679,6 +679,8 @@ priv fn cmd_pop(mut store: Store, args: Vec<Vec<u8>>, now: u64, left: bool, mut 
             }
             if list.len() > 0 {
                 Store.put_list(mut store, key.clone(), move list)
+            } else {
+                let _ = Store.drop_key(mut store, key)
             }
             write_array_header(mut out, got.len())
             for v in got {
@@ -914,6 +916,8 @@ priv fn cmd_srem(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.by
             }
             if set.len() > 0 {
                 Store.put_set(mut store, key.clone(), move set)
+            } else {
+                let _ = Store.drop_key(mut store, key)
             }
             write_int(mut out, n)
         },
@@ -928,25 +932,57 @@ priv fn cmd_hset(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.by
     }
     let key = args[1]
     let _ = Store.expire_due(mut store, key, now)
-    match Store.kind_of(store, key) {
-        .Some(.Str) | .Some(.List) | .Some(.Set) => {
-            write_wrongtype(mut out)
-            return
-        },
-        _ => (),
+    // New key: build one packed blob (or one hashtable) instead of growing
+    // the pack field-by-field and abandoning each intermediate heap allocation.
+    if Store.kind_of(store, key) is .None {
+        let n_pairs = (args.len() - 2) / 2
+        let convert = false
+        let i: u64 = 2
+        while i + 1 < args.len() {
+            if pack_would_convert(args[i].view_of(), args[i + 1].view_of(), n_pairs) {
+                convert = true
+                break
+            }
+            i += 2
+        }
+        if !convert {
+            let p = pack_empty()
+            let added: i64 = 0
+            i = 2
+            while i + 1 < args.len() {
+                match pack_set(mut p, args[i].view_of(), args[i + 1].view_of()) {
+                    .Added => added += 1,
+                    .Updated => (),
+                    .Convert => {
+                        convert = true
+                        break
+                    },
+                }
+                i += 2
+            }
+            if !convert {
+                Store.put_packed(mut store, key, p)
+                write_int(mut out, added)
+                return
+            }
+        }
     }
-    let h = Store.take_hash(mut store, key) ?? Map.new()
     let added: i64 = 0
     let i: u64 = 2
     while i + 1 < args.len() {
-        let was = h.contains(args[i])
-        h.insert(args[i].clone(), args[i + 1].clone())
-        if !was {
-            added += 1
+        match Store.hset_field(mut store, key, args[i], args[i + 1]) {
+            .None => {
+                write_wrongtype(mut out)
+                return
+            },
+            .Some(new) => {
+                if new {
+                    added += 1
+                }
+            },
         }
         i += 2
     }
-    Store.put_hash(mut store, key.clone(), move h)
     write_int(mut out, added)
 }
 
@@ -983,24 +1019,9 @@ priv fn cmd_hgetall(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std
         write_empty_array(mut out)
         return
     }
-    match Store.kind_of(store, key) {
-        .None => write_empty_array(mut out),
-        .Some(.Hash) => {
-            let h = match Store.take_hash(mut store, key) {
-                .Some(x) => x,
-                .None => {
-                    write_empty_array(mut out)
-                    return
-                },
-            }
-            write_array_header(mut out, h.len() * 2)
-            h.for_each { f, v =>
-                write_bulk(mut out, f.view_of())
-                write_bulk(mut out, v.view_of())
-            }
-            Store.put_hash(mut store, key.clone(), move h)
-        },
-        .Some(_) => write_wrongtype(mut out),
+    match Store.hash_write_all(store, key, mut out) {
+        .None => write_wrongtype(mut out),
+        .Some(_) => (),
     }
 }
 
@@ -1017,23 +1038,14 @@ priv fn cmd_hdel(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.by
     match Store.kind_of(store, key) {
         .None => write_int(mut out, 0),
         .Some(.Hash) => {
-            let h = match Store.take_hash(mut store, key) {
-                .Some(x) => x,
-                .None => {
-                    write_int(mut out, 0)
-                    return
-                },
-            }
             let n: i64 = 0
             let i: u64 = 2
             while i < args.len() {
-                if h.remove(args[i]) is .Some(_) {
-                    n += 1
+                match Store.hdel_field(mut store, key, args[i]) {
+                    .Some(true) => n += 1,
+                    _ => (),
                 }
                 i += 1
-            }
-            if h.len() > 0 {
-                Store.put_hash(mut store, key.clone(), move h)
             }
             write_int(mut out, n)
         },
@@ -1078,6 +1090,24 @@ priv fn cmd_hlen(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.by
         .None => write_int(mut out, 0),
         .Some(.Hash) => write_int(mut out, (Store.hash_len(store, key) ?? 0).to_i64()),
         .Some(_) => write_wrongtype(mut out),
+    }
+}
+
+priv fn cmd_hincrby(mut store: Store, args: Vec<Vec<u8>>, now: u64, mut out: std.bytes.Bytes) {
+    if args.len() != 4 {
+        write_arity(mut out, "hincrby")
+        return
+    }
+    let key = args[1]
+    let _ = Store.expire_due(mut store, key, now)
+    match parse_i64_strict(args[3]) {
+        .None => write_not_int(mut out),
+        .Some(d) => match Store.hincrby(mut store, key, args[2], d) {
+            .WrongType => write_wrongtype(mut out),
+            .NotInt => write_not_int(mut out),
+            .Overflow => write_overflow(mut out),
+            .Ok { n } => write_int(mut out, n),
+        },
     }
 }
 

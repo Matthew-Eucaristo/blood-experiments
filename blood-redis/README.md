@@ -1,6 +1,6 @@
 # blood-redis
 
-An experimental Redis-compatible in-memory key-value server written in [Blood](https://blood-lang.org) 0.0.26 (`anomalyco/blood`). It exists to see what a from-scratch RESP2 server looks like in a young systems language: a parser, an epoll loop, and a small store, measured against current Redis and Valkey.
+An experimental Redis-compatible in-memory key-value server written in [Blood](https://blood-lang.org) 0.0.30 (`anomalyco/blood`). v2 keeps the from-scratch RESP2 parser and epoll loop, and rebuilds the keyspace: packed hashes (Redis listpack-shaped) plus a compact open-addressing dict. It is still a measurement experiment against current Redis and Valkey, not a production database.
 
 This is not a production database. It has no persistence, no replication, no cluster, no ACL, and it binds `127.0.0.1` by default. Redis and Valkey remain the tools for real data. The binaries compared in the campaign are the official servers with persistence turned off, not drop-in replacements either.
 
@@ -10,18 +10,18 @@ Part of [blood-experiments](../README.md). Full tables: [COMPARISON.md](COMPARIS
 
 ## Quick start
 
-This project is pinned to **Blood 0.0.26**. From a newer Blood already on `PATH`, download the pin with `blood toolchain install 0.0.26`. The installer also accepts `--version 0.0.26`.
+This project is pinned to **Blood 0.0.30**. From a newer Blood already on `PATH`, download the pin with `blood toolchain install 0.0.30`. The installer also accepts `--version 0.0.30`.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
-blood --version    # expect 0.0.26
+blood --version    # expect 0.0.30
 ```
 
-Build and talk to it with real `redis-cli`. A newer `blood` on PATH will refuse the 0.0.26 pin unless you set `BLOOD_TOOLCHAIN=0.0.26`. `blood build` without `--dev` is a release build; `--release` is spelled out to match the published binary.
+Build and talk to it with real `redis-cli`. A newer `blood` on PATH will refuse the 0.0.30 pin unless you set `BLOOD_TOOLCHAIN=0.0.30`. `blood build` without `--dev` is a release build; `--release` is spelled out to match the published binary.
 
 ```sh
-BLOOD_TOOLCHAIN=0.0.26 blood build --release blood_redis.main -o ./blood-redis
+BLOOD_TOOLCHAIN=0.0.30 blood build --release blood_redis.main -o ./blood-redis
 ./blood-redis --port 6379
 ```
 
@@ -48,7 +48,7 @@ RESP2, pipelining, and binary-safe keys and values. Commands:
 - Expiry: `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST` (lazy expiry on access plus a small periodic sweep)
 - Lists: `LPUSH`, `RPUSH`, `LPOP`, `RPOP` (optional count), `LRANGE`, `LLEN`
 - Sets: `SADD`, `SMEMBERS`, `SISMEMBER`, `SCARD`, `SREM`
-- Hashes: `HSET`, `HGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`
+- Hashes: `HSET`, `HGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`, `HINCRBY`
 - Server: `DBSIZE`, `FLUSHALL`, `FLUSHDB`
 
 Not supported: persistence (RDB/AOF), replication, cluster, pub/sub, transactions (`MULTI`/`EXEC`), Lua, modules, ACL, RESP3 (`HELLO 3` returns `NOPROTO`), sorted sets, streams, bitmaps, HyperLogLog, `SCAN`/`KEYS`, multiple databases, TLS.
@@ -61,13 +61,37 @@ One epoll loop owns the listener, the connection map, and the store. Accepts are
 
 The process is **single-threaded**. That matches Redis and Valkey at their default I/O-thread count (one), which is how the headline campaign is run. There is no I/O-thread mode and no shared-nothing shard. `SO_REUSEPORT` workers would split the keyspace or need a lock; neither is implemented.
 
-Lists use `std.VecDeque`. Sets and hashes use Blood `Set` / `Map`. Keys are `Vec<u8>`. Blood's default `Map` is unseeded (not HashDoS-safe); Redis salts its dict. That is a documented gap, not a measured cause of the throughput numbers.
+v1 stored every key as `Map<Vec<u8>, …>` with a boxed hash map per HSET key. That is why 100k one-field hashes used 125 MiB versus Redis 19 MiB. v2 uses one compact dict and a listpack-shaped encoding for small hashes:
+
+```text
+  Dict  (open addressing, load 0.75, incremental rehash)
+  ┌───────────────┐     ┌──────────────────────────────────────────┐
+  │ slots[u32]    │────►│ entries[]  32-byte header (Copy)         │
+  │ 0 = empty     │     │   hash, heap off, dlen, cap, klen, flags │
+  │ u32::MAX tomb │     └──────────────────┬───────────────────────┘
+  └───────────────┘                        │
+                     heap: [ key bytes | payload ]
+                                           │
+          ┌──────────────┬─────────────────┼──────────────┬─────────────┐
+          ▼              ▼                 ▼              ▼             ▼
+       FLAG_STR      FLAG_LIST         FLAG_SET     FLAG_HPACK     FLAG_HMAP
+       value bytes   lists[idx]        sets[idx]    pack in heap   hmaps[idx]
+       inline        VecDeque          Set          listpack-like  Map
+
+  packed hash (≤128 fields, each field/value ≤64 bytes):
+    [u16le count] [u8 flen][field][u8 vlen][value] …
+    same-size HSET overwrites in place (memtier hot path)
+    convert to FLAG_HMAP past Redis hash-max-listpack-entries 128
+    / hash-max-listpack-value 64
+```
+
+Lists still use `std.VecDeque`. Sets and converted hashes use Blood `Set` / `Map`. The dict hash is FNV-1a and unseeded (not HashDoS-safe); Redis salts its dict. That is a documented gap, not a measured cause of the throughput numbers. `package.blood` declares `ffi: Ffi {}` because Blood 0.0.30's `std.os.from_raw` needs `std.os.Libc` on the socket path.
 
 ## Results
 
 Measured on a 4-core Intel Xeon guest. **Headlines are single-core:** the server is pinned to core 0 and `memtier_benchmark` 2.1.4 to cores 1-3. Redis 8.12.2 and Valkey 9.2.2 are the official default builds (bundled jemalloc). Persistence is off; other runtime flags are defaults. Each cell starts a fresh process. Servers are interleaved per workload.
 
-Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** A ratio inside **±5%** is a **tie**. If a cell's min–max range exceeds 5% of its median, that is called out as noise rather than a clean call. The summary card is the pipeline-1 GET / SET / mixed 100k-key case, not pipeline 64.
+Throughput ratio is `blood median ops/s / peer median ops/s`. **A value above 1 means Blood served more operations per second.** A ratio inside **±5%** is a **tie**. A cell is **noisy** when the coefficient of variation of its five samples exceeds 5%. The summary card is the pipeline-1 GET / SET / mixed 100k-key case, not pipeline 64.
 
 ![Summary card](bench/charts/summary-card.png)
 
@@ -75,16 +99,16 @@ Single-core, 48 connections, pipeline 1, 32-byte values, median of 5 × 6 s samp
 
 | workload | blood | redis 8.12.2 | valkey 9.2.2 | vs redis | vs valkey |
 |---|---:|---:|---:|---:|---:|
-| PING | 171933 | 177109 | 174052 | 0.97× tie | 0.99× tie |
-| SET | 144433 | 162801 | 159472 | 0.89× loss | 0.91× loss |
-| GET | 156494 | 166642 | 163368 | 0.94× loss | 0.96× * |
-| INCR | 140753 | 167056 | 164688 | 0.84× loss | 0.85× * |
-| LPUSH | 152871 | 162019 | 160050 | 0.94× loss | 0.96× tie |
-| SADD | 155518 | 171005 | 165542 | 0.91× loss | 0.94× loss |
-| HSET | 121345 | 155464 | 155373 | 0.78× loss | 0.78× loss |
-| mixed SET:GET 1:10 | 150869 | 162371 | 162348 | 0.93× loss | 0.93× loss |
+| PING | 169805 | 175920 | 171118 | 0.97× tie | 0.99× tie |
+| SET | 147560 | 159359 | 154435 | 0.93× loss | 0.96× tie |
+| GET | 153808 | 162084 | 157974 | 0.95× loss | 0.97× tie |
+| INCR | 151760 | 162718 | 161097 | 0.93× loss | 0.94× loss |
+| LPUSH | 154193 | 161825 | 159830 | 0.95× tie | 0.96× tie |
+| SADD | 153330 | 169360 | 164666 | 0.91× loss | 0.93× loss |
+| HSET | 144528 | 156097 | 149662 | 0.93× loss | 0.97× tie |
+| mixed SET:GET 1:10 | 154489 | 161053 | 155132 | 0.96× tie | 1.00× tie |
 
-\* Valkey GET and INCR ranges exceed the 5% noise band; those two vs-valkey cells are not a clean call. Geometric mean across the eight workloads: **0.90× Redis**, **0.91× Valkey**. No cell was generator-bound. Pipeline 16, 1M-key GET, CPU per op, and RSS are in [COMPARISON.md](COMPARISON.md).
+Geometric mean across the eight workloads: **0.94× Redis**, **0.96× Valkey**. No headline cell was generator-bound or noisy. v1 was 0.90× / 0.91×; HSET RSS dropped from 125 MiB to 12 MiB (Redis 18 MiB). Pipeline 16, v1 vs v2, 1M-key GET, and hash-shape RSS are in [COMPARISON.md](COMPARISON.md).
 
 ![Single-core throughput](bench/charts/throughput-headline.png)
 
@@ -93,12 +117,12 @@ blood-redis is a minimal server. Redis and Valkey still run expiry, eviction met
 ## Tests
 
 ```sh
-BLOOD_TOOLCHAIN=0.0.26 blood test
-BLOOD_TOOLCHAIN=0.0.26 blood build --release blood_redis.main -o ./blood-redis
+BLOOD_TOOLCHAIN=0.0.30 blood test
+BLOOD_TOOLCHAIN=0.0.30 blood build --release blood_redis.main -o ./blood-redis
 python3 tests/run.py
 ```
 
-The Blood suite has 32 unit tests (RESP parse/encode, store, commands). `tests/run.py` has 13 socket tests: routes, pipelining, binary values, inline protocol, WRONGTYPE, concurrency, partial commands, abrupt disconnects, malformed and oversized input, HELLO/CONFIG, a differential suite against Redis 8.12.2, and 400 randomized command sequences on both servers.
+The Blood suite has 46 unit tests (RESP parse/encode, packed-hash encoding, store, commands). `tests/run.py` has 16 socket tests: routes, pipelining, binary values, inline protocol, WRONGTYPE, concurrency, partial commands, abrupt disconnects, malformed and oversized input, HELLO/CONFIG, a differential suite against Redis 8.12.2, 1200 randomized command sequences on both servers, encoding-conversion boundaries (128/129 fields, 64/65-byte values, HGET/HDEL/HGETALL/HLEN/HEXISTS/HINCRBY on both encodings), and `redis-cli` / `redis-benchmark` compatibility.
 
 ## Limitations
 
@@ -112,7 +136,7 @@ The Blood suite has 32 unit tests (RESP parse/encode, store, commands). `tests/r
 
 ## Reproducing the comparison
 
-Needs Blood 0.0.26, Redis 8.12.2, Valkey 9.2.2, `memtier_benchmark` 2.1.4, `redis-cli`, and `taskset`.
+Needs Blood 0.0.30, Redis 8.12.2, Valkey 9.2.2, `memtier_benchmark` 2.1.4, `redis-cli`, and `taskset`.
 
 ```sh
 ./scripts/build.sh

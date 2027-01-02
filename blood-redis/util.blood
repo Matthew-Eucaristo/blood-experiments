@@ -10,6 +10,54 @@ pub fn owned_bytes(d: [u8]) -> Vec<u8> {
     d.to_vec()
 }
 
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn copy_bytes(mut dst: [u8], src: [u8]) {
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+
+/// FNV-1a 64, never 0 (reserved for empty hash-table slots).
+@overflow(wrap)
+pub fn hash_bytes(d: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in d {
+        h = (h ^ b.to_u64()) * 1099511628211
+    }
+    if h == 0 {
+        0x9e3779b97f4a7c15
+    } else {
+        h
+    }
+}
+
+@overflow(wrap)
+pub fn load_u16_le(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+@overflow(wrap)
+pub fn store_u16_le(mut d: [u8], at: u64, n: u64) {
+    d[at] = (n & 255).to_u8()
+    d[at + 1] = ((n >> 8) & 255).to_u8()
+}
+
 pub fn str_bytes(s: str) -> Vec<u8> {
     std.bytes.of_str(s)
 }

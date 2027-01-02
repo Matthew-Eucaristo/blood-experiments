@@ -109,6 +109,35 @@ test "hashes HSET HGET HGETALL HDEL" {
     assert run(mut s, ["HEXISTS", "h", "g"], 0) == ":1\r\n"
 }
 
+test "multi-field HSET on a new key stays packed" {
+    let s = Store.new()
+    assert run(mut s, ["HSET", "h", "a", "1", "b", "2", "c", "3", "d", "4", "e", "5"], 0) == ":5\r\n"
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    assert run(mut s, ["HLEN", "h"], 0) == ":5\r\n"
+    assert run(mut s, ["HGET", "h", "c"], 0) == "$1\r\n3\r\n"
+}
+
+test "HINCRBY on packed and table encodings" {
+    let s = Store.new()
+    assert run(mut s, ["HINCRBY", "h", "n", "5"], 0) == ":5\r\n"
+    assert run(mut s, ["HINCRBY", "h", "n", "-2"], 0) == ":3\r\n"
+    assert Store.hash_encoding(s, str_bytes("h")) is .Some(.Pack)
+    let i: u64 = 0
+    while i < 130 {
+        let args: Vec<Vec<u8>> = []
+        args.push(str_bytes("HSET"))
+        args.push(str_bytes("big"))
+        args.push(i64_bytes(i.to_i64()))
+        args.push(str_bytes("1"))
+        let out = std.bytes.Bytes.new()
+        let _ = apply(mut s, args, 0, mut out)
+        i += 1
+    }
+    assert Store.hash_encoding(s, str_bytes("big")) is .Some(.Ht)
+    assert run(mut s, ["HINCRBY", "big", "0", "9"], 0) == ":10\r\n"
+    assert run(mut s, ["HGET", "big", "0"], 0) == "$2\r\n10\r\n"
+}
+
 test "PING ECHO HELLO QUIT TYPE" {
     let s = Store.new()
     assert run(mut s, ["PING"], 0) == "+PONG\r\n"

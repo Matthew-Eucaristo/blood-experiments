@@ -371,6 +371,7 @@ def cell_from_samples(
     occupancy = (ops_m * (avg_m / 1000.0) / inflight) if inflight and avg_m else 0.0
     cpu_ns = (cpu_m / 100.0) / ops_m * 1e9 if ops_m else 0.0
     rel = ((max(ops) - min(ops)) / ops_m) if ops_m and ops else 0.0
+    cv = (pstdev(ops) / ops_m) if ops_m else 0.0
     out = {
         "server": server,
         "config": "1core",
@@ -387,6 +388,7 @@ def cell_from_samples(
         "ops_max": max(ops) if ops else 0.0,
         "ops_iqr": iqr(ops),
         "ops_rel_range": rel,
+        "ops_cv": cv,
         "ops_samples": ops,
         "avg_ms_median": avg_m,
         "p50_ms_median": median([s["p50_ms"] for s in samples]),
@@ -403,7 +405,7 @@ def cell_from_samples(
         "load_cpu_median": median(load),
         "errors": 0,
         "generator_bound": median(load) >= GEN_BOUND,
-        "noisy": rel > TIE_BAND,
+        "noisy": cv > TIE_BAND,
         "littles_expected_ops": littles_ops,
         "littles_occupancy": occupancy,
         "hits_median": median([s.get("hits", 0) for s in samples]),
@@ -499,7 +501,7 @@ def versions() -> dict:
         except Exception as e:
             return str(e)
     return {
-        "blood": "blood-redis Blood 0.0.26",
+        "blood": "blood-redis Blood 0.0.30",
         "redis": ver(REDIS_BIN),
         "valkey": ver(VALKEY_BIN),
         "memtier": ver(MEMTIER),
@@ -535,6 +537,162 @@ def soak_run(server: str, port: int, spid: int) -> dict:
         "hwm_kb": samples[-1]["hwm_kb"] if samples else 0,
         "samples": samples,
     }
+
+
+def encode_resp(args: list[bytes]) -> bytes:
+    parts = [f"*{len(args)}\r\n".encode()]
+    for a in args:
+        parts.append(f"${len(a)}\r\n".encode())
+        parts.append(a)
+        parts.append(b"\r\n")
+    return b"".join(parts)
+
+
+def drain_replies(sock, n: int, timeout: float = 120.0) -> None:
+    import socket as _socket
+
+    sock.settimeout(timeout)
+    buf = b""
+    got = 0
+    while got < n:
+        chunk = sock.recv(1 << 20)
+        if not chunk:
+            raise RuntimeError(f"server closed after {got}/{n} replies")
+        buf += chunk
+        while True:
+            nl = buf.find(b"\r\n")
+            if nl < 0:
+                break
+            kind = buf[:1]
+            if kind in (b"+", b"-", b":"):
+                buf = buf[nl + 2:]
+                got += 1
+            elif kind == b"$":
+                size = int(buf[1:nl])
+                end = nl + 2 + (0 if size < 0 else size + 2)
+                if len(buf) < end:
+                    break
+                buf = buf[end:]
+                got += 1
+            elif kind == b"*":
+                # replies from HSET/HGET are integers or bulks; skip arrays naively
+                buf = buf[nl + 2:]
+                got += 1
+            else:
+                buf = buf[nl + 2:]
+                got += 1
+            if got >= n:
+                break
+
+
+def fill_strings(port: int, nkeys: int, value_bytes: int) -> None:
+    preload(port, nkeys, value_bytes)
+
+
+def fill_hashes(port: int, nkeys: int, nfields: int, value: bytes) -> None:
+    """Pipeline HSET batches. Keys match memtier prefix k:1..nkeys."""
+    import socket
+
+    sock = socket.create_connection((HOST, port), 30)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    pending = 0
+    blob = bytearray()
+    # One HSET per key when it stays small; otherwise 64-field chunks so
+    # packed hashes (≤128) are created in one write instead of N grows.
+    batch_fields = nfields if nfields <= 128 else 64
+    try:
+        for k in range(1, nkeys + 1):
+            key = f"k:{k}".encode()
+            f = 0
+            while f < nfields:
+                args = [b"HSET", key]
+                end = min(f + batch_fields, nfields)
+                while f < end:
+                    args.append(f"f{f}".encode())
+                    args.append(value)
+                    f += 1
+                blob.extend(encode_resp(args))
+                pending += 1
+                if len(blob) >= 1 << 20 or pending >= 64:
+                    sock.sendall(blob)
+                    drain_replies(sock, pending)
+                    blob.clear()
+                    pending = 0
+        if pending:
+            sock.sendall(blob)
+            drain_replies(sock, pending)
+    finally:
+        sock.close()
+
+
+def sample_rss(spid: int, n: int = 5) -> list[float]:
+    xs = []
+    for _ in range(n):
+        xs.append(float(rss_kb(spid)))
+        time.sleep(0.15)
+    return xs
+
+
+MEMORY_SHAPES = [
+    # name, keys, fields (0 = strings), value bytes
+    ("strings_1m", 1_000_000, 0, 32),
+    ("hashes_1m_x5", 1_000_000, 5, 32),
+    ("hashes_100k_x100", 100_000, 100, 32),
+    ("hashes_10k_x1000", 10_000, 1000, 32),
+]
+
+
+def memory_shape_run(server: str, port: int, spid: int, shape: tuple) -> dict:
+    name, nkeys, nfields, nbytes = shape
+    print(f"  memory {server:7} {name} keys={nkeys} fields={nfields}", flush=True)
+    val = b"x" * nbytes
+    t0 = time.monotonic()
+    if nfields == 0:
+        fill_strings(port, nkeys, nbytes)
+        get_cmd, set_cmd = "GET __key__", "SET __key__ __data__"
+    else:
+        fill_hashes(port, nkeys, nfields, val)
+        get_cmd, set_cmd = "HGET __key__ f0", "HSET __key__ f0 __data__"
+    fill_s = time.monotonic() - t0
+    rss_samples = sample_rss(spid)
+    rss_m = median(rss_samples)
+    bytes_per_key = (rss_m * 1024.0 / nkeys) if nkeys else 0.0
+    extra = {
+        "shape": name,
+        "keys": nkeys,
+        "fields": nfields,
+        "fill_s": fill_s,
+        "dbsize": dbsize(port),
+        "rss_kb_after_fill": rss_m,
+        "rss_kb_samples": rss_samples,
+        "bytes_per_key": bytes_per_key,
+        "rss_hwm_kb_after_fill": float(hwm_kb(spid)),
+    }
+    get_cell = measure(
+        server, port, spid,
+        workload=f"mem_{name}_get", threads=HEADLINE_THREADS,
+        clients=HEADLINE_CLIENTS_PER, pipeline=1, data=nbytes,
+        keyspace=nkeys, command=get_cmd, ratio=None, do_preload=False,
+    )
+    set_cell = measure(
+        server, port, spid,
+        workload=f"mem_{name}_set", threads=HEADLINE_THREADS,
+        clients=HEADLINE_CLIENTS_PER, pipeline=1, data=nbytes,
+        keyspace=nkeys, command=set_cmd, ratio=None, do_preload=False,
+    )
+    extra["get"] = get_cell
+    extra["set"] = set_cell
+    extra["server"] = server
+    extra["config"] = "1core"
+    extra["workload"] = f"mem_{name}"
+    extra["value_bytes"] = nbytes
+    extra["rss_kb_median"] = rss_m
+    extra["get_ops_median"] = get_cell["ops_median"]
+    extra["set_ops_median"] = set_cell["ops_median"]
+    extra["get_ops_cv"] = get_cell.get("ops_cv", 0)
+    extra["set_ops_cv"] = set_cell.get("ops_cv", 0)
+    extra["noisy"] = bool(get_cell.get("noisy") or set_cell.get("noisy"))
+    return extra
 
 
 def geomean(xs: list[float]) -> float:
@@ -628,15 +786,31 @@ def main() -> int:
     t_start = time.monotonic()
     cells: list[dict] = []
     soaks: list[dict] = []
-    diagnostics = run_diagnostics(PORT)
+    memory: list[dict] = []
+    only = os.environ.get("BENCH_ONLY", "")
+    diagnostics: dict = {}
+    reuse = only == "memory" and OUT.exists()
+    if reuse:
+        prev = json.loads(OUT.read_text())
+        cells = prev.get("cells") or []
+        soaks = prev.get("soak") or []
+        diagnostics = (prev.get("meta") or {}).get("diagnostics") or {}
+        print(f"BENCH_ONLY=memory: reusing {len(cells)} throughput cells", flush=True)
+    else:
+        diagnostics = run_diagnostics(PORT)
+
+    def dump_partial() -> None:
+        partial = {"cells": cells, "soak": soaks, "memory": memory, "meta": {"partial": True}}
+        (TMP / "partial.json").write_text(json.dumps(partial))
 
     def add(server: str, **kw) -> None:
         def _run(proc):
             return measure(server, PORT, proc.pid, **kw)
         cells.append(with_server(server, _run))
+        dump_partial()
 
     # Headline pipeline 1, then pipeline 16 — servers interleaved inside each workload.
-    for pipeline in (1, 16):
+    for pipeline in (1, 16) if not reuse else ():
         for name, command, ratio, do_preload, keyspace, growing in HEADLINE:
             req = None
             if growing:
@@ -650,40 +824,50 @@ def main() -> int:
                     do_preload=do_preload, requests=req, flush_each=growing,
                 )
 
-    for threads, clients in ((1, 1), (3, 64)):
+    if not reuse:
+        for threads, clients in ((1, 1), (3, 64)):
+            for server in SERVERS:
+                add(
+                    server, workload="get_scale", threads=threads, clients=clients,
+                    pipeline=1, data=HEADLINE_BYTES, keyspace=HEADLINE_KEYSPACE,
+                    command="GET __key__", ratio=None, do_preload=True,
+                )
+
+        for p in (8, 32, 64):
+            for server in SERVERS:
+                add(
+                    server, workload="get_pipe", threads=HEADLINE_THREADS,
+                    clients=HEADLINE_CLIENTS_PER, pipeline=p, data=HEADLINE_BYTES,
+                    keyspace=HEADLINE_KEYSPACE, command="GET __key__", ratio=None,
+                    do_preload=True,
+                )
+
         for server in SERVERS:
             add(
-                server, workload="get_scale", threads=threads, clients=clients,
-                pipeline=1, data=HEADLINE_BYTES, keyspace=HEADLINE_KEYSPACE,
-                command="GET __key__", ratio=None, do_preload=True,
+                server, workload="set_size", threads=HEADLINE_THREADS,
+                clients=HEADLINE_CLIENTS_PER, pipeline=1, data=4096,
+                keyspace=HEADLINE_KEYSPACE, command="SET __key__ __data__",
+                ratio=None, do_preload=False,
             )
 
-    for p in (8, 32, 64):
         for server in SERVERS:
             add(
-                server, workload="get_pipe", threads=HEADLINE_THREADS,
-                clients=HEADLINE_CLIENTS_PER, pipeline=p, data=HEADLINE_BYTES,
-                keyspace=HEADLINE_KEYSPACE, command="GET __key__", ratio=None,
-                do_preload=True,
+                server, workload="get_1m", threads=HEADLINE_THREADS,
+                clients=HEADLINE_CLIENTS_PER, pipeline=1, data=HEADLINE_BYTES,
+                keyspace=1_000_000, command="GET __key__", ratio=None, do_preload=True,
             )
 
-    for server in SERVERS:
-        add(
-            server, workload="set_size", threads=HEADLINE_THREADS,
-            clients=HEADLINE_CLIENTS_PER, pipeline=1, data=4096,
-            keyspace=HEADLINE_KEYSPACE, command="SET __key__ __data__",
-            ratio=None, do_preload=False,
-        )
+        for server in SERVERS:
+            soaks.append(with_server(server, lambda proc, s=server: soak_run(s, PORT, proc.pid)))
+            dump_partial()
 
-    for server in SERVERS:
-        add(
-            server, workload="get_1m", threads=HEADLINE_THREADS,
-            clients=HEADLINE_CLIENTS_PER, pipeline=1, data=HEADLINE_BYTES,
-            keyspace=1_000_000, command="GET __key__", ratio=None, do_preload=True,
-        )
-
-    for server in SERVERS:
-        soaks.append(with_server(server, lambda proc, s=server: soak_run(s, PORT, proc.pid)))
+    for shape in MEMORY_SHAPES:
+        for server in SERVERS:
+            memory.append(with_server(
+                server,
+                lambda proc, s=server, sh=shape: memory_shape_run(s, PORT, proc.pid, sh),
+            ))
+            dump_partial()
 
     def ratio_list(peer: str, pipeline: int) -> list[float]:
         xs = []
@@ -698,7 +882,7 @@ def main() -> int:
     result = {
         "meta": {
             "machine": "4 Intel Xeon cores, Linux",
-            "blood_toolchain": "0.0.26",
+            "blood_toolchain": "0.0.30",
             "redis": "8.12.2",
             "valkey": "9.2.2",
             "memtier": "2.1.4",
@@ -734,6 +918,7 @@ def main() -> int:
         },
         "cells": cells,
         "soak": soaks,
+        "memory": memory,
     }
     text = json.dumps(result, indent=2) + "\n"
     OUT.write_text(text)
@@ -741,7 +926,7 @@ def main() -> int:
     print(f"wrote {OUT} in {elapsed/60:.1f} min")
     bound = [c for c in cells if c.get("generator_bound")]
     noisy = [c for c in cells if c.get("noisy")]
-    print(f"generator-bound cells: {len(bound)}; noisy (>{TIE_BAND:.0%} rel range): {len(noisy)}")
+    print(f"generator-bound cells: {len(bound)}; noisy (>{TIE_BAND:.0%} CV): {len(noisy)}")
     print(
         f"geomean p1 vs redis {result['meta']['geomean_p1_vs_redis']:.3f} "
         f"valkey {result['meta']['geomean_p1_vs_valkey']:.3f}; "

@@ -1,0 +1,224 @@
+namespace blood_redis
+
+/// Compact hash encoding, Redis listpack-shaped:
+/// `[count:u16le][entry]*` and each entry is `[flen:u8][field][vlen:u8][value]`.
+/// Convert to a real hash table once `count > HASH_MAX_LISTPACK_ENTRIES` or any
+/// field/value is longer than `HASH_MAX_LISTPACK_VALUE` (Redis defaults 128 / 64).
+pub const HASH_MAX_LISTPACK_ENTRIES: u64 = 128
+pub const HASH_MAX_LISTPACK_VALUE: u64 = 64
+
+@derive(Copy, Eq)
+pub enum PackSet {
+    Added
+    Updated
+    Convert
+}
+
+@derive(Copy)
+pub struct PackLoc {
+    pub start: u64,
+    pub flen: u64,
+    pub foff: u64,
+    pub vlen: u64,
+    pub voff: u64,
+}
+
+pub fn pack_empty() -> Vec<u8> {
+    let p = Vec.with_capacity_u8(8)
+    p.push(0)
+    p.push(0)
+    p
+}
+
+pub fn pack_count(p: [u8]) -> u64 {
+    if p.len() < 2 {
+        0
+    } else {
+        load_u16_le(p, 0)
+    }
+}
+
+pub fn pack_find(p: [u8], field: [u8]) -> Option<PackLoc> {
+    if p.len() < 2 {
+        return .None
+    }
+    let n = load_u16_le(p, 0)
+    let i: u64 = 2
+    let k: u64 = 0
+    while k < n {
+        if i >= p.len() {
+            return .None
+        }
+        let flen = p[i].to_u64()
+        let start = i
+        i += 1
+        if i + flen >= p.len() {
+            return .None
+        }
+        let foff = i
+        i += flen
+        let vlen = p[i].to_u64()
+        i += 1
+        if i + vlen > p.len() {
+            return .None
+        }
+        let voff = i
+        if bytes_eq(p[foff..foff + flen], field) {
+            return .Some(PackLoc { start: start, flen: flen, foff: foff, vlen: vlen, voff: voff })
+        }
+        i += vlen
+        k += 1
+    }
+    .None
+}
+
+pub fn pack_exists(p: [u8], field: [u8]) -> bool {
+    pack_find(p, field) is .Some(_)
+}
+
+pub fn pack_get(p: [u8], field: [u8]) -> Option<Vec<u8>> {
+    match pack_find(p, field) {
+        .None => .None,
+        .Some(loc) => .Some(owned_bytes(p[loc.voff..loc.voff + loc.vlen])),
+    }
+}
+
+pub fn pack_would_convert(field: [u8], value: [u8], count_after_add: u64) -> bool {
+    field.len() > HASH_MAX_LISTPACK_VALUE || value.len() > HASH_MAX_LISTPACK_VALUE || count_after_add > HASH_MAX_LISTPACK_ENTRIES
+}
+
+pub fn pack_set(mut p: Vec<u8>, field: [u8], value: [u8]) -> PackSet {
+    match pack_find(p.view_of(), field) {
+        .Some(loc) => {
+            if pack_would_convert(field, value, pack_count(p.view_of())) {
+                return .Convert
+            }
+            if loc.vlen == value.len() {
+                if value.len() > 0 {
+                    let sl = p.slice_mut(loc.voff, loc.voff + loc.vlen)
+                    copy_bytes(mut sl, value)
+                }
+                .Updated
+            } else {
+                let rebuilt = pack_rebuild(p.view_of(), field, true, field, value, true)
+                p.clear()
+                p.push_bytes(rebuilt.view_of())
+                .Updated
+            }
+        },
+        .None => {
+            let n = pack_count(p.view_of())
+            if pack_would_convert(field, value, n + 1) {
+                return .Convert
+            }
+            if field.len() > 255 || value.len() > 255 {
+                return .Convert
+            }
+            p.push(field.len().to_u8())
+            p.push_bytes(field)
+            p.push(value.len().to_u8())
+            p.push_bytes(value)
+            let sl = p.slice_mut(0, 2)
+            store_u16_le(mut sl, 0, n + 1)
+            .Added
+        },
+    }
+}
+
+pub fn pack_del(mut p: Vec<u8>, field: [u8]) -> bool {
+    match pack_find(p.view_of(), field) {
+        .None => false,
+        .Some(_) => {
+            let rebuilt = pack_rebuild(p.view_of(), field, true, field, field, false)
+            p.clear()
+            p.push_bytes(rebuilt.view_of())
+            true
+        },
+    }
+}
+
+/// Copy `p` skipping `skip` when `do_skip`, then optionally append `add_f`/`add_v`.
+pub fn pack_rebuild(p: [u8], skip: [u8], do_skip: bool, add_f: [u8], add_v: [u8], do_add: bool) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(p.len() + add_f.len() + add_v.len() + 4)
+    out.push(0)
+    out.push(0)
+    let kept: u64 = 0
+    if p.len() >= 2 {
+        let n = load_u16_le(p, 0)
+        let i: u64 = 2
+        let k: u64 = 0
+        while k < n {
+            if i >= p.len() {
+                break
+            }
+            let flen = p[i].to_u64()
+            let start = i
+            i += 1
+            if i + flen >= p.len() {
+                break
+            }
+            let foff = i
+            i += flen
+            let vlen = p[i].to_u64()
+            i += 1
+            if i + vlen > p.len() {
+                break
+            }
+            i += vlen
+            let drop = do_skip && bytes_eq(p[foff..foff + flen], skip)
+            if !drop {
+                out.push_bytes(p[start..i])
+                kept += 1
+            }
+            k += 1
+        }
+    }
+    if do_add {
+        out.push(add_f.len().to_u8())
+        out.push_bytes(add_f)
+        out.push(add_v.len().to_u8())
+        out.push_bytes(add_v)
+        kept += 1
+    }
+    let sl = out.slice_mut(0, 2)
+    store_u16_le(mut sl, 0, kept)
+    out
+}
+
+pub fn pack_to_map(p: [u8]) -> Map<Vec<u8>, Vec<u8>> {
+    let m = Map.new()
+    pack_for_each(p, { f, v =>
+        m.insert(owned_bytes(f), owned_bytes(v))
+    })
+    m
+}
+
+pub fn pack_for_each(p: [u8], f: |[u8], [u8]| -> ()) {
+    if p.len() < 2 {
+        return
+    }
+    let n = load_u16_le(p, 0)
+    let i: u64 = 2
+    let k: u64 = 0
+    while k < n {
+        if i >= p.len() {
+            return
+        }
+        let flen = p[i].to_u64()
+        i += 1
+        if i + flen >= p.len() {
+            return
+        }
+        let foff = i
+        i += flen
+        let vlen = p[i].to_u64()
+        i += 1
+        if i + vlen > p.len() {
+            return
+        }
+        let voff = i
+        f(p[foff..foff + flen], p[voff..voff + vlen])
+        i += vlen
+        k += 1
+    }
+}
