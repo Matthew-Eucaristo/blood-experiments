@@ -453,7 +453,7 @@
       "qid": "multi_agg",
       "threads": 1,
       "ok": true,
-      "hash": "42e35c71e928078a",
+      "hash": "a3605d344f57479b",
       "rows": 10
     },
     {
@@ -597,7 +597,7 @@
       "qid": "multi_agg",
       "threads": 1,
       "ok": true,
-      "hash": "3e2a99a2217a2295",
+      "hash": "c1b3620f6ef85dde",
       "rows": 10
     },
     {
@@ -605,7 +605,7 @@
       "qid": "multi_agg",
       "threads": 4,
       "ok": true,
-      "hash": "4789ddf0e93d7bd8",
+      "hash": "d5ee97375fb16885",
       "rows": 10
     },
     {
@@ -913,6 +913,7 @@
       "rows": 1
     }
   ],
+  "duckdb_bench_file_matches": 114,
   "peer_sanity": [
     {
       "file": "numeric_1k.csv",
@@ -1041,5 +1042,11 @@
       "ok": true,
       "value": "100000"
     }
-  ]
+  ],
+  "random_pairs": 1000,
+  "random_threads": [
+    1,
+    4
+  ],
+  "random_table_min_bytes": 8388609
 }

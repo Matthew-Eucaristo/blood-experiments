@@ -26,6 +26,8 @@ python3 tests/diff_duckdb.py 1000
 python3 bench/gen_data.py          # deterministic; data is gitignored
 python3 bench/run.py
 python3 bench/plot.py
+python3 bench/write_comparison.py
+python3 bench/check_ratios.py
 ```
 
 ## What it implements
@@ -46,8 +48,8 @@ Unquoted empty → null. Quoted empty → empty string. Integers that fit in i64
 
 Speed claims are gated on this:
 
-- Blood unit tests (`blood test`): 29 / 29
-- Differential vs DuckDB on every published query on the **actual** benchmark files at 1 and 4 threads (hashes in `bench/correctness.json`), plus 200 random pairs and larger-than-chunk tables (joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, quoted newlines)
+- Blood unit tests (`blood test`): 33 / 33
+- Differential vs DuckDB: 1,000 random pairs at 1 and 4 threads on tables larger than one I/O chunk; **114 DuckDB matches over the 12 benchmark files**. Result hashes live in `bench/correctness.json`. Also joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, quoted newlines
 - Polars `collect(engine='streaming')` and Miller sanity on timed COUNT/SUM/filter (and Miller join)
 - Order-insensitive comparison unless `ORDER BY` fixes the order
 - Float cells: relative 1e-6, absolute 1e-9
@@ -56,15 +58,15 @@ Speed claims are gated on this:
 
 ## Results
 
-Measured on a 4-core Xeon guest, warm page cache, Blood 0.0.28 `BLOOD_CPU=native`. Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** ±5% is a tie. Headlines are **1-thread medium and heavy** vs DuckDB CSV scan — not the light geomean (startup / Python import). Polars uses `collect(engine='streaming')`. GROUP BY high is 100k distinct keys at 1M rows and 1M keys at 10M.
+Measured on a 4-core Xeon guest, warm page cache, Blood 0.0.28 `BLOOD_CPU=native`. Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** ±5% is a tie. Headlines are **1-thread medium and heavy** vs DuckDB CSV scan — not the light geomean (startup / Python import). Polars uses `collect(engine='streaming')`. GROUP BY high is 100k distinct keys at 1M rows, 1M keys at 10M, and 5M keys at 50M.
 
 | 1 thread geomean | vs DuckDB 2.0.1 | vs Polars 2.2.0 | vs Miller 6.13.0 |
 |---|---:|---:|---:|
-| Light (30 queries, not the headline) | 7.96× | 30.67× | 10.47× |
-| Medium (16 queries) | 1.21× | 1.65× | 14.61× |
-| Heavy (11 queries, 10M+50M) | 0.79× loss | 0.33× loss | 12.43× |
+| Light (30 queries, not the headline) | 9.86× | 37.02× | 11.50× |
+| Medium (16 queries) | 1.65× | 2.26× | 19.05× |
+| Heavy (11 queries, 10M+50M) | 1.00× tie | 0.44× loss | 13.72× |
 
-Full sort of 1M ints is **1.88×** vs DuckDB (was 0.041×). 10M COUNT is a tie (1.01×) at 1.031 s / 0.291 s on 4 threads; RSS 20.5 MiB vs DuckDB 164 MiB. High-card GROUP BY (1M keys at 10M rows) is still a large loss (11.3 s vs 1.56 s). One-process batch of 500 files: Blood 5.07 ms, DuckDB 82.4 ms, Polars 176 ms, Miller 96.5 ms. Clean Blood build 4.93 s; incremental 0.274 s. Binary 902 KiB.
+Full sort of 1M ints is **1.71×** vs DuckDB (0.174 s / 0.298 s). 10M COUNT is **1.15×** at 0.883 s (4t 0.192 s / 2.01×); RSS 36.5 MiB vs DuckDB 165 MiB at 1 thread. High-card GROUP BY (1M keys at 10M rows) is 2.13 s / 291 MiB vs DuckDB 1.54 s (was 11.3 s / 1.13 GiB). One-process batch of 500 files: Blood 3.17 ms, DuckDB 83.6 ms, Polars 176 ms, Miller 94.6 ms. Clean Blood build 5.97 s; incremental 0.293 s. Binary 954 KiB.
 
 Startup-adjusted light (not the headline) is in [COMPARISON.md](COMPARISON.md).
 
@@ -74,7 +76,7 @@ Full tables, noisy cells, and every loss: [COMPARISON.md](COMPARISON.md). Raw ro
 
 ## Architecture
 
-`find_struct` scans 32-byte lanes for `,` / `"` / CR / LF. Hot paths (`kernel.blood`) project typed columns only: `Map<i64>` / `Map<str>` aggregates, radix i64 sort, bounded top-N, integer join hash. Parallel splits are quote-aware positional `pread`s. Scan/filter/COUNT read 8 MiB chunks with carry-over for a partial record; RSS does not follow file size on those paths.
+`find_struct` scans 32-byte lanes for `,` / `"` / CR / LF. COUNT of unquoted files uses SIMD newline popcount over a reused 32 MiB buffer. Hot paths (`kernel.blood` / `ht.blood`) project typed columns: open-addressing i64/str GROUP BY tables with flat aggregate arrays, radix i64 sort, bounded top-N, integer join hash. Parallel splits are quote-aware positional `pread`s. Scan/filter/COUNT stay chunked so RSS does not follow file size on those paths.
 
 Join and high-cardinality `GROUP BY` still materialize their tables. Fallback SQL (multi-column group keys, expressions) can still `Fs.read` a file.
 

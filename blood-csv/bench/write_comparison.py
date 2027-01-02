@@ -155,6 +155,25 @@ def noisy_cells(mode: str, tiers: tuple[str, ...] | None = None) -> list[str]:
     return out
 
 
+def noisy_by_engine(mode: str, tiers: tuple[str, ...] | None = None) -> str:
+    from collections import defaultdict
+    d: dict[str, list[str]] = defaultdict(list)
+    for r in RES.get(mode, []):
+        if tiers and r.get("tier") not in tiers:
+            continue
+        for eng, m in (r.get("engines") or {}).items():
+            if m.get("ok") and m.get("noisy"):
+                d[eng].append(r["id"])
+    if not d:
+        return "none"
+    parts = []
+    for eng in ("blood", "duckdb", "polars", "miller", "rust", "cpp"):
+        if eng not in d:
+            continue
+        parts.append(f"{eng} {len(d[eng])}: " + ", ".join(d[eng]))
+    return "; ".join(parts) if parts else "none"
+
+
 def find_job(mode: str, job_id: str) -> dict:
     for r in RES.get(mode, []):
         if r.get("id") == job_id:
@@ -175,6 +194,11 @@ def engine_fixes() -> str:
     dgh = eng("thread_1", "heavy:numeric_10m.csv:group_high", "duckdb")
     extra = (RES.get("extra") or {}).get("group_high_card_1t") or {}
     gh50 = extra.get("numeric_50m.csv") or {}
+    sort1 = eng("thread_1", "medium:numeric_1m.csv:sort", "blood")
+    dsort = eng("thread_1", "medium:numeric_1m.csv:sort", "duckdb")
+    sort_s = fmt_s(sort1.get("median_s")) if sort1.get("ok") else "—"
+    dsort_s = fmt_s(dsort.get("median_s")) if dsort.get("ok") else "—"
+    sort_x = speedup(dsort, sort1)
     c1s = fmt_s(c1.get("median_s")) if c1.get("ok") else "—"
     c4s = fmt_s(c4.get("median_s")) if c4.get("ok") else "—"
     d1s = fmt_s(d1.get("median_s")) if d1.get("ok") else "—"
@@ -191,7 +215,7 @@ def engine_fixes() -> str:
     return "\n".join([
         "| Path | Root cause | Before (2b34f57) | After |",
         "|---|---|---|---|",
-        "| FULL SORT 1M int64 | cloned `Vec<Value>` per comparison | 7.43 s vs DuckDB 0.31 s | **0.166 s** (1.88× vs DuckDB 0.313 s); radix i64 keys + `Bytes.push_i64` |",
+        f"| FULL SORT 1M int64 | cloned `Vec<Value>` per comparison | 7.43 s vs DuckDB 0.31 s | **{sort_s}** ({fmt_x(sort_x)} vs DuckDB {dsort_s}); radix i64 keys + `Bytes.push_i64` |",
         f"| HIGH-CARD GROUP BY | `Map<i64,GRow>` + per-key `Vec<Value>` (~1.2 KB/key) | 100k keys 0.640 s / 298 MiB; 1M keys 11.29 s / 1.13 GiB | open-addressing SoA: 100k keys **{gh1s} / {gh1rss}**; 1M keys **{gh10s} / {gh10rss}** (DuckDB {dgh_s}); 5M keys **{gh50s} / {gh50rss}** |",
         f"| 1-THREAD COUNT 10M | chunk concat + lost newline SIMD + 8 MiB copies | 0.636 s whole-file mmap → 1.031 s / 20.5 MiB after chunked I/O | in-place 32 MiB reused buffer + newline popcount: **{c1s} / {rss_c}** (4t {c4s}; DuckDB 1t {d1s}) |",
         f"| MEMORY | whole-file `Fs.read` | RSS ≈ file size (10M COUNT ~256 MiB) | COUNT RSS **{rss_c}** (10M), **{rss_50}** (50M, file 1.52 GiB); GROUP BY RSS follows the hash table, not the file |",
@@ -448,9 +472,9 @@ Win / loss / tie is in the vs-peer columns. `*` on a time cell means that engine
 
 All-cores (all tiers): {len(noisya)} — {", ".join(noisya) if noisya else "none"}.
 
-Medium/heavy 1-thread: {len(noisy1_mh)} — {", ".join(noisy1_mh) if noisy1_mh else "none"}.
+Medium/heavy 1-thread ({len(noisy1_mh)}): {noisy_by_engine("thread_1", ("medium", "heavy"))}.
 
-Medium/heavy all-cores: {len(noisya_mh)} — {", ".join(noisya_mh) if noisya_mh else "none"}.
+Medium/heavy all-cores ({len(noisya_mh)}): {noisy_by_engine("thread_all", ("medium", "heavy"))}.
 
 Light cells may stay noisy (startup); that is labelled with `*`.
 
