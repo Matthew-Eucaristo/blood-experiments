@@ -1,0 +1,211 @@
+namespace blood_csv
+
+test "SIMD structural scan matches scalar on every offset" {
+    let data = b"a,b\n\"c,d\"\r\nx,y,z\n"
+    let i: u64 = 0
+    while i <= data.len() {
+        let a = find_struct(data, i, data.len())
+        let b = find_struct_scalar(data, i, data.len())
+        assert a == b
+        i += 1
+    }
+}
+
+test "quoted unicode with escaped quotes" {
+    let src = std.bytes.of_str("h\n\"say \"\"hi\"\" 日\"\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let spans: Vec<Span> = []
+    let nxt = parse_record(buf, schema.body_start, mut spans)?
+    assert nxt is .Some(_)
+    assert field_text(buf, spans[0]) == "say \"hi\" 日"
+}
+
+test "RFC 4180 quotes escaped quotes and embedded newlines" {
+    let src = std.bytes.of_str("h1,h2\n\"a,b\",\"c\"\"d\"\n\"e\nf\",g\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 16, Map.new())?
+    assert schema.names.len() == 2
+    assert schema.names[0] == "h1"
+    let spans: Vec<Span> = []
+    let pos = schema.body_start
+    let nxt = parse_record(buf, pos, mut spans)?
+    assert nxt is .Some(_)
+    assert spans.len() == 2
+    assert field_text(buf, spans[0]) == "a,b"
+    assert field_text(buf, spans[1]) == "c\"d"
+    pos = nxt ?? pos
+    let nxt2 = parse_record(buf, pos, mut spans)?
+    assert nxt2 is .Some(_)
+    assert field_text(buf, spans[0]) == "e\nf"
+    assert field_text(buf, spans[1]) == "g"
+}
+
+test "empty field is null, quoted empty is empty string" {
+    let src = std.bytes.of_str("a,b,c\n,x,\"\"\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let spans: Vec<Span> = []
+    let nxt = parse_record(buf, schema.body_start, mut spans)?
+    assert nxt is .Some(_)
+    assert field_is_null(spans[0])
+    assert field_text(buf, spans[1]) == "x"
+    assert !field_is_null(spans[2])
+    assert field_text(buf, spans[2]) == ""
+}
+
+test "CRLF missing final newline and wide rows" {
+    let src = std.bytes.of_str("a,b,c,d,e\r\n1,2,3,4,5")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    assert schema.names.len() == 5
+    let n = count_data_rows(buf, schema.body_start)?
+    assert n == 1
+}
+
+test "unclosed quote is an error" {
+    let src = std.bytes.of_str("a\n\"noend")
+    let buf = src.view_of()
+    let spans: Vec<Span> = []
+    let hit = false
+    try {
+        let _ = parse_record(buf, 2, mut spans)?
+    } catch {
+        Error { .. } => { hit = true }
+    }
+    assert hit
+}
+
+test "chunk boundaries at every offset of a quoted-newline file" {
+    let src = std.bytes.of_str("h\n\"a\nb\",1\nc,2\n")
+    let buf = src.view_of()
+    let full: Vec<str> = []
+    let spans: Vec<Span> = []
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let pos = schema.body_start
+    loop {
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = ""
+        for sp in spans {
+            row.push(field_text(buf, sp))
+            row.push("|")
+        }
+        full.push(row)
+        pos = nxt ?? pos
+    }
+    let off: u64 = 0
+    while off <= buf.len() {
+        let split = next_record_start(buf, off, true)?
+        let got: Vec<str> = []
+        pos = schema.body_start
+        loop {
+            if pos >= split { break }
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            let row = ""
+            for sp in spans {
+                row.push(field_text(buf, sp))
+                row.push("|")
+            }
+            got.push(row)
+            pos = nxt ?? pos
+        }
+        pos = split
+        loop {
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            let row = ""
+            for sp in spans {
+                row.push(field_text(buf, sp))
+                row.push("|")
+            }
+            got.push(row)
+            pos = nxt ?? pos
+        }
+        assert got.len() == full.len()
+        let i: u64 = 0
+        while i < full.len() {
+            assert got[i] == full[i]
+            i += 1
+        }
+        off += 1
+    }
+    let nchunks: u64 = 1
+    while nchunks <= 4 {
+        let ranges = chunk_ranges(buf, schema.body_start, nchunks)?
+        let total: u64 = 0
+        for r in ranges {
+            let n = count_data_rows(buf[0..r.1], r.0)?
+            total += n
+        }
+        assert total == full.len()
+        nchunks += 1
+    }
+}
+
+test "date unix epoch and leap day" {
+    assert days_from_ymd(1970, 1, 1) == 0
+    assert parse_date_bytes(b"1970-01-01") is .Some(0)
+    assert parse_date_bytes(b"2024-02-29") is .Some(_)
+    assert parse_date_bytes(b"2023-02-29") is .None
+    assert format_date(0) == "1970-01-01"
+}
+
+test "int overflow classifies as float when it parses as double" {
+    let k = classify_field(b"9223372036854775808", false)
+    assert k is .Float
+}
+
+test "type inference int float string date" {
+    let src = std.bytes.of_str("i,f,s,d\n1,1.5,hi,2020-01-02\n2,2,there,2020-01-03\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 16, Map.new())?
+    assert schema.types[0] is .Int
+    assert schema.types[1] is .Float
+    assert schema.types[2] is .Str
+    assert schema.types[3] is .Date
+}
+
+test "count_nl_unquoted matches count_records_range" {
+    let src = std.bytes.of_str("h\n1,2\n3,4\n5,6")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let n = count_records_range(buf, schema.body_start, buf.len())
+    match count_nl_unquoted(buf, schema.body_start, buf.len()) {
+        .Some(p) => {
+            let got = p.0 + if p.1 < buf.len() { 1 } else { 0 }
+            assert got == n
+        }
+        .None => assert false
+    }
+    let q = std.bytes.of_str("h\n\"a\"\n1\n")
+    assert count_nl_unquoted(q.view_of(), 0, q.len()) is .None
+}
+
+test "unquoted newline count matches parse_record" {
+    let src = std.bytes.of_str("h\n\"a\nb\",1\nc,2\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let parsed = record_starts(buf, true)?
+    assert count_records_range(buf, schema.body_start, buf.len()) == parsed.len()
+}
+
+test "last_record_end stops before a partial quoted record" {
+    let complete = std.bytes.of_str("1,a\n2,b\n")
+    assert last_record_end(complete.view_of()) == complete.len()
+    let partial = std.bytes.of_str("1,a\n2,\"no")
+    assert last_record_end(partial.view_of()) == 4
+}
+
+test "quote-aware chunk ranges cover every row" {
+    let src = std.bytes.of_str("h\n1\n2\n3\n4\n")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let ranges = chunk_ranges(buf, schema.body_start, 3)?
+    let n: u64 = 0
+    for r in ranges {
+        n += count_records_range(buf, r.0, r.1)
+    }
+    assert n == 4
+}

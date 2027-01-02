@@ -1,0 +1,7 @@
+/// blood-csv: a from-scratch CSV reader and SQL subset in Blood.
+Package {
+    name: "blood_csv"
+    version: "0.1.0"
+    entry: "blood_csv.main"
+    toolchain: "0.0.28"
+}

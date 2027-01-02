@@ -1,0 +1,45 @@
+namespace blood_csv
+
+test "i64 open addressing insert grow and lookup" {
+    let ht = i64ht_new([(.Sum, 0u64)])
+    let i: i64 = 0
+    while i < 2000 {
+        let slot = i64ht_put(mut ht, i)
+        ht.aggs[slot].sum_i = i
+        ht.aggs[slot].nn = 1
+        i += 1
+    }
+    assert ht.used == 2000
+    i = 0
+    while i < 2000 {
+        let slot = i64ht_put(mut ht, i)
+        assert ht.keys[slot] == i
+        assert ht.aggs[slot].sum_i == i
+        i += 1
+    }
+    assert ht.used == 2000
+}
+
+test "i64 set distinct count" {
+    let s = i64set_new()
+    assert i64set_insert(mut s, 1)
+    assert i64set_insert(mut s, 2)
+    assert !i64set_insert(mut s, 1)
+    let i: i64 = 0
+    while i < 500 {
+        let _ = i64set_insert(mut s, i)
+        i += 1
+    }
+    assert s.used == 500
+}
+
+test "str ht hashes bytes without per-row clone of hits" {
+    let ht = strht_new([(.CountAll, 0u64)])
+    let a = strht_put_bytes(mut ht, b"kyoto")
+    let b = strht_put_bytes(mut ht, b"kyoto")
+    assert a == b
+    assert ht.used == 1
+    let c = strht_put_bytes(mut ht, b"oslo")
+    assert c != a
+    assert ht.used == 2
+}

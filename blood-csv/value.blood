@@ -1,0 +1,400 @@
+namespace blood_csv
+
+pub struct Error {
+    pub msg: str
+}
+
+pub fn err(msg: str) -> Error {
+    Error { msg: msg.clone() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ColType {
+    Int
+    Float
+    Str
+    Date
+}
+
+pub fn ColType.name(t: ColType) -> str {
+    match t {
+        .Int => "int64"
+        .Float => "double"
+        .Str => "string"
+        .Date => "date"
+    }
+}
+
+pub fn parse_col_type(s: str) -> ColType fails { Error } {
+    let t = ascii_lower_owned(s)
+    if t == "int" || t == "int64" || t == "bigint" || t == "i64" { return .Int }
+    if t == "float" || t == "double" || t == "f64" { return .Float }
+    if t == "str" || t == "string" || t == "text" || t == "varchar" { return .Str }
+    if t == "date" { return .Date }
+    fail err("unknown column type '${s}' (want int64, double, string, date)")
+}
+
+pub enum Value {
+    Null
+    Int(i64)
+    Float(f64)
+    Str(str)
+    Date(i32)
+}
+
+pub fn Value.is_null(v: Value) -> bool {
+    v is .Null
+}
+
+pub fn Value.ty(v: Value) -> Option<ColType> {
+    match v {
+        .Null => .None
+        .Int(_) => .Some(.Int)
+        .Float(_) => .Some(.Float)
+        .Str(_) => .Some(.Str)
+        .Date(_) => .Some(.Date)
+    }
+}
+
+pub fn ascii_lower_owned(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+pub fn ascii_eq_ci(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a, b)
+}
+
+pub fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+pub fn month_days(y: i64, m: i64) -> i64 {
+    if m == 1 || m == 3 || m == 5 || m == 7 || m == 8 || m == 10 || m == 12 { return 31 }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    if m == 2 {
+        if is_leap(y) { 29 } else { 28 }
+    } else {
+        0
+    }
+}
+
+/// Unix epoch days (1970-01-01 = 0). Howard Hinnant civil_from_days inverse.
+pub fn days_from_ymd(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let adj = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * adj + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+pub fn ymd_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    (year, m, d)
+}
+
+pub fn parse_date_bytes(b: [u8]) -> Option<i32> {
+    if b.len() != 10 { return .None }
+    if b[4] != '-' || b[7] != '-' { return .None }
+    let y = parse_fixed4(b, 0) ?? return .None
+    let mo = parse_fixed2(b, 5) ?? return .None
+    let d = parse_fixed2(b, 8) ?? return .None
+    if mo < 1 || mo > 12 { return .None }
+    let dim = month_days(y, mo)
+    if d < 1 || d > dim { return .None }
+    let days = days_from_ymd(y, mo, d)
+    if days < std.i32.MIN.to_i64() || days > std.i32.MAX.to_i64() { return .None }
+    .Some(days.to_i32())
+}
+
+priv fn parse_fixed4(b: [u8], at: u64) -> Option<i64> {
+    let a0 = b[at]
+    let a1 = b[at + 1]
+    let a2 = b[at + 2]
+    let a3 = b[at + 3]
+    if a0 < '0' || a0 > '9' { return .None }
+    if a1 < '0' || a1 > '9' { return .None }
+    if a2 < '0' || a2 > '9' { return .None }
+    if a3 < '0' || a3 > '9' { return .None }
+    .Some((a0 - '0').to_i64() * 1000 + (a1 - '0').to_i64() * 100 + (a2 - '0').to_i64() * 10 + (a3 - '0').to_i64())
+}
+
+priv fn parse_fixed2(b: [u8], at: u64) -> Option<i64> {
+    let a0 = b[at]
+    let a1 = b[at + 1]
+    if a0 < '0' || a0 > '9' { return .None }
+    if a1 < '0' || a1 > '9' { return .None }
+    .Some((a0 - '0').to_i64() * 10 + (a1 - '0').to_i64())
+}
+
+pub fn format_date(days: i32) -> str {
+    let t = ymd_from_days(days.to_i64())
+    let y = t.0
+    let m = t.1
+    let d = t.2
+    let out = ""
+    if y < 0 {
+        out.push("-")
+        push_pad(mut out, (0 - y).to_u64(), 4)
+    } else {
+        push_pad(mut out, y.to_u64(), 4)
+    }
+    out.push("-")
+    push_pad(mut out, m.to_u64(), 2)
+    out.push("-")
+    push_pad(mut out, d.to_u64(), 2)
+    out
+}
+
+priv fn push_pad(mut s: str, n: u64, width: u64) {
+    let tmp = ""
+    std.text.push_u64(mut tmp, n)
+    let pad = if tmp.len() >= width { 0 } else { width - tmp.len() }
+    let i: u64 = 0
+    while i < pad {
+        s.push("0")
+        i += 1
+    }
+    s.push(tmp)
+}
+
+pub fn looks_like_int(b: [u8]) -> bool {
+    if b.len() == 0 { return false }
+    let i: u64 = 0
+    if b[0] == '+' || b[0] == '-' {
+        if b.len() == 1 { return false }
+        i = 1
+    }
+    while i < b.len() {
+        let c = b[i]
+        if c < '0' || c > '9' { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn looks_like_float(b: [u8]) -> bool {
+    try {
+        let _ = std.num.parse_f64_bytes(b)?
+        true
+    } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Null
+    Int
+    Float
+    Date
+    Str
+}
+
+pub fn classify_field(b: [u8], quoted: bool) -> Kind {
+    if b.len() == 0 {
+        if quoted { return .Str }
+        return .Null
+    }
+    if looks_like_int(b) {
+        try {
+            let _ = std.num.parse_i64_bytes(b)?
+            return .Int
+        } catch {
+            std.Overflow {} => {
+                if looks_like_float(b) { return .Float }
+                return .Str
+            }
+            std.Malformed { .. } => {}
+        }
+    }
+    if parse_date_bytes(b) is .Some(_) { return .Date }
+    if looks_like_float(b) { return .Float }
+    .Str
+}
+
+pub fn lub_type(a: ColType, k: Kind) -> ColType {
+    match k {
+        .Null => a
+        .Str => .Str
+        .Date => {
+            match a {
+                .Date => .Date
+                .Str => .Str
+                .Int => .Str
+                .Float => .Str
+            }
+        }
+        .Int => {
+            match a {
+                .Int => .Int
+                .Float => .Float
+                .Date => .Str
+                .Str => .Str
+            }
+        }
+        .Float => {
+            match a {
+                .Int => .Float
+                .Float => .Float
+                .Date => .Str
+                .Str => .Str
+            }
+        }
+    }
+}
+
+pub fn encode_value(v: Value) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    match v {
+        .Null => { b.push_byte(0) }
+        .Int(n) => {
+            b.push_byte(1)
+            b.push_u64_le(std.i64.cast_unsigned(n))
+        }
+        .Float(x) => {
+            b.push_byte(2)
+            b.push_u64_le(x.to_bits())
+        }
+        .Str(s) => {
+            b.push_byte(3)
+            b.push_u32_le(s.len().to_u32())
+            b.push_str(s)
+        }
+        .Date(d) => {
+            b.push_byte(4)
+            b.push_u32_le(std.i32.cast_unsigned(d))
+        }
+    }
+    b.into_vec()
+}
+
+pub fn cmp_value(a: Value, b: Value) -> std.Ordering {
+    // NULLS LAST for ASC (SQL default used here; DESC inverts at the call site).
+    match (a, b) {
+        (.Null, .Null) => .Equal
+        (.Null, _) => .Greater
+        (_, .Null) => .Less
+        (.Int(x), .Int(y)) => x.cmp(y)
+        (.Float(x), .Float(y)) => cmp_f64(x, y)
+        (.Int(x), .Float(y)) => cmp_f64(x.to_f64(), y)
+        (.Float(x), .Int(y)) => cmp_f64(x, y.to_f64())
+        (.Date(x), .Date(y)) => x.cmp(y)
+        (.Str(x), .Str(y)) => x.cmp(y)
+        (.Int(x), .Str(y)) => format_i64(x).cmp(y)
+        (.Str(x), .Int(y)) => x.cmp(format_i64(y))
+        (.Float(x), .Str(y)) => format_f64(x).cmp(y)
+        (.Str(x), .Float(y)) => x.cmp(format_f64(y))
+        (.Date(x), .Str(y)) => format_date(x).cmp(y)
+        (.Str(x), .Date(y)) => x.cmp(format_date(y))
+        (.Int(x), .Date(y)) => x.cmp(y.to_i64())
+        (.Date(x), .Int(y)) => x.to_i64().cmp(y)
+        (.Float(x), .Date(y)) => cmp_f64(x, y.to_i64().to_f64())
+        (.Date(x), .Float(y)) => cmp_f64(x.to_i64().to_f64(), y)
+    }
+}
+
+pub fn cmp_f64(a: f64, b: f64) -> std.Ordering {
+    if std.f64.is_nan(a) && std.f64.is_nan(b) { return .Equal }
+    if std.f64.is_nan(a) { return .Greater }
+    if std.f64.is_nan(b) { return .Less }
+    a.cmp(b)
+}
+
+pub fn format_i64(n: i64) -> str {
+    let s = ""
+    std.text.push_i64(mut s, n)
+    s
+}
+
+pub fn format_f64(x: f64) -> str {
+    "${x}"
+}
+
+pub fn value_to_csv(v: Value) -> str {
+    match v {
+        .Null => ""
+        .Int(n) => format_i64(n)
+        .Float(x) => format_f64(x)
+        .Date(d) => format_date(d)
+        .Str(s) => csv_quote_if_needed(s)
+    }
+}
+
+pub fn csv_quote_if_needed(s: str) -> str {
+    let b: [u8] = s
+    let need = s.len() == 0
+    if !need {
+        for i in 0..b.len() {
+            let c = b[i]
+            if c == ',' || c == '"' || c == '\n' || c == '\r' {
+                need = true
+                break
+            }
+        }
+    }
+    if !need { return s.clone() }
+    let raw: Vec<u8> = []
+    raw.push('"')
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '"' {
+            raw.push('"')
+            raw.push('"')
+        } else {
+            raw.push(c)
+        }
+    }
+    raw.push('"')
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+pub fn value_raw_text(v: Value) -> str {
+    match v {
+        .Null => ""
+        .Int(n) => format_i64(n)
+        .Float(x) => format_f64(x)
+        .Date(d) => format_date(d)
+        .Str(s) => s.clone()
+    }
+}
+
+pub fn eq_value(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true
+        (.Int(x), .Int(y)) => x == y
+        (.Float(x), .Float(y)) => x.to_bits() == y.to_bits()
+        (.Int(x), .Float(y)) => x.to_f64() == y
+        (.Float(x), .Int(y)) => x == y.to_f64()
+        (.Date(x), .Date(y)) => x == y
+        (.Str(x), .Str(y)) => x == y
+        _ => false
+    }
+}
+
+pub fn like_match(s: str, needle: str, kind: LikeKind) -> bool {
+    match kind {
+        .Exact => s == needle
+        .Prefix => s.starts_with(needle)
+        .Suffix => s.ends_with(needle)
+        .Contains => s.contains(needle)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum LikeKind {
+    Exact
+    Prefix
+    Suffix
+    Contains
+}

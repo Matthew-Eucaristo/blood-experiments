@@ -1,0 +1,748 @@
+namespace blood_csv
+
+@derive(Show)
+pub enum Tok {
+    Eof
+    Ident(str)
+    QIdent(str)
+    Str(str)
+    Int(i64)
+    Float(f64)
+    Star
+    Comma
+    Dot
+    LParen
+    RParen
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Plus
+    Minus
+    Slash
+    Percent
+}
+
+pub struct Lexer {
+    src: str
+    pos: u64
+}
+
+pub fn lex_all(src: str) -> Vec<Tok> fails { Error } {
+    let lx = Lexer { src: src.clone(), pos: 0 }
+    let out: Vec<Tok> = []
+    loop {
+        let t = lex_one(mut lx)?
+        let done = t is .Eof
+        out.push(t)
+        if done { break }
+    }
+    out
+}
+
+priv fn lpeek(lx: Lexer) -> u8 {
+    if lx.pos < lx.src.len() { lx.src.byte(lx.pos) } else { 0 }
+}
+
+priv fn lpeek2(lx: Lexer) -> u8 {
+    if lx.pos + 1 < lx.src.len() { lx.src.byte(lx.pos + 1) } else { 0 }
+}
+
+priv fn lbump(mut lx: Lexer) {
+    if lx.pos < lx.src.len() { lx.pos += 1 }
+}
+
+priv fn lskip(mut lx: Lexer) {
+    loop {
+        let c = lpeek(lx)
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            lbump(mut lx)
+        } else if c == '-' && lpeek2(lx) == '-' {
+            while lx.pos < lx.src.len() && lpeek(lx) != '\n' { lbump(mut lx) }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn is_ident_start(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+priv fn is_ident_cont(c: u8) -> bool {
+    is_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+priv fn lex_one(mut lx: Lexer) -> Tok fails { Error } {
+    lskip(mut lx)
+    if lx.pos >= lx.src.len() { return .Eof }
+    let c = lpeek(lx)
+    if is_ident_start(c) { return lex_ident(mut lx) }
+    if c >= '0' && c <= '9' { return lex_number(mut lx)? }
+    if c == '\'' { return lex_string(mut lx)? }
+    if c == '"' { return lex_qident(mut lx)? }
+    if c == '*' { lbump(mut lx); return .Star }
+    if c == ',' { lbump(mut lx); return .Comma }
+    if c == '.' { lbump(mut lx); return .Dot }
+    if c == '(' { lbump(mut lx); return .LParen }
+    if c == ')' { lbump(mut lx); return .RParen }
+    if c == '+' { lbump(mut lx); return .Plus }
+    if c == '-' { lbump(mut lx); return .Minus }
+    if c == '/' { lbump(mut lx); return .Slash }
+    if c == '%' { lbump(mut lx); return .Percent }
+    if c == '=' { lbump(mut lx); return .Eq }
+    if c == '!' && lpeek2(lx) == '=' { lbump(mut lx); lbump(mut lx); return .Ne }
+    if c == '<' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .Le }
+        if lpeek(lx) == '>' { lbump(mut lx); return .Ne }
+        return .Lt
+    }
+    if c == '>' {
+        lbump(mut lx)
+        if lpeek(lx) == '=' { lbump(mut lx); return .Ge }
+        return .Gt
+    }
+    fail err("sql: unexpected character at byte ${lx.pos}")
+}
+
+priv fn lex_ident(mut lx: Lexer) -> Tok {
+    let start = lx.pos
+    lbump(mut lx)
+    while is_ident_cont(lpeek(lx)) { lbump(mut lx) }
+    let s = lx.src[start..lx.pos].clone()
+    .Ident(s)
+}
+
+priv fn lex_qident(mut lx: Lexer) -> Tok fails { Error } {
+    lbump(mut lx)
+    let b = std.bytes.Bytes.new()
+    loop {
+        if lx.pos >= lx.src.len() { fail err("sql: unclosed quoted identifier") }
+        let c = lpeek(lx)
+        if c == '"' {
+            lbump(mut lx)
+            if lpeek(lx) == '"' {
+                b.push_byte('"')
+                lbump(mut lx)
+            } else {
+                break
+            }
+        } else {
+            b.push_byte(c)
+            lbump(mut lx)
+        }
+    }
+    .QIdent(std.text.from_utf8_lossy(b.view_of()))
+}
+
+priv fn lex_string(mut lx: Lexer) -> Tok fails { Error } {
+    lbump(mut lx)
+    let b = std.bytes.Bytes.new()
+    loop {
+        if lx.pos >= lx.src.len() { fail err("sql: unclosed string literal") }
+        let c = lpeek(lx)
+        if c == '\'' {
+            lbump(mut lx)
+            if lpeek(lx) == '\'' {
+                b.push_byte('\'')
+                lbump(mut lx)
+            } else {
+                break
+            }
+        } else {
+            b.push_byte(c)
+            lbump(mut lx)
+        }
+    }
+    .Str(std.text.from_utf8_lossy(b.view_of()))
+}
+
+priv fn lex_number(mut lx: Lexer) -> Tok fails { Error } {
+    let start = lx.pos
+    while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    let is_float = false
+    if lpeek(lx) == '.' && lpeek2(lx) >= '0' && lpeek2(lx) <= '9' {
+        is_float = true
+        lbump(mut lx)
+        while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    }
+    let e = lpeek(lx)
+    if e == 'e' || e == 'E' {
+        is_float = true
+        lbump(mut lx)
+        if lpeek(lx) == '+' || lpeek(lx) == '-' { lbump(mut lx) }
+        if !(lpeek(lx) >= '0' && lpeek(lx) <= '9') { fail err("sql: bad exponent") }
+        while lpeek(lx) >= '0' && lpeek(lx) <= '9' { lbump(mut lx) }
+    }
+    let slice = lx.src[start..lx.pos]
+    let bytes: [u8] = slice
+    if is_float {
+        try {
+            .Float(std.num.parse_f64_bytes(bytes)?)
+        } catch {
+            std.Malformed { .. } => fail err("sql: bad float literal")
+        }
+    } else {
+        try {
+            .Int(std.num.parse_i64_bytes(bytes)?)
+        } catch {
+            std.Overflow {} => fail err("sql: integer literal overflow")
+            std.Malformed { .. } => fail err("sql: bad integer literal")
+        }
+    }
+}
+
+pub enum Expr {
+    Col { table: str, name: str, quoted: bool }
+    Star { table: str }
+    Lit(Value)
+    CountAll
+    Count(Box<Expr>)
+    CountDistinct(Box<Expr>)
+    Sum(Box<Expr>)
+    Avg(Box<Expr>)
+    Min(Box<Expr>)
+    Max(Box<Expr>)
+    Not(Box<Expr>)
+    Neg(Box<Expr>)
+    And(Box<Expr>, Box<Expr>)
+    Or(Box<Expr>, Box<Expr>)
+    Add(Box<Expr>, Box<Expr>)
+    Sub(Box<Expr>, Box<Expr>)
+    Mul(Box<Expr>, Box<Expr>)
+    Div(Box<Expr>, Box<Expr>)
+    Cmp(CmpOp, Box<Expr>, Box<Expr>)
+    IsNull { inner: Box<Expr>, not: bool }
+    Like { inner: Box<Expr>, pat: str, kind: LikeKind }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CmpOp {
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+}
+
+pub struct SelectItem {
+    pub expr: Expr
+    pub alias: str
+}
+
+pub struct TableRef {
+    pub name: str
+    pub path: str
+    pub alias: str
+    pub quoted: bool
+}
+
+pub struct Join {
+    pub table: TableRef
+    pub left: Expr
+    pub right: Expr
+}
+
+pub struct Order {
+    pub expr: Expr
+    pub desc: bool
+}
+
+pub struct Query {
+    pub selects: Vec<SelectItem>
+    pub from: TableRef
+    pub join: Option<Join>
+    pub where_e: Option<Expr>
+    pub group_by: Vec<Expr>
+    pub having: Option<Expr>
+    pub order_by: Vec<Order>
+    pub limit: Option<u64>
+}
+
+pub struct Parser {
+    toks: Vec<Tok>
+    i: u64
+}
+
+priv fn cur(p: Parser) -> Tok {
+    if p.i < p.toks.len() { p.toks[p.i].clone() } else { .Eof }
+}
+
+priv fn bump(mut p: Parser) {
+    if p.i < p.toks.len() { p.i += 1 }
+}
+
+priv fn ident_text(t: Tok) -> Option<(str, bool)> {
+    match t {
+        .Ident(s) => .Some((s.clone(), false))
+        .QIdent(s) => .Some((s.clone(), true))
+        .Str(s) => .Some((s.clone(), true))
+        _ => .None
+    }
+}
+
+priv fn kw(t: Tok, word: str) -> bool {
+    if t is .Ident(s) { ascii_eq_ci(s, word) } else { false }
+}
+
+priv fn eat_kw(mut p: Parser, word: str) -> bool {
+    if kw(cur(p), word) { bump(mut p); true } else { false }
+}
+
+priv fn expect_kw(mut p: Parser, word: str) fails { Error } {
+    if !eat_kw(mut p, word) { fail err("sql: expected ${word}") }
+}
+
+pub fn parse_sql(src: str) -> Query fails { Error } {
+    let toks = lex_all(src)?
+    let p = Parser { toks, i: 0 }
+    reject_unsupported(p)?
+    if !eat_kw(mut p, "select") { fail err("sql: expected SELECT") }
+    let selects = parse_select_list(mut p)?
+    expect_kw(mut p, "from")?
+    let from = parse_table_ref(mut p)?
+    let join: Option<Join> = .None
+    if eat_kw(mut p, "inner") {
+        expect_kw(mut p, "join")?
+        join = .Some(parse_join_rest(mut p)?)
+    } else if eat_kw(mut p, "join") {
+        join = .Some(parse_join_rest(mut p)?)
+    }
+    let where_e: Option<Expr> = .None
+    if eat_kw(mut p, "where") {
+        where_e = .Some(parse_expr(mut p)?)
+    }
+    let group_by: Vec<Expr> = []
+    if eat_kw(mut p, "group") {
+        expect_kw(mut p, "by")?
+        group_by = parse_expr_list(mut p)?
+    }
+    let having: Option<Expr> = .None
+    if eat_kw(mut p, "having") {
+        having = .Some(parse_expr(mut p)?)
+    }
+    let order_by: Vec<Order> = []
+    if eat_kw(mut p, "order") {
+        expect_kw(mut p, "by")?
+        order_by = parse_order_list(mut p)?
+    }
+    let limit: Option<u64> = .None
+    if eat_kw(mut p, "limit") {
+        if cur(p) is .Int(n) {
+            if n < 0 { fail err("sql: LIMIT must be non-negative") }
+            bump(mut p)
+            limit = .Some(n.to_u64())
+        } else {
+            fail err("sql: LIMIT needs an integer")
+        }
+    }
+    if !(cur(p) is .Eof) && !(cur(p) is .Ident(_)) {
+        fail err("sql: unexpected token after statement")
+    }
+    if cur(p) is .Ident(s) {
+        fail err("sql: unexpected token '${s}'")
+    }
+    Query { selects, from, join, where_e, group_by, having, order_by, limit }
+}
+
+priv fn reject_unsupported(p: Parser) fails { Error } {
+    for t in p.toks {
+        if t is .Ident(s) {
+            let w = ascii_lower_owned(s)
+            if w == "union" || w == "except" || w == "intersect" || w == "with" || w == "window" || w == "over" || w == "case" || w == "when" || w == "left" || w == "right" || w == "full" || w == "outer" || w == "cross" || w == "exists" || w == "between" || w == "in" || w == "cast" || w == "offset" || w == "fetch" || w == "values" || w == "create" || w == "insert" || w == "update" || w == "delete" {
+                fail err("sql: unsupported keyword ${s}")
+            }
+        }
+    }
+}
+
+priv fn parse_join_rest(mut p: Parser) -> Join fails { Error } {
+    let table = parse_table_ref(mut p)?
+    expect_kw(mut p, "on")?
+    let cond = parse_expr(mut p)?
+    match cond {
+        .Cmp(op, l, r) => {
+            if !(op is .Eq) { fail err("sql: only inner equi-join (ON a = b) is supported") }
+            Join { table, left: l.get(), right: r.get() }
+        }
+        _ => fail err("sql: only inner equi-join (ON a = b) is supported")
+    }
+}
+
+priv fn parse_table_ref(mut p: Parser) -> TableRef fails { Error } {
+    let t = cur(p)
+    if ident_text(t) is .Some(pair) {
+        bump(mut p)
+        let name = pair.0
+        let quoted = pair.1
+        let alias = name.clone()
+        if eat_kw(mut p, "as") {
+            if ident_text(cur(p)) is .Some(a) {
+                bump(mut p)
+                alias = a.0
+            } else {
+                fail err("sql: expected table alias")
+            }
+        } else if cur(p) is .Ident(s) {
+            let w = ascii_lower_owned(s)
+            if w != "join" && w != "inner" && w != "where" && w != "group" && w != "having" && w != "order" && w != "limit" && w != "on" {
+                bump(mut p)
+                alias = s.clone()
+            }
+        }
+        let path = name.clone()
+        TableRef { name, path, alias, quoted }
+    } else {
+        fail err("sql: expected table name or file path")
+    }
+}
+
+priv fn parse_select_list(mut p: Parser) -> Vec<SelectItem> fails { Error } {
+    let out: Vec<SelectItem> = []
+    if eat_kw(mut p, "distinct") {
+        fail err("sql: SELECT DISTINCT is unsupported (COUNT DISTINCT is allowed)")
+    }
+    loop {
+        let e = parse_expr(mut p)?
+        let alias = default_alias(e.clone())
+        if eat_kw(mut p, "as") {
+            if ident_text(cur(p)) is .Some(a) {
+                bump(mut p)
+                alias = a.0
+            } else {
+                fail err("sql: expected alias after AS")
+            }
+        } else if ident_text(cur(p)) is .Some(a) {
+            let w = ascii_lower_owned(a.0)
+            if w != "from" && w != "where" && w != "group" && w != "having" && w != "order" && w != "limit" && w != "as" && w != "and" && w != "or" && w != "not" {
+                bump(mut p)
+                alias = a.0
+            }
+        }
+        out.push(SelectItem { expr: e, alias })
+        if cur(p) is .Comma { bump(mut p); continue }
+        break
+    }
+    out
+}
+
+priv fn default_alias(e: Expr) -> str {
+    match e {
+        .Col { name, .. } => name.clone()
+        .Star { .. } => "*"
+        .CountAll => "count"
+        .Count(_) => "count"
+        .CountDistinct(_) => "count"
+        .Sum(_) => "sum"
+        .Avg(_) => "avg"
+        .Min(_) => "min"
+        .Max(_) => "max"
+        .Lit(_) => "col"
+        _ => "col"
+    }
+}
+
+priv fn parse_expr_list(mut p: Parser) -> Vec<Expr> fails { Error } {
+    let out: Vec<Expr> = []
+    loop {
+        out.push(parse_expr(mut p)?)
+        if cur(p) is .Comma { bump(mut p); continue }
+        break
+    }
+    out
+}
+
+priv fn parse_order_list(mut p: Parser) -> Vec<Order> fails { Error } {
+    let out: Vec<Order> = []
+    loop {
+        let e = parse_expr(mut p)?
+        let desc = false
+        if eat_kw(mut p, "desc") { desc = true } else { let _ = eat_kw(mut p, "asc") }
+        out.push(Order { expr: e, desc })
+        if cur(p) is .Comma { bump(mut p); continue }
+        break
+    }
+    out
+}
+
+priv fn parse_expr(mut p: Parser) -> Expr fails { Error } {
+    parse_or(mut p)?
+}
+
+priv fn parse_or(mut p: Parser) -> Expr fails { Error } {
+    let left = parse_and(mut p)?
+    while eat_kw(mut p, "or") {
+        let right = parse_and(mut p)?
+        left = .Or(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_and(mut p: Parser) -> Expr fails { Error } {
+    let left = parse_not(mut p)?
+    while eat_kw(mut p, "and") {
+        let right = parse_not(mut p)?
+        left = .And(Box.new(left), Box.new(right))
+    }
+    left
+}
+
+priv fn parse_not(mut p: Parser) -> Expr fails { Error } {
+    if eat_kw(mut p, "not") {
+        return .Not(Box.new(parse_not(mut p)?))
+    }
+    parse_cmp(mut p)?
+}
+
+priv fn parse_cmp(mut p: Parser) -> Expr fails { Error } {
+    let left = parse_add(mut p)?
+    if eat_kw(mut p, "is") {
+        let not = eat_kw(mut p, "not")
+        expect_kw(mut p, "null")?
+        return .IsNull { inner: Box.new(left), not }
+    }
+    if eat_kw(mut p, "like") {
+        if cur(p) is .Str(pat) {
+            bump(mut p)
+            return .Like { inner: Box.new(left), pat: pat.clone(), kind: like_kind(pat)? }
+        }
+        fail err("sql: LIKE needs a string pattern")
+    }
+    let op: Option<CmpOp> = .None
+    match cur(p) {
+        .Eq => { bump(mut p); op = .Some(.Eq) }
+        .Ne => { bump(mut p); op = .Some(.Ne) }
+        .Lt => { bump(mut p); op = .Some(.Lt) }
+        .Le => { bump(mut p); op = .Some(.Le) }
+        .Gt => { bump(mut p); op = .Some(.Gt) }
+        .Ge => { bump(mut p); op = .Some(.Ge) }
+        _ => {}
+    }
+    if op is .Some(o) {
+        let right = parse_add(mut p)?
+        return .Cmp(o, Box.new(left), Box.new(right))
+    }
+    left
+}
+
+pub fn like_kind(pat: str) -> LikeKind fails { Error } {
+    let b: [u8] = pat
+    let i: u64 = 0
+    let n = b.len()
+    let pct: u64 = 0
+    let under = false
+    while i < n {
+        if b[i] == '%' { pct += 1 }
+        if b[i] == '_' { under = true }
+        i += 1
+    }
+    if under { fail err("sql: LIKE '_' is unsupported (prefix and contains '%' only)") }
+    if pct == 0 { return .Exact }
+    if n >= 1 && b[0] == '%' && b[n - 1] == '%' && pct == 2 {
+        return .Contains
+    }
+    if n >= 1 && b[n - 1] == '%' && pct == 1 { return .Prefix }
+    if n >= 1 && b[0] == '%' && pct == 1 { return .Suffix }
+    fail err("sql: LIKE only supports prefix ('foo%'), suffix ('%foo'), contains ('%foo%'), or exact")
+}
+
+pub fn like_needle(pat: str, kind: LikeKind) -> str {
+    match kind {
+        .Exact => pat.clone()
+        .Prefix => {
+            if pat.len() > 0 { pat[0..pat.len() - 1].clone() } else { "" }
+        }
+        .Suffix => {
+            if pat.len() > 0 { pat[1..pat.len()].clone() } else { "" }
+        }
+        .Contains => {
+            if pat.len() >= 2 { pat[1..pat.len() - 1].clone() } else { "" }
+        }
+    }
+}
+
+priv fn parse_add(mut p: Parser) -> Expr fails { Error } {
+    let left = parse_mul(mut p)?
+    loop {
+        match cur(p) {
+            .Plus => {
+                bump(mut p)
+                let right = parse_mul(mut p)?
+                left = .Add(Box.new(left), Box.new(right))
+            }
+            .Minus => {
+                bump(mut p)
+                let right = parse_mul(mut p)?
+                left = .Sub(Box.new(left), Box.new(right))
+            }
+            _ => { break }
+        }
+    }
+    left
+}
+
+priv fn parse_mul(mut p: Parser) -> Expr fails { Error } {
+    let left = parse_unary(mut p)?
+    loop {
+        match cur(p) {
+            .Star => {
+                bump(mut p)
+                let right = parse_unary(mut p)?
+                left = .Mul(Box.new(left), Box.new(right))
+            }
+            .Slash => {
+                bump(mut p)
+                let right = parse_unary(mut p)?
+                left = .Div(Box.new(left), Box.new(right))
+            }
+            .Percent => {
+                fail err("sql: modulo is unsupported")
+            }
+            _ => { break }
+        }
+    }
+    left
+}
+
+priv fn parse_unary(mut p: Parser) -> Expr fails { Error } {
+    if cur(p) is .Minus {
+        bump(mut p)
+        return .Neg(Box.new(parse_unary(mut p)?))
+    }
+    if cur(p) is .Plus {
+        bump(mut p)
+        return parse_unary(mut p)?
+    }
+    parse_atom(mut p)?
+}
+
+priv fn parse_atom(mut p: Parser) -> Expr fails { Error } {
+    let t = cur(p)
+    match t {
+        .Star => {
+            bump(mut p)
+            .Star { table: "" }
+        }
+        .Int(n) => { bump(mut p); .Lit(.Int(n)) }
+        .Float(x) => { bump(mut p); .Lit(.Float(x)) }
+        .Str(s) => { bump(mut p); .Lit(.Str(s.clone())) }
+        .LParen => {
+            bump(mut p)
+            let e = parse_expr(mut p)?
+            if !(cur(p) is .RParen) { fail err("sql: expected ')'") }
+            bump(mut p)
+            e
+        }
+        .Ident(s) => parse_ident_atom(mut p, s, false)?
+        .QIdent(s) => parse_ident_atom(mut p, s, true)?
+        _ => fail err("sql: expected expression")
+    }
+}
+
+priv fn parse_ident_atom(mut p: Parser, name: str, quoted: bool) -> Expr fails { Error } {
+    bump(mut p)
+    if !quoted && ascii_eq_ci(name, "null") { return .Lit(.Null) }
+    if !quoted && ascii_eq_ci(name, "true") { fail err("sql: boolean literals are unsupported") }
+    if cur(p) is .LParen {
+        return parse_call(mut p, name)?
+    }
+    let table = ""
+    let col = name.clone()
+    let q = quoted
+    if cur(p) is .Dot {
+        bump(mut p)
+        table = name.clone()
+        match cur(p) {
+            .Ident(c) => { bump(mut p); col = c.clone(); q = false }
+            .QIdent(c) => { bump(mut p); col = c.clone(); q = true }
+            .Star => { bump(mut p); return .Star { table: name.clone() } }
+            _ => fail err("sql: expected column after '.'")
+        }
+    }
+    .Col { table, name: col, quoted: q }
+}
+
+priv fn parse_call(mut p: Parser, name: str) -> Expr fails { Error } {
+    bump(mut p)
+    let n = ascii_lower_owned(name)
+    if n == "count" {
+        if eat_kw(mut p, "distinct") {
+            let inner = parse_expr(mut p)?
+            if !(cur(p) is .RParen) { fail err("sql: expected ')'") }
+            bump(mut p)
+            return .CountDistinct(Box.new(inner))
+        }
+        if cur(p) is .Star {
+            bump(mut p)
+            if !(cur(p) is .RParen) { fail err("sql: expected ')'") }
+            bump(mut p)
+            return .CountAll
+        }
+        let inner = parse_expr(mut p)?
+        if !(cur(p) is .RParen) { fail err("sql: expected ')'") }
+        bump(mut p)
+        return .Count(Box.new(inner))
+    }
+    if n == "sum" || n == "avg" || n == "min" || n == "max" {
+        let inner = parse_expr(mut p)?
+        if !(cur(p) is .RParen) { fail err("sql: expected ')'") }
+        bump(mut p)
+        if n == "sum" { return .Sum(Box.new(inner)) }
+        if n == "avg" { return .Avg(Box.new(inner)) }
+        if n == "min" { return .Min(Box.new(inner)) }
+        return .Max(Box.new(inner))
+    }
+    fail err("sql: unsupported function ${name}")
+}
+
+pub fn expr_is_agg(e: Expr) -> bool {
+    match e {
+        .CountAll => true
+        .Count(_) => true
+        .CountDistinct(_) => true
+        .Sum(_) => true
+        .Avg(_) => true
+        .Min(_) => true
+        .Max(_) => true
+        .Not(x) => expr_is_agg(x.get())
+        .Neg(x) => expr_is_agg(x.get())
+        .And(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Or(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Add(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Sub(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Mul(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Div(a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .Cmp(_, a, b) => expr_is_agg(a.get()) || expr_is_agg(b.get())
+        .IsNull { inner, .. } => expr_is_agg(inner.get())
+        .Like { inner, .. } => expr_is_agg(inner.get())
+        _ => false
+    }
+}
+
+pub fn collect_cols(e: Expr, mut out: Vec<(str, str, bool)>) {
+    match e {
+        .Col { table, name, quoted } => { out.push((table.clone(), name.clone(), quoted)) }
+        .Count(x) => collect_cols(x.get(), mut out)
+        .CountDistinct(x) => collect_cols(x.get(), mut out)
+        .Sum(x) => collect_cols(x.get(), mut out)
+        .Avg(x) => collect_cols(x.get(), mut out)
+        .Min(x) => collect_cols(x.get(), mut out)
+        .Max(x) => collect_cols(x.get(), mut out)
+        .Not(x) => collect_cols(x.get(), mut out)
+        .Neg(x) => collect_cols(x.get(), mut out)
+        .And(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Or(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Add(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Sub(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Mul(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Div(a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .Cmp(_, a, b) => { collect_cols(a.get(), mut out); collect_cols(b.get(), mut out) }
+        .IsNull { inner, .. } => collect_cols(inner.get(), mut out)
+        .Like { inner, .. } => collect_cols(inner.get(), mut out)
+        _ => {}
+    }
+}
