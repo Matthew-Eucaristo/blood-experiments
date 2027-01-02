@@ -53,7 +53,7 @@ pub fn step_of(err: std.sys.IoError) -> Step {
     }
 }
 
-pub fn close_fd(fd: i32) needs { std.sys.Net } {
+pub fn close_fd(fd: i32) needs { std.sys.Net, std.os.Libc } {
     let f = std.os.from_raw(fd)
     std.sys.Net.close_quiet(move f)
 }
@@ -79,7 +79,7 @@ pub fn watch(mut poll: std.sys.Poller, fd: i32, interest: std.sys.Interest) -> b
     watch_token(mut poll, fd, fd.to_u64() + 1, interest)
 }
 
-pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net, std.os.Libc } {
     let f = std.os.from_raw(fd)
     let got: Step = try {
         let n = std.sys.Net.recv_upto(f, mut into, RECV_CHUNK)?
@@ -89,7 +89,7 @@ pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net
     got
 }
 
-pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net, std.os.Libc } {
     let f = std.os.from_raw(fd)
     let put: Step = try {
         .Moved(std.sys.Net.send_from(f, tx, from)?)
@@ -98,7 +98,7 @@ pub fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.s
     put
 }
 
-pub fn hang_up(mut w: Worker, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net } {
+pub fn hang_up(mut w: Worker, mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     let _ = w.conns.remove(fd)
     std.sys.Poll.deregister(mut poll, fd) ?? ()
     close_fd(fd)
@@ -135,7 +135,7 @@ pub fn serve_inbox(mut w: Worker, mut c: Conn, now: u64) {
     }
 }
 
-pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net } {
+pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     let sent: Step = loop (at: u64 = 0) {
         if at == c.outbox.len() {
             break .Moved(at)
@@ -161,7 +161,7 @@ pub fn flush(mut poll: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std
     }
 }
 
-pub fn accept_all(mut w: Worker, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net } {
+pub fn accept_all(mut w: Worker, mut poll: std.sys.Poller, listener: i32) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     loop {
         let l = std.os.from_raw(listener)
         let next: Option<std.os.Fd> = try {
@@ -197,7 +197,7 @@ pub fn accept_all(mut w: Worker, mut poll: std.sys.Poller, listener: i32) needs 
     }
 }
 
-priv fn on_client(mut w: Worker, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net } {
+priv fn on_client(mut w: Worker, mut poll: std.sys.Poller, fd: i32, writable: bool, dead: bool) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if !w.conns.contains(fd) {
         return
     }
@@ -235,7 +235,7 @@ priv fn on_client(mut w: Worker, mut poll: std.sys.Poller, fd: i32, writable: bo
     }
 }
 
-pub fn sweep_idle(mut w: Worker, mut poll: std.sys.Poller, now: u64) needs { std.sys.Poll, std.sys.Net } {
+pub fn sweep_idle(mut w: Worker, mut poll: std.sys.Poller, now: u64) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if w.idle_ns == 0 {
         let _ = Store.sweep(mut w.store, now, SWEEP_LIMIT)
         return
@@ -256,7 +256,7 @@ pub fn stopped(flag: Shared<Atomic<bool>>) -> bool {
     std.sync.Shared.with(flag, { a => a.load(.Relaxed) })
 }
 
-pub fn run_loop(listener: i32, mut poll: std.sys.Poller, mut w: Worker, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net } {
+pub fn run_loop(listener: i32, mut poll: std.sys.Poller, mut w: Worker, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     let watched = watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable))
     if !watched {
         std.sync.Shared.release_atomic(move stop)
@@ -291,7 +291,7 @@ pub fn run_loop(listener: i32, mut poll: std.sys.Poller, mut w: Worker, move sto
     std.sync.Shared.release_atomic(move stop)
 }
 
-pub fn worker_main(cfg: Config, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio } {
+pub fn worker_main(cfg: Config, move stop: Shared<Atomic<bool>>) needs { std.sys.Poll, std.sys.Net, std.sys.Stdio, std.os.Libc } {
     let listener = try {
         std.sys.Net.listen(
             std.sys.SocketAddr.localhost(cfg.port),

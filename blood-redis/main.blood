@@ -57,7 +57,7 @@ pub fn request_stop(flag: Shared<Atomic<bool>>) {
     std.sync.Shared.with(flag, { a => a.store(true, .Relaxed) })
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.os.Libc } {
     provide { std.tasks.PoolTasks } {
         let args = std.os.args()
         if has_flag(args, "--help") || has_flag(args, "-h") {

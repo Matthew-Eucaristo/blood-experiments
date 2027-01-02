@@ -1,0 +1,70 @@
+namespace blood_redis
+
+test "empty pack has zero fields" {
+    let p = pack_empty()
+    assert pack_count(p.view_of()) == 0
+    assert pack_get(p.view_of(), str_bytes("a")) is .None
+}
+
+test "pack set get update and delete" {
+    let p = pack_empty()
+    assert pack_set(mut p, str_bytes("f"), str_bytes("1")) is .Added
+    assert pack_count(p.view_of()) == 1
+    match pack_get(p.view_of(), str_bytes("f")) {
+        .Some(v) => assert v == str_bytes("1"),
+        .None => assert false,
+    }
+    assert pack_set(mut p, str_bytes("f"), str_bytes("2")) is .Updated
+    match pack_get(p.view_of(), str_bytes("f")) {
+        .Some(v) => assert v == str_bytes("2"),
+        .None => assert false,
+    }
+    assert pack_set(mut p, str_bytes("g"), str_bytes("x")) is .Added
+    assert pack_count(p.view_of()) == 2
+    assert pack_del(mut p, str_bytes("f"))
+    assert pack_count(p.view_of()) == 1
+    assert pack_get(p.view_of(), str_bytes("f")) is .None
+    assert !pack_del(mut p, str_bytes("no"))
+}
+
+test "pack converts past 128 entries" {
+    let p = pack_empty()
+    let i: u64 = 0
+    while i < 128 {
+        let f = i64_bytes(i.to_i64())
+        assert pack_set(mut p, f.view_of(), str_bytes("v")) is .Added
+        i += 1
+    }
+    assert pack_count(p.view_of()) == 128
+    assert pack_set(mut p, str_bytes("overflow"), str_bytes("v")) is .Convert
+    assert pack_count(p.view_of()) == 128
+}
+
+test "pack converts when a value exceeds 64 bytes" {
+    let p = pack_empty()
+    let big = Vec.filled<u8>(65, 'x')
+    assert pack_set(mut p, str_bytes("f"), big.view_of()) is .Convert
+    assert pack_count(p.view_of()) == 0
+    let ok = Vec.filled<u8>(64, 'y')
+    assert pack_set(mut p, str_bytes("f"), ok.view_of()) is .Added
+    assert pack_count(p.view_of()) == 1
+}
+
+test "pack converts when a field exceeds 64 bytes" {
+    let p = pack_empty()
+    let big = Vec.filled<u8>(65, 'f')
+    assert pack_set(mut p, big.view_of(), str_bytes("v")) is .Convert
+    let ok = Vec.filled<u8>(64, 'f')
+    assert pack_set(mut p, ok.view_of(), str_bytes("v")) is .Added
+    assert pack_count(p.view_of()) == 1
+}
+
+test "pack_to_map round-trips fields" {
+    let p = pack_empty()
+    let _ = pack_set(mut p, str_bytes("a"), str_bytes("1"))
+    let _ = pack_set(mut p, str_bytes("b"), str_bytes("2"))
+    let m = pack_to_map(p.view_of())
+    assert m.len() == 2
+    assert m.contains(str_bytes("a"))
+    assert m.contains(str_bytes("b"))
+}
