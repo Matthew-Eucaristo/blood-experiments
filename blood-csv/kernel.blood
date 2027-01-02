@@ -389,82 +389,260 @@ pub fn agg_spans_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, k
     }
 }
 
-pub fn group_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(Map<i64, GRow>, Option<GRow>), Error> {
-    try {
-        let groups: Map<i64, GRow> = Map.new()
-        let nulls = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
-        let has_null = false
-        let spans: Vec<Span> = []
-        let pos = lo
-        loop {
-            if pos >= hi { break }
-            let nxt = parse_record(buf, pos, mut spans)?
-            if nxt is .None { break }
-            pad_row(mut spans, schema.types.len(), pos)
-            if row_pass(f, buf, spans, schema)? {
-                if gcol >= spans.len() {
-                    pos = nxt ?? pos
-                    continue
-                }
-                let p = span_i64(buf, spans[gcol])?
-                if p.0 {
-                    has_null = true
-                    apply_slots_spans(mut nulls.slots, buf, spans, schema)?
-                    pos = nxt ?? pos
-                    continue
-                }
-                let key = p.1
-                if groups.index_of_opt(key) is .None {
-                    groups.insert(key, GRow { keys: [.Int(key)], slots: empty_slots(kinds) })
-                }
-                let idx = groups.index_of_opt(key) ?? 0
-                let vals = groups.values_view_mut()
-                apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
-            }
-            pos = nxt ?? pos
+priv fn add_span_agg(mut a: AggNum, kind: AggKind, col: u64, buf: [u8], spans: Vec<Span>, schema: Schema) fails { Error } {
+    if kind is .CountAll {
+        a.count += 1
+        return
+    }
+    if col >= schema.types.len() || col >= spans.len() {
+        a.count += 1
+        return
+    }
+    match schema.types[col] {
+        .Int => {
+            let p = span_i64(buf, spans[col])?
+            agg_num_add_i64(mut a, kind, p.0, p.1)?
         }
-        .Ok((groups, if has_null { .Some(nulls) } else { .None }))
+        .Float => {
+            let p = span_f64(buf, spans[col])?
+            agg_num_add_f64(mut a, kind, p.0, p.1)?
+        }
+        .Str => {
+            a.count += 1
+            if !field_is_null(spans[col]) && (kind is .Count || kind is .CountD) {
+                a.nn += 1
+            }
+        }
+        .Date => {
+            a.count += 1
+            if !field_is_null(spans[col]) && (kind is .Count || kind is .CountD) {
+                a.nn += 1
+            }
+        }
+    }
+}
+
+priv fn add_slot_aggs(mut aggs: Vec<AggNum>, base: u64, nslots: u64, kinds: Vec<(AggKind, u64)>, buf: [u8], spans: Vec<Span>, schema: Schema) fails { Error } {
+    let s: u64 = 0
+    while s < nslots && s < kinds.len() {
+        add_span_agg(mut aggs[base + s], kinds[s].0, kinds[s].1, buf, spans, schema)?
+        s += 1
+    }
+}
+
+priv fn note_cd_i64(mut ht: I64Ht, slot: u64, buf: [u8], spans: Vec<Span>, schema: Schema) fails { Error } {
+    if !ht.has_cd { return }
+    let col = ht.cd_col
+    if col >= spans.len() || col >= schema.types.len() { return }
+    if ht.cd_is_str {
+        if field_is_null(spans[col]) { return }
+        if field_has_escaped_quote(buf, spans[col]) {
+            let t = field_text(buf, spans[col])
+            let b: [u8] = t
+            if strpair_insert_bytes(mut ht.d_str, slot, b) { ht.cd[slot] += 1 }
+        } else {
+            let b = field_interior_bytes(buf, spans[col])
+            if strpair_insert_bytes(mut ht.d_str, slot, b) { ht.cd[slot] += 1 }
+        }
+    } else {
+        let p = span_i64(buf, spans[col])?
+        if p.0 { return }
+        if i64pair_insert(mut ht.d_i64, slot, p.1) { ht.cd[slot] += 1 }
+    }
+}
+
+priv fn note_cd_str(mut ht: StrHt, slot: u64, buf: [u8], spans: Vec<Span>, schema: Schema) fails { Error } {
+    if !ht.has_cd { return }
+    let col = ht.cd_col
+    if col >= spans.len() || col >= schema.types.len() { return }
+    if ht.cd_is_str {
+        if field_is_null(spans[col]) { return }
+        if field_has_escaped_quote(buf, spans[col]) {
+            let t = field_text(buf, spans[col])
+            let b: [u8] = t
+            if strpair_insert_bytes(mut ht.d_str, slot, b) { ht.cd[slot] += 1 }
+        } else {
+            let b = field_interior_bytes(buf, spans[col])
+            if strpair_insert_bytes(mut ht.d_str, slot, b) { ht.cd[slot] += 1 }
+        }
+    } else {
+        let p = span_i64(buf, spans[col])?
+        if p.0 { return }
+        if i64pair_insert(mut ht.d_i64, slot, p.1) { ht.cd[slot] += 1 }
+    }
+}
+
+pub fn i64ht_ingest(mut ht: I64Ht, mut null_aggs: Vec<AggNum>, mut has_null: bool, buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64) fails { Error } {
+    if ht.has_cd && ht.cd_col < schema.types.len() {
+        ht.cd_is_str = schema.types[ht.cd_col] is .Str
+    }
+    let nslots = ht.nslots
+    let knd: Vec<AggKind> = []
+    let cols: Vec<u64> = []
+    let si: u64 = 0
+    while si < nslots && si < ht.kinds.len() {
+        knd.push(ht.kinds[si].0)
+        cols.push(ht.kinds[si].1)
+        si += 1
+    }
+    if null_aggs.len() != nslots {
+        null_aggs = Vec.filled(nslots, AggNum.zero())
+    }
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if row_pass(f, buf, spans, schema)? {
+            if gcol >= spans.len() {
+                pos = nxt ?? pos
+                continue
+            }
+            let p = span_i64(buf, spans[gcol])?
+            if p.0 {
+                has_null = true
+                let s: u64 = 0
+                while s < nslots {
+                    add_span_agg(mut null_aggs[s], knd[s], cols[s], buf, spans, schema)?
+                    s += 1
+                }
+                pos = nxt ?? pos
+                continue
+            }
+            let slot = i64ht_put(mut ht, p.1)
+            let s: u64 = 0
+            while s < nslots {
+                add_span_agg(mut ht.aggs[slot * nslots + s], knd[s], cols[s], buf, spans, schema)?
+                s += 1
+            }
+            note_cd_i64(mut ht, slot, buf, spans, schema)?
+        }
+        pos = nxt ?? pos
+    }
+}
+
+pub fn strht_ingest(mut ht: StrHt, buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64) fails { Error } {
+    if ht.has_cd && ht.cd_col < schema.types.len() {
+        ht.cd_is_str = schema.types[ht.cd_col] is .Str
+    }
+    let nslots = ht.nslots
+    let knd: Vec<AggKind> = []
+    let cols: Vec<u64> = []
+    let si: u64 = 0
+    while si < nslots && si < ht.kinds.len() {
+        knd.push(ht.kinds[si].0)
+        cols.push(ht.kinds[si].1)
+        si += 1
+    }
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if row_pass(f, buf, spans, schema)? {
+            if gcol >= spans.len() {
+                pos = nxt ?? pos
+                continue
+            }
+            let slot: u64 = 0
+            if field_is_null(spans[gcol]) {
+                slot = strht_put_owned(mut ht, "")
+            } else if field_has_escaped_quote(buf, spans[gcol]) {
+                slot = strht_put_owned(mut ht, field_text(buf, spans[gcol]))
+            } else {
+                slot = strht_put_bytes(mut ht, field_interior_bytes(buf, spans[gcol]))
+            }
+            let s: u64 = 0
+            while s < nslots {
+                add_span_agg(mut ht.aggs[slot * nslots + s], knd[s], cols[s], buf, spans, schema)?
+                s += 1
+            }
+            note_cd_str(mut ht, slot, buf, spans, schema)?
+        }
+        pos = nxt ?? pos
+    }
+}
+
+pub fn group_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(I64Ht, Option<Vec<AggNum>>), Error> {
+    try {
+        let ht = i64ht_new(kinds)
+        let null_aggs: Vec<AggNum> = []
+        let has_null = false
+        i64ht_ingest(mut ht, mut null_aggs, mut has_null, buf, lo, hi, schema, f, gcol)?
+        .Ok((ht, if has_null { .Some(null_aggs) } else { .None }))
     } catch {
         Error { msg } => .Err(Error { msg: msg.clone() })
     }
 }
 
-pub fn group_str_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<Map<str, GRow>, Error> {
+pub fn group_str_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<StrHt, Error> {
     try {
-        let groups: Map<str, GRow> = Map.new()
-        let spans: Vec<Span> = []
-        let pos = lo
-        loop {
-            if pos >= hi { break }
-            let nxt = parse_record(buf, pos, mut spans)?
-            if nxt is .None { break }
-            pad_row(mut spans, schema.types.len(), pos)
-            if row_pass(f, buf, spans, schema)? {
-                if gcol >= spans.len() {
-                    pos = nxt ?? pos
-                    continue
-                }
-                if field_is_null(spans[gcol]) {
-                    if groups.index_of_str_opt("") is .None {
-                        groups.insert("", GRow { keys: [Value.Null], slots: empty_slots(kinds) })
-                    }
-                    let idx = groups.index_of_str_opt("") ?? 0
-                    let vals = groups.values_view_mut()
-                    apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
-                    pos = nxt ?? pos
-                    continue
-                }
-                let key = field_text(buf, spans[gcol])
-                if groups.index_of_str_opt(key) is .None {
-                    groups.insert(key.clone(), GRow { keys: [.Str(key.clone())], slots: empty_slots(kinds) })
-                }
-                let idx = groups.index_of_str_opt(key) ?? 0
-                let vals = groups.values_view_mut()
-                apply_slots_spans(mut vals[idx].slots, buf, spans, schema)?
+        let ht = strht_new(kinds)
+        strht_ingest(mut ht, buf, lo, hi, schema, f, gcol)?
+        .Ok(ht)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn i64set_ingest(mut s: I64Set, buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) fails { Error } {
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if row_pass(f, buf, spans, schema)? && col < spans.len() {
+            let p = span_i64(buf, spans[col])?
+            if !p.0 {
+                let _ = i64set_insert(mut s, p.1)
             }
-            pos = nxt ?? pos
         }
-        .Ok(groups)
+        pos = nxt ?? pos
+    }
+}
+
+pub fn count_d_i64_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<I64Set, Error> {
+    try {
+        let s = i64set_new()
+        i64set_ingest(mut s, buf, lo, hi, schema, f, col)?
+        .Ok(s)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+pub fn strset_ingest(mut s: StrSet, buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) fails { Error } {
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        pad_row(mut spans, schema.types.len(), pos)
+        if row_pass(f, buf, spans, schema)? && col < spans.len() {
+            if !field_is_null(spans[col]) {
+                if field_has_escaped_quote(buf, spans[col]) {
+                    let _ = strset_insert_owned(mut s, field_text(buf, spans[col]))
+                } else {
+                    let _ = strset_insert_bytes(mut s, field_interior_bytes(buf, spans[col]))
+                }
+            }
+        }
+        pos = nxt ?? pos
+    }
+}
+
+pub fn count_d_str_range(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<StrSet, Error> {
+    try {
+        let s = strset_new()
+        strset_ingest(mut s, buf, lo, hi, schema, f, col)?
+        .Ok(s)
     } catch {
         Error { msg } => .Err(Error { msg: msg.clone() })
     }
@@ -740,6 +918,132 @@ priv fn finish_group_map(q: Query, selects: Vec<SelectItem>, env: BindEnv, group
     finish_rows(q, selects, env, move rows)?
 }
 
+priv fn simple_agg_expr(e: Expr) -> bool {
+    match e {
+        .CountAll => true
+        .Count(_) => true
+        .CountDistinct(_) => true
+        .Sum(_) => true
+        .Avg(_) => true
+        .Min(_) => true
+        .Max(_) => true
+        _ => false
+    }
+}
+
+priv fn emit_header(mut b: std.bytes.Bytes, selects: Vec<SelectItem>) {
+    let i: u64 = 0
+    while i < selects.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str(selects[i].alias)
+        i += 1
+    }
+    b.push_byte('\n')
+}
+
+priv fn emit_group_row(mut b: std.bytes.Bytes, selects: Vec<SelectItem>, env: BindEnv, key_i: Option<i64>, key_s: Option<str>, aggs: Vec<AggNum>, base: u64, kinds: Vec<(AggKind, u64)>, cd: u64) {
+    let slot: u64 = 0
+    let i: u64 = 0
+    while i < selects.len() {
+        if i > 0 { b.push_byte(',') }
+        if simple_agg_expr(selects[i].expr) {
+            if slot < kinds.len() {
+                push_agg_num(mut b, aggs[base + slot], kinds[slot].0, cd)
+            }
+            slot += 1
+        } else if col_index_of(selects[i].expr, env) is .Some(_) {
+            if key_i is .Some(n) {
+                b.push_i64(n)
+            } else if key_s is .Some(s) {
+                if s.len() > 0 { b.push_str(csv_quote_if_needed(s)) }
+            }
+        }
+        i += 1
+    }
+    b.push_byte('\n')
+}
+
+priv fn emit_i64ht(q: Query, selects: Vec<SelectItem>, env: BindEnv, ht: I64Ht, null_aggs: Option<Vec<AggNum>>) -> str fails { Error } {
+    if q.having is .Some(_) || q.order_by.len() > 0 || q.limit is .Some(_) {
+        let rows: Vec<GRow> = []
+        let i: u64 = 0
+        while i < ht.cap {
+            if ht.live[i] == 1 {
+                let slots: Vec<AggSlot> = []
+                let s: u64 = 0
+                while s < ht.nslots {
+                    slots.push(agg_num_to_slot(ht.aggs[i * ht.nslots + s], ht.kinds[s].0, ht.kinds[s].1, ht.cd[i]))
+                    s += 1
+                }
+                rows.push(GRow { keys: [.Int(ht.keys[i])], slots })
+            }
+            i += 1
+        }
+        if null_aggs is .Some(na) {
+            let slots: Vec<AggSlot> = []
+            let s: u64 = 0
+            while s < ht.nslots && s < na.len() {
+                slots.push(agg_num_to_slot(na[s], ht.kinds[s].0, ht.kinds[s].1, 0))
+                s += 1
+            }
+            rows.push(GRow { keys: [Value.Null], slots })
+        }
+        return finish_group_map(q, selects, env, rows)?
+    }
+    let b = std.bytes.Bytes.new()
+    emit_header(mut b, selects)
+    let i: u64 = 0
+    while i < ht.cap {
+        if ht.live[i] == 1 {
+            emit_group_row(mut b, selects, env, .Some(ht.keys[i]), .None, ht.aggs, i * ht.nslots, ht.kinds, ht.cd[i])
+        }
+        i += 1
+    }
+    if null_aggs is .Some(na) {
+        emit_group_row(mut b, selects, env, .None, .None, na, 0, ht.kinds, 0)
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn emit_strht(q: Query, selects: Vec<SelectItem>, env: BindEnv, ht: StrHt) -> str fails { Error } {
+    if q.having is .Some(_) || q.order_by.len() > 0 || q.limit is .Some(_) {
+        let rows: Vec<GRow> = []
+        let i: u64 = 0
+        while i < ht.cap {
+            if ht.live[i] == 1 {
+                let slots: Vec<AggSlot> = []
+                let s: u64 = 0
+                while s < ht.nslots {
+                    slots.push(agg_num_to_slot(ht.aggs[i * ht.nslots + s], ht.kinds[s].0, ht.kinds[s].1, ht.cd[i]))
+                    s += 1
+                }
+                let k = if ht.keys[i].len() == 0 { Value.Null } else { Value.Str(ht.keys[i].clone()) }
+                rows.push(GRow { keys: [k], slots })
+            }
+            i += 1
+        }
+        return finish_group_map(q, selects, env, rows)?
+    }
+    let b = std.bytes.Bytes.new()
+    emit_header(mut b, selects)
+    let i: u64 = 0
+    while i < ht.cap {
+        if ht.live[i] == 1 {
+            emit_group_row(mut b, selects, env, .None, .Some(ht.keys[i].clone()), ht.aggs, i * ht.nslots, ht.kinds, ht.cd[i])
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn merge_null_aggs(mut dst: Vec<AggNum>, src: Vec<AggNum>, kinds: Vec<(AggKind, u64)>) fails { Error } {
+    let s: u64 = 0
+    while s < dst.len() && s < src.len() && s < kinds.len() {
+        agg_num_merge(mut dst[s], src[s], kinds[s].0)?
+        s += 1
+    }
+}
+
 priv fn is_count_all(selects: Vec<SelectItem>) -> bool {
     selects.len() == 1 && selects[0].expr is .CountAll
 }
@@ -879,6 +1183,47 @@ priv fn filter_count_str(buf: [u8], lo: u64, hi: u64, schema: Schema, f: Filter)
 priv fn try_fast_agg(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], f: Filter, nthreads: u64) -> Option<str> needs { std.tasks.Tasks } fails { Error } {
     let schema = env.left.clone()
     let kinds = plan_aggs(selects, q.having, env)?
+    if kinds.len() == 1 && kinds[0].0 is .CountD && q.having is .None {
+        let col = kinds[0].1
+        if col < schema.types.len() && schema.types[col] is .Int {
+            let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
+            let s = i64set_new()
+            if nthreads <= 1 || ranges.len() <= 1 {
+                match count_d_i64_range(buf, schema.body_start, buf.len(), schema, f, col) {
+                    .Ok(v) => { s = v }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            } else {
+                let parts = std.tasks.par_map(ranges, { r => count_d_i64_range(buf, r.0, r.1, schema, f, col) })
+                for p in parts {
+                    match p {
+                        .Ok(local) => i64set_merge(mut s, local)
+                        .Err(e) => fail err(e.msg.clone())
+                    }
+                }
+            }
+            return .Some(emit_count_csv(selects[0].alias, s.used))
+        }
+        if col < schema.types.len() && schema.types[col] is .Str {
+            let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
+            let s = strset_new()
+            if nthreads <= 1 || ranges.len() <= 1 {
+                match count_d_str_range(buf, schema.body_start, buf.len(), schema, f, col) {
+                    .Ok(v) => { s = v }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            } else {
+                let parts = std.tasks.par_map(ranges, { r => count_d_str_range(buf, r.0, r.1, schema, f, col) })
+                for p in parts {
+                    match p {
+                        .Ok(local) => strset_merge(mut s, local)
+                        .Err(e) => fail err(e.msg.clone())
+                    }
+                }
+            }
+            return .Some(emit_count_csv(selects[0].alias, s.used))
+        }
+    }
     let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
     let slots = empty_slots(kinds)
     if nthreads <= 1 || ranges.len() <= 1 {
@@ -920,38 +1265,40 @@ priv fn try_fast_group(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u
     let g = one_group_col(q, env) ?? return .None
     let schema = env.left.clone()
     let kinds = plan_aggs(selects, q.having, env)?
+    if !numeric_kinds_ok(kinds, schema) { return .None }
     let ranges = chunk_ranges(buf, schema.body_start, nthreads)?
     if g.1 is .Int {
-        let groups: Map<i64, GRow> = Map.new()
-        let null_acc = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
-        let has_null = false
+        let ht_opt: Option<I64Ht> = .None
+        let nulls: Option<Vec<AggNum>> = .None
         if nthreads <= 1 || ranges.len() <= 1 {
             match group_i64_range(buf, schema.body_start, buf.len(), schema, f, g.0, kinds) {
-                .Ok(m) => {
-                    groups = m.0
-                    if m.1 is .Some(ng) {
-                        has_null = true
-                        let i: u64 = 0
-                        while i < null_acc.slots.len() && i < ng.slots.len() {
-                            merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
-                            i += 1
-                        }
-                    }
-                }
+                .Ok((h, n)) => { ht_opt = .Some(h); nulls = n }
                 .Err(e) => fail err(e.msg.clone())
             }
         } else {
             let parts = std.tasks.par_map(ranges, { r => group_i64_range(buf, r.0, r.1, schema, f, g.0, kinds) })
-            for p in parts {
-                match p {
-                    .Ok(local) => {
-                        merge_groups_i64(mut groups, local.0)?
-                        if local.1 is .Some(ng) {
-                            has_null = true
-                            let i: u64 = 0
-                            while i < null_acc.slots.len() && i < ng.slots.len() {
-                                merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
-                                i += 1
+            for p in move parts {
+                match move p {
+                    .Ok((tbl, npart)) => {
+                        let cur = std.mem.replace(mut ht_opt, .None)
+                        match move cur {
+                            .None => { ht_opt = .Some(tbl) }
+                            .Some(acc) => {
+                                i64ht_merge(mut acc, tbl)?
+                                ht_opt = .Some(acc)
+                            }
+                        }
+                        match move npart {
+                            .None => {}
+                            .Some(ng) => {
+                                let ncur = std.mem.replace(mut nulls, .None)
+                                match move ncur {
+                                    .None => { nulls = .Some(ng) }
+                                    .Some(nacc) => {
+                                        merge_null_aggs(mut nacc, ng, kinds)?
+                                        nulls = .Some(nacc)
+                                    }
+                                }
                             }
                         }
                     }
@@ -959,30 +1306,36 @@ priv fn try_fast_group(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u
                 }
             }
         }
-        let rows: Vec<GRow> = []
-        for gval in groups.values() { rows.push(gval.clone()) }
-        if has_null { rows.push(null_acc) }
-        return .Some(finish_group_map(q, selects, env, rows)?)
+        let .Some(ht) = ht_opt else { return .None }
+        return .Some(emit_i64ht(q, selects, env, ht, nulls)?)
     }
     if g.1 is .Str {
-        let groups: Map<str, GRow> = Map.new()
+        let ht_opt: Option<StrHt> = .None
         if nthreads <= 1 || ranges.len() <= 1 {
             match group_str_range(buf, schema.body_start, buf.len(), schema, f, g.0, kinds) {
-                .Ok(m) => { groups = m }
+                .Ok(m) => { ht_opt = .Some(m) }
                 .Err(e) => fail err(e.msg.clone())
             }
         } else {
             let parts = std.tasks.par_map(ranges, { r => group_str_range(buf, r.0, r.1, schema, f, g.0, kinds) })
-            for p in parts {
-                match p {
-                    .Ok(local) => merge_groups_str(mut groups, local)?
+            for p in move parts {
+                match move p {
+                    .Ok(local) => {
+                        let cur = std.mem.replace(mut ht_opt, .None)
+                        match move cur {
+                            .None => { ht_opt = .Some(local) }
+                            .Some(acc) => {
+                                strht_merge(mut acc, local)?
+                                ht_opt = .Some(acc)
+                            }
+                        }
+                    }
                     .Err(e) => fail err(e.msg.clone())
                 }
             }
         }
-        let rows: Vec<GRow> = []
-        for gval in groups.values() { rows.push(gval.clone()) }
-        return .Some(finish_group_map(q, selects, env, rows)?)
+        let .Some(ht) = ht_opt else { return .None }
+        return .Some(emit_strht(q, selects, env, ht)?)
     }
     .None
 }
@@ -1167,80 +1520,130 @@ priv fn path_agg(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, kinds: 
     .Ok(slots)
 }
 
-priv fn path_group_i64(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(Map<i64, GRow>, Option<GRow>), Error> needs { std.sys.Fs } {
+priv fn path_count_d_i64(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<I64Set, Error> needs { std.sys.Fs } {
     let pos = lo
     let carry: Vec<u8> = []
-    let groups: Map<i64, GRow> = Map.new()
-    let null_acc: Option<GRow> = .None
+    let s = i64set_new()
     loop {
-        match next_win(path, pos, hi, move carry) {
+        match next_align(path, pos, hi, move carry) {
             .Err(e) => return .Err(e)
             .Ok(w) => match w {
                 .None => break
-                .Some(t) => {
-                    match group_i64_range(t.0.view_of(), 0, t.0.len(), schema, f, gcol, kinds) {
-                        .Ok(local) => {
-                            try {
-                                merge_groups_i64(mut groups, local.0)?
-                            } catch {
-                                Error { msg } => return .Err(Error { msg: msg.clone() })
-                            }
-                            if local.1 is .Some(ng) {
-                                if null_acc is .None {
-                                    null_acc = .Some(ng)
-                                } else {
-                                    let acc = null_acc ?? ng.clone()
-                                    let i: u64 = 0
-                                    while i < acc.slots.len() && i < ng.slots.len() {
-                                        try {
-                                            merge_slot(mut acc.slots[i], ng.slots[i].clone())?
-                                        } catch {
-                                            Error { msg } => return .Err(Error { msg: msg.clone() })
-                                        }
-                                        i += 1
-                                    }
-                                    null_acc = .Some(acc)
-                                }
-                            }
+                .Some(win) => {
+                    try {
+                        if win.prefix.len() > 0 {
+                            i64set_ingest(mut s, win.prefix.view_of(), 0, win.prefix.len(), schema, f, col)?
                         }
-                        .Err(e) => return .Err(e)
+                        if win.hi > win.lo {
+                            i64set_ingest(mut s, win.chunk.view_of(), win.lo, win.hi, schema, f, col)?
+                        }
+                    } catch {
+                        Error { msg } => return .Err(Error { msg: msg.clone() })
                     }
-                    pos = t.1
-                    carry = t.2
+                    pos = win.pos
+                    carry = win.carry
                 }
             }
         }
     }
-    .Ok((groups, null_acc))
+    .Ok(s)
 }
 
-priv fn path_group_str(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<Map<str, GRow>, Error> needs { std.sys.Fs } {
+priv fn path_count_d_str(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, col: u64) -> Result<StrSet, Error> needs { std.sys.Fs } {
     let pos = lo
     let carry: Vec<u8> = []
-    let groups: Map<str, GRow> = Map.new()
+    let s = strset_new()
     loop {
-        match next_win(path, pos, hi, move carry) {
+        match next_align(path, pos, hi, move carry) {
             .Err(e) => return .Err(e)
             .Ok(w) => match w {
                 .None => break
-                .Some(t) => {
-                    match group_str_range(t.0.view_of(), 0, t.0.len(), schema, f, gcol, kinds) {
-                        .Ok(local) => {
-                            try {
-                                merge_groups_str(mut groups, local)?
-                            } catch {
-                                Error { msg } => return .Err(Error { msg: msg.clone() })
-                            }
+                .Some(win) => {
+                    try {
+                        if win.prefix.len() > 0 {
+                            strset_ingest(mut s, win.prefix.view_of(), 0, win.prefix.len(), schema, f, col)?
                         }
-                        .Err(e) => return .Err(e)
+                        if win.hi > win.lo {
+                            strset_ingest(mut s, win.chunk.view_of(), win.lo, win.hi, schema, f, col)?
+                        }
+                    } catch {
+                        Error { msg } => return .Err(Error { msg: msg.clone() })
                     }
-                    pos = t.1
-                    carry = t.2
+                    pos = win.pos
+                    carry = win.carry
                 }
             }
         }
     }
-    .Ok(groups)
+    .Ok(s)
+}
+
+priv fn next_align(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Result<Option<AlignWin>, Error> needs { std.sys.Fs } {
+    try {
+        .Ok(aligned_read(path, pos, hi, move carry)?)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+priv fn path_group_i64(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<(I64Ht, Option<Vec<AggNum>>), Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let ht = i64ht_new(kinds)
+    let null_aggs: Vec<AggNum> = []
+    let has_null = false
+    loop {
+        match next_align(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(win) => {
+                    try {
+                        if win.prefix.len() > 0 {
+                            i64ht_ingest(mut ht, mut null_aggs, mut has_null, win.prefix.view_of(), 0, win.prefix.len(), schema, f, gcol)?
+                        }
+                        if win.hi > win.lo {
+                            i64ht_ingest(mut ht, mut null_aggs, mut has_null, win.chunk.view_of(), win.lo, win.hi, schema, f, gcol)?
+                        }
+                    } catch {
+                        Error { msg } => return .Err(Error { msg: msg.clone() })
+                    }
+                    pos = win.pos
+                    carry = win.carry
+                }
+            }
+        }
+    }
+    .Ok((ht, if has_null { .Some(null_aggs) } else { .None }))
+}
+
+priv fn path_group_str(path: str, lo: u64, hi: u64, schema: Schema, f: Filter, gcol: u64, kinds: Vec<(AggKind, u64)>) -> Result<StrHt, Error> needs { std.sys.Fs } {
+    let pos = lo
+    let carry: Vec<u8> = []
+    let ht = strht_new(kinds)
+    loop {
+        match next_align(path, pos, hi, move carry) {
+            .Err(e) => return .Err(e)
+            .Ok(w) => match w {
+                .None => break
+                .Some(win) => {
+                    try {
+                        if win.prefix.len() > 0 {
+                            strht_ingest(mut ht, win.prefix.view_of(), 0, win.prefix.len(), schema, f, gcol)?
+                        }
+                        if win.hi > win.lo {
+                            strht_ingest(mut ht, win.chunk.view_of(), win.lo, win.hi, schema, f, gcol)?
+                        }
+                    } catch {
+                        Error { msg } => return .Err(Error { msg: msg.clone() })
+                    }
+                    pos = win.pos
+                    carry = win.carry
+                }
+            }
+        }
+    }
+    .Ok(ht)
 }
 
 pub fn try_fast_paths(q: Query, selects: Vec<SelectItem>, env: BindEnv, lefts: Vec<str>, rights: Vec<str>, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
@@ -1399,6 +1802,36 @@ priv fn try_fast_scan_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, pat
 priv fn try_fast_agg_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, path: str, size: u64, f: Filter, nthreads: u64) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let schema = env.left.clone()
     let kinds = plan_aggs(selects, q.having, env)?
+    if kinds.len() == 1 && kinds[0].0 is .CountD && q.having is .None {
+        let col = kinds[0].1
+        let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
+        if col < schema.types.len() && schema.types[col] is .Int {
+            let s = i64set_new()
+            let parts = std.tasks.par_map(ranges, { r =>
+                path_count_d_i64(path, r.0, r.1, schema, f, col)
+            })
+            for p in parts {
+                match p {
+                    .Ok(local) => i64set_merge(mut s, local)
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+            return .Some(emit_count_csv(selects[0].alias, s.used))
+        }
+        if col < schema.types.len() && schema.types[col] is .Str {
+            let s = strset_new()
+            let parts = std.tasks.par_map(ranges, { r =>
+                path_count_d_str(path, r.0, r.1, schema, f, col)
+            })
+            for p in parts {
+                match p {
+                    .Ok(local) => strset_merge(mut s, local)
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+            return .Some(emit_count_csv(selects[0].alias, s.used))
+        }
+    }
     let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
     let slots = empty_slots(kinds)
     let parts = std.tasks.par_map(ranges, { r =>
@@ -1428,49 +1861,67 @@ priv fn try_fast_group_path(q: Query, selects: Vec<SelectItem>, env: BindEnv, pa
     let g = one_group_col(q, env) ?? return .None
     let schema = env.left.clone()
     let kinds = plan_aggs(selects, q.having, env)?
+    if !numeric_kinds_ok(kinds, schema) { return .None }
     let ranges = file_record_ranges(path, schema.body_start, size, nthreads)?
     if g.1 is .Int {
-        let groups: Map<i64, GRow> = Map.new()
-        let null_acc = GRow { keys: [Value.Null], slots: empty_slots(kinds) }
-        let has_null = false
+        let ht_opt: Option<I64Ht> = .None
+        let nulls: Option<Vec<AggNum>> = .None
         let parts = std.tasks.par_map(ranges, { r =>
             path_group_i64(path, r.0, r.1, schema, f, g.0, kinds)
         })
-        for p in parts {
-            match p {
-                .Ok(local) => {
-                    merge_groups_i64(mut groups, local.0)?
-                    if local.1 is .Some(ng) {
-                        has_null = true
-                        let i: u64 = 0
-                        while i < null_acc.slots.len() && i < ng.slots.len() {
-                            merge_slot(mut null_acc.slots[i], ng.slots[i].clone())?
-                            i += 1
+        for p in move parts {
+            match move p {
+                .Ok((tbl, npart)) => {
+                    let cur = std.mem.replace(mut ht_opt, .None)
+                    match move cur {
+                        .None => { ht_opt = .Some(tbl) }
+                        .Some(acc) => {
+                            i64ht_merge(mut acc, tbl)?
+                            ht_opt = .Some(acc)
+                        }
+                    }
+                    match move npart {
+                        .None => {}
+                        .Some(ng) => {
+                            let ncur = std.mem.replace(mut nulls, .None)
+                            match move ncur {
+                                .None => { nulls = .Some(ng) }
+                                .Some(nacc) => {
+                                    merge_null_aggs(mut nacc, ng, kinds)?
+                                    nulls = .Some(nacc)
+                                }
+                            }
                         }
                     }
                 }
                 .Err(e) => fail err(e.msg.clone())
             }
         }
-        let rows: Vec<GRow> = []
-        for gval in groups.values() { rows.push(gval.clone()) }
-        if has_null { rows.push(null_acc) }
-        return .Some(finish_group_map(q, selects, env, rows)?)
+        let .Some(ht) = ht_opt else { return .None }
+        return .Some(emit_i64ht(q, selects, env, ht, nulls)?)
     }
     if g.1 is .Str {
-        let groups: Map<str, GRow> = Map.new()
+        let ht_opt: Option<StrHt> = .None
         let parts = std.tasks.par_map(ranges, { r =>
             path_group_str(path, r.0, r.1, schema, f, g.0, kinds)
         })
-        for p in parts {
-            match p {
-                .Ok(local) => merge_groups_str(mut groups, local)?
+        for p in move parts {
+            match move p {
+                .Ok(local) => {
+                    let cur = std.mem.replace(mut ht_opt, .None)
+                    match move cur {
+                        .None => { ht_opt = .Some(local) }
+                        .Some(acc) => {
+                            strht_merge(mut acc, local)?
+                            ht_opt = .Some(acc)
+                        }
+                    }
+                }
                 .Err(e) => fail err(e.msg.clone())
             }
         }
-        let rows: Vec<GRow> = []
-        for gval in groups.values() { rows.push(gval.clone()) }
-        return .Some(finish_group_map(q, selects, env, rows)?)
+        let .Some(ht) = ht_opt else { return .None }
+        return .Some(emit_strht(q, selects, env, ht)?)
     }
     .None
 }

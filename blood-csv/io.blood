@@ -1,7 +1,18 @@
 namespace blood_csv
 
 pub const IO_CHUNK: u64 = 8 * 1_048_576
+/// COUNT reads this much per syscall and scans in place (no extra memcpy).
+pub const COUNT_CHUNK: u64 = 32 * 1_048_576
 pub const PREFIX_BYTES: u64 = 2 * 1_048_576
+
+pub struct AlignWin {
+    pub prefix: Vec<u8>
+    pub chunk: Vec<u8>
+    pub lo: u64
+    pub hi: u64
+    pub pos: u64
+    pub carry: Vec<u8>
+}
 
 pub fn file_len(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.stat(path)?
@@ -223,15 +234,24 @@ priv fn split_at_u8(buf: Vec<u8>, at: u64) -> (Vec<u8>, Vec<u8>) {
     (std.bytes.Bytes.into_vec(move left), std.bytes.Bytes.into_vec(move right))
 }
 
-/// Next complete-record window in `[pos, hi)`, carrying a partial record.
-/// Ranges must be record-aligned at `hi` (EOF or next record start).
-pub fn window_next(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Option<(Vec<u8>, u64, Vec<u8>)> needs { std.sys.Fs } fails { Error } {
+priv fn copy_u8(v: [u8]) -> Vec<u8> {
+    if v.len() == 0 { return [] }
+    let b = std.bytes.Bytes.with_capacity(v.len())
+    b.push_bytes(v)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Next record-aligned window. Complete records live in `chunk[lo..hi]`
+/// without recopying the read buffer. A spanning partial record is finished
+/// as a tiny `prefix` (carry + first record tail), never by concatenating
+/// the whole chunk.
+pub fn aligned_read(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Option<AlignWin> needs { std.sys.Fs } fails { Error } {
     let p = pos
     let acc = carry
     loop {
         if p >= hi {
             if acc.len() == 0 { return .None }
-            return .Some((move acc, hi, []))
+            return .Some(AlignWin { prefix: move acc, chunk: [], lo: 0, hi: 0, pos: hi, carry: [] })
         }
         let take = IO_CHUNK
         if p + take > hi { take = hi - p }
@@ -241,43 +261,148 @@ pub fn window_next(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Option<
             std.sys.IoError { path: q, .. } => fail err("io reading ${q}")
         }
         p += take
-        let buf = concat_u8(acc, chunk)
-        if p >= hi {
-            return .Some((move buf, p, []))
+        let eof = p >= hi
+        let clen = chunk.len()
+        if acc.len() == 0 {
+            if eof {
+                return .Some(AlignWin { prefix: [], chunk: move chunk, lo: 0, hi: clen, pos: p, carry: [] })
+            }
+            let last = last_record_end(chunk.view_of())
+            if last == 0 {
+                acc = move chunk
+                continue
+            }
+            let rest = copy_u8(chunk.view_of()[last..clen])
+            return .Some(AlignWin { prefix: [], chunk: move chunk, lo: 0, hi: last, pos: p, carry: move rest })
         }
-        let last = last_record_end(buf.view_of())
-        if last == 0 {
-            acc = move buf
+        let q = quotes_odd(acc.view_of(), 0, acc.len())
+        let rel = skip_to_record(chunk.view_of(), 0, q)
+        if rel >= clen && !eof {
+            acc = concat_u8(acc, chunk)
             continue
         }
-        let parts = split_at_u8(buf, last)
-        return .Some((move parts.0, p, move parts.1))
+        let prefix = concat_u8(acc, copy_u8(chunk.view_of()[0..rel]))
+        if eof {
+            return .Some(AlignWin {
+                prefix: move prefix,
+                chunk: move chunk,
+                lo: rel,
+                hi: clen,
+                pos: p,
+                carry: [],
+            })
+        }
+        let sub = chunk.view_of()[rel..clen]
+        let last_rel = last_record_end(sub)
+        if last_rel == 0 {
+            let rest = copy_u8(sub)
+            return .Some(AlignWin {
+                prefix: move prefix,
+                chunk: move chunk,
+                lo: 0,
+                hi: 0,
+                pos: p,
+                carry: move rest,
+            })
+        }
+        let rest = copy_u8(sub[last_rel..sub.len()])
+        return .Some(AlignWin {
+            prefix: move prefix,
+            chunk: move chunk,
+            lo: rel,
+            hi: rel + last_rel,
+            pos: p,
+            carry: move rest,
+        })
+    }
+}
+
+/// Next complete-record window in `[pos, hi)`, carrying a partial record.
+/// Ranges must be record-aligned at `hi` (EOF or next record start).
+pub fn window_next(path: str, pos: u64, hi: u64, move carry: Vec<u8>) -> Option<(Vec<u8>, u64, Vec<u8>)> needs { std.sys.Fs } fails { Error } {
+    match aligned_read(path, pos, hi, move carry)? {
+        .None => .None
+        .Some(w) => {
+            if w.prefix.len() == 0 {
+                if w.lo == 0 && w.hi == w.chunk.len() {
+                    return .Some((move w.chunk, w.pos, move w.carry))
+                }
+                let mid = copy_u8(w.chunk.view_of()[w.lo..w.hi])
+                return .Some((move mid, w.pos, move w.carry))
+            }
+            if w.hi <= w.lo {
+                return .Some((move w.prefix, w.pos, move w.carry))
+            }
+            let mid = copy_u8(w.chunk.view_of()[w.lo..w.hi])
+            let both = concat_u8(w.prefix, mid)
+            .Some((move both, w.pos, move w.carry))
+        }
     }
 }
 
 pub fn count_file_range(path: str, lo: u64, hi: u64) -> Result<u64, Error> needs { std.sys.Fs } {
     if hi <= lo { return .Ok(0) }
     try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let buf = std.bytes.Bytes.with_capacity(COUNT_CHUNK)
         let pos = lo
         let carry = std.bytes.Bytes.new()
         let n: u64 = 0
         while pos < hi {
-            let take = IO_CHUNK
+            buf.clear()
+            let take = COUNT_CHUNK
             if pos + take > hi { take = hi - pos }
-            let chunk = read_slice(path, pos, take)?
-            pos += take
-            let buf = std.bytes.Bytes.with_capacity(carry.len() + chunk.len())
-            if carry.len() > 0 { buf.push_bytes(carry.view_of()) }
-            if chunk.len() > 0 { buf.push_bytes(chunk.view_of()) }
-            if pos >= hi {
-                n += count_records_range(buf.view_of(), 0, buf.len())
+            let got = std.sys.Fs.read_at(fd, pos, take, mut buf)?
+            if got == 0 { break }
+            pos += got
+            let eof = pos >= hi
+            let chunk = buf.view_of()
+            let clen = chunk.len()
+            if carry.len() == 0 {
+                if eof {
+                    match count_nl_unquoted(chunk, 0, clen) {
+                        .Some(p) => { n += p.0; if p.1 < clen { n += 1 } }
+                        .None => { n += count_records_range(chunk, 0, clen) }
+                    }
+                    break
+                }
+                let last: u64 = 0
+                match count_nl_unquoted(chunk, 0, clen) {
+                    .Some(p) => {
+                        n += p.0
+                        last = p.1
+                    }
+                    .None => {
+                        last = last_record_end(chunk)
+                        n += count_records_range(chunk, 0, last)
+                    }
+                }
+                carry.clear()
+                if last > 0 && last < clen {
+                    carry.push_bytes(chunk[last..clen])
+                } else if last == 0 {
+                    carry.push_bytes(chunk)
+                }
+                continue
+            }
+            let q = quotes_odd(carry.view_of(), 0, carry.len())
+            let rel = skip_to_record(chunk, 0, q)
+            if rel >= clen && !eof {
+                carry.push_bytes(chunk)
+                continue
+            }
+            n += 1
+            if eof {
+                n += count_records_range(chunk, rel, clen)
                 break
             }
-            let last = last_record_end(buf.view_of())
-            n += count_records_range(buf.view_of(), 0, last)
+            let sub = chunk[rel..clen]
+            let last_rel = last_record_end(sub)
+            n += count_records_range(sub, 0, last_rel)
             carry.clear()
-            if last < buf.len() {
-                carry.push_bytes(buf.view_of()[last..buf.len()])
+            if last_rel < sub.len() {
+                carry.push_bytes(sub[last_rel..sub.len()])
             }
         }
         .Ok(n)

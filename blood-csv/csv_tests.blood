@@ -167,6 +167,22 @@ test "type inference int float string date" {
     assert schema.types[3] is .Date
 }
 
+test "count_nl_unquoted matches count_records_range" {
+    let src = std.bytes.of_str("h\n1,2\n3,4\n5,6")
+    let buf = src.view_of()
+    let schema = infer_schema(buf, true, 8, Map.new())?
+    let n = count_records_range(buf, schema.body_start, buf.len())
+    match count_nl_unquoted(buf, schema.body_start, buf.len()) {
+        .Some(p) => {
+            let got = p.0 + if p.1 < buf.len() { 1 } else { 0 }
+            assert got == n
+        }
+        .None => assert false
+    }
+    let q = std.bytes.of_str("h\n\"a\"\n1\n")
+    assert count_nl_unquoted(q.view_of(), 0, q.len()) is .None
+}
+
 test "unquoted newline count matches parse_record" {
     let src = std.bytes.of_str("h\n\"a\nb\",1\nc,2\n")
     let buf = src.view_of()
