@@ -28,6 +28,7 @@ if not DUCKDB.exists():
 FLOAT_REL = 1e-6
 FLOAT_ABS = 1e-9
 RANDOM_N = 1000
+IO_CHUNK = 8 * 1_048_576
 
 
 def duck_env() -> dict[str, str]:
@@ -328,16 +329,52 @@ def random_query(rng: random.Random, types: dict[str, str]) -> str:
     return rng.choice(templates)
 
 
+def random_table_over_chunk(rng: random.Random, tmp: Path, idx: int) -> tuple[Path, dict[str, str], int]:
+    """A table larger than one I/O chunk so diffs hit carry-over and parallel splits."""
+    path = tmp / f"chunk{idx}.csv"
+    names = ["alpha", "beta", "gamma", "al", "zz", "dup", "kyoto", "oslo"]
+    types = {"id0": "int64", "qty1": "int64", "name2": "string", "amt3": "double"}
+    target = IO_CHUNK + 256 * 1024
+    n = 0
+    with path.open("w", encoding="utf-8", newline="") as f:
+        f.write("id0,qty1,name2,amt3\n")
+        buf: list[str] = []
+        while True:
+            for _ in range(4000):
+                buf.append(
+                    f"{n},{rng.randint(-500, 500)},{names[n % len(names)]},{rng.random() * 10}\n"
+                )
+                n += 1
+            f.write("".join(buf))
+            buf.clear()
+            if path.stat().st_size > target:
+                break
+    if path.stat().st_size <= IO_CHUNK:
+        raise AssertionError(f"{path} is {path.stat().st_size} bytes, need > {IO_CHUNK}")
+    return path, types, n
+
+
 def random_cases(tmp: Path, n: int) -> int:
     rng = random.Random(20261230)
+    tables = [random_table_over_chunk(rng, tmp, i) for i in range(8)]
     ok = 0
     for i in range(n):
-        path, types, _ = random_table(rng, tmp, i)
+        path, types, _ = tables[i % len(tables)]
         sql = random_query(rng, types)
-        compare(sql, [("t", str(path))], types)
+        files = [("t", str(path))]
+        compare(sql, files, types, threads=1, timeout=180)
+        compare(sql, files, types, threads=4, timeout=180)
+        bc1, o1, e1 = run_blood(sql, files, types, 1)
+        bc4, o4, e4 = run_blood(sql, files, types, 4)
+        if bc1 or bc4:
+            raise AssertionError(f"thread run fail {sql}: {e1}{e4}")
+        _h1, r1 = parse_csv_text(o1)
+        _h4, r4 = parse_csv_text(o4)
+        if not rows_equal(r1, r4, "ORDER BY" in sql.upper()):
+            raise AssertionError(f"1 vs 4 thread mismatch\n{sql}\n{o1}\n{o4}")
         ok += 1
-        if (i + 1) % 100 == 0:
-            print(f"  random {i + 1}/{n}", flush=True)
+        if (i + 1) % 50 == 0:
+            print(f"  random {i + 1}/{n} (1t+4t, >{IO_CHUNK} byte tables)", flush=True)
     return ok
 
 
@@ -743,9 +780,18 @@ def main() -> int:
         print("polars/miller sanity (timed shapes)")
         peers = peer_sanity()
         outp = ROOT / "bench" / "correctness.json"
-        outp.write_text(json.dumps({"duckdb_bench_files": rep, "peer_sanity": peers}, indent=2))
-        print("wrote", outp, "n=", len(rep), "peers=", len(peers))
-    print(f"ok fixtures + bench queries + parallel + large + malformed + {n} random vs DuckDB")
+        outp.write_text(json.dumps({
+            "duckdb_bench_files": rep,
+            "duckdb_bench_file_matches": len(rep),
+            "peer_sanity": peers,
+            "random_pairs": n,
+            "random_threads": [1, 4],
+            "random_table_min_bytes": IO_CHUNK + 1,
+        }, indent=2))
+        print("wrote", outp, "n=", len(rep), "peers=", len(peers), "random=", n)
+        if len(rep) != 114:
+            print(f"warning: expected 114 DuckDB bench-file matches, got {len(rep)}", flush=True)
+    print(f"ok fixtures + bench queries + parallel + large + malformed + {n} random vs DuckDB at 1 and 4 threads")
     print(f"float tolerance rel={FLOAT_REL} abs={FLOAT_ABS}")
     return 0
 

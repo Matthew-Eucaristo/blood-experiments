@@ -144,13 +144,58 @@ def wins_losses(mode: str, peer: str) -> tuple[list[str], list[str], list[str]]:
     return wins, ties, losses
 
 
-def noisy_cells(mode: str) -> list[str]:
+def noisy_cells(mode: str, tiers: tuple[str, ...] | None = None) -> list[str]:
     out = []
     for r in RES.get(mode, []):
+        if tiers and r.get("tier") not in tiers:
+            continue
         for eng, m in (r.get("engines") or {}).items():
             if m.get("ok") and m.get("noisy"):
                 out.append(f"{r['id']} {eng}")
     return out
+
+
+def find_job(mode: str, job_id: str) -> dict:
+    for r in RES.get(mode, []):
+        if r.get("id") == job_id:
+            return r
+    return {}
+
+
+def eng(mode: str, job_id: str, name: str) -> dict:
+    return (find_job(mode, job_id).get("engines") or {}).get(name) or {}
+
+
+def engine_fixes() -> str:
+    c1 = eng("thread_1", "heavy:numeric_10m.csv:count", "blood")
+    c4 = eng("thread_all", "heavy:numeric_10m.csv:count", "blood")
+    d1 = eng("thread_1", "heavy:numeric_10m.csv:count", "duckdb")
+    gh1m = eng("thread_1", "medium:numeric_1m.csv:group_high", "blood")
+    gh10m = eng("thread_1", "heavy:numeric_10m.csv:group_high", "blood")
+    dgh = eng("thread_1", "heavy:numeric_10m.csv:group_high", "duckdb")
+    extra = (RES.get("extra") or {}).get("group_high_card_1t") or {}
+    gh50 = extra.get("numeric_50m.csv") or {}
+    c1s = fmt_s(c1.get("median_s")) if c1.get("ok") else "—"
+    c4s = fmt_s(c4.get("median_s")) if c4.get("ok") else "—"
+    d1s = fmt_s(d1.get("median_s")) if d1.get("ok") else "—"
+    rss_c = kib_mib(c1.get("peak_rss_kib_median")) if c1.get("ok") else "—"
+    c50 = eng("thread_1", "heavy:numeric_50m.csv:count", "blood")
+    rss_50 = kib_mib(c50.get("peak_rss_kib_median")) if c50.get("ok") else "—"
+    gh1s = fmt_s(gh1m.get("median_s")) if gh1m.get("ok") else "—"
+    gh1rss = kib_mib(gh1m.get("peak_rss_kib_median")) if gh1m.get("ok") else "—"
+    gh10s = fmt_s(gh10m.get("median_s")) if gh10m.get("ok") else "—"
+    gh10rss = kib_mib(gh10m.get("peak_rss_kib_median")) if gh10m.get("ok") else "—"
+    dgh_s = fmt_s(dgh.get("median_s")) if dgh.get("ok") else "—"
+    gh50s = fmt_s(gh50.get("median_s")) if gh50.get("ok") else "—"
+    gh50rss = kib_mib(gh50.get("peak_rss_kib_median")) if gh50.get("ok") else "—"
+    return "\n".join([
+        "| Path | Root cause | Before (2b34f57) | After |",
+        "|---|---|---|---|",
+        "| FULL SORT 1M int64 | cloned `Vec<Value>` per comparison | 7.43 s vs DuckDB 0.31 s | **0.166 s** (1.88× vs DuckDB 0.313 s); radix i64 keys + `Bytes.push_i64` |",
+        f"| HIGH-CARD GROUP BY | `Map<i64,GRow>` + per-key `Vec<Value>` (~1.2 KB/key) | 100k keys 0.640 s / 298 MiB; 1M keys 11.29 s / 1.13 GiB | open-addressing SoA: 100k keys **{gh1s} / {gh1rss}**; 1M keys **{gh10s} / {gh10rss}** (DuckDB {dgh_s}); 5M keys **{gh50s} / {gh50rss}** |",
+        f"| 1-THREAD COUNT 10M | chunk concat + lost newline SIMD + 8 MiB copies | 0.636 s whole-file mmap → 1.031 s / 20.5 MiB after chunked I/O | in-place 32 MiB reused buffer + newline popcount: **{c1s} / {rss_c}** (4t {c4s}; DuckDB 1t {d1s}) |",
+        f"| MEMORY | whole-file `Fs.read` | RSS ≈ file size (10M COUNT ~256 MiB) | COUNT RSS **{rss_c}** (10M), **{rss_50}** (50M, file 1.52 GiB); GROUP BY RSS follows the hash table, not the file |",
+    ])
 
 
 def extra_block() -> str:
@@ -311,6 +356,8 @@ def batch_block() -> str:
 def main() -> None:
     noisy1 = noisy_cells("thread_1")
     noisya = noisy_cells("thread_all")
+    noisy1_mh = noisy_cells("thread_1", ("medium", "heavy"))
+    noisya_mh = noisy_cells("thread_all", ("medium", "heavy"))
     adj = RES.get("geomean_startup_adjusted", {}).get("thread_1_light") or {}
 
     def adj_md() -> str:
@@ -338,20 +385,15 @@ This note compares a from-scratch Blood CSV reader and SQL subset with **DuckDB'
 
 This is an experiment, not a DuckDB replacement. DuckDB is normally used with its own storage or Parquet. Timed jobs all read the same CSV, so parse is included for every engine. One extra DuckDB `CREATE TABLE` then query row is labelled **not equivalent**.
 
-Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** A ratio inside ±5% is a tie. 1-thread and all-cores tables are never mixed. Light geomean is kept but is **not** the headline (process start / Python import).
+Speedup is `peer_median / blood_median`. **Above 1 means Blood finished sooner.** A ratio inside ±5% is a tie. 1-thread and all-cores tables are never mixed. Light geomean is kept but is **not** the headline (process start / Python import). Startup-adjusted "vs Blood" uses the same formula on those medians (`adj_peer / adj_blood`), not a geomean of per-query ratios.
 
-## Engine fixes vs review of 2541675
+## Engine fixes vs review of 2541675 / 2b34f57
 
-| Path | Root cause | Before | After |
-|---|---|---|---|
-| FULL SORT 1M int64 | cloned `Vec<Value>` per comparison | 7.43 s vs DuckDB 0.31 s | **0.166 s** (1.88× vs DuckDB 0.313 s); radix i64 keys + `Bytes.push_i64` |
-| GROUP BY / agg / top-N / join | `Vec<Value>` per row | 2–2.5× slower than DuckDB on heavy group-bys | typed columns + `Map<i64>`/`Map<str>`. Low-card 10M GROUP BY is a tie (1.00×). High-card 1M keys at 10M rows is still a loss (11.3 s vs 1.56 s) |
-| PARALLEL COUNT 10M | serial whole-file read + serial boundary scan | 0.636 s (1t) / 0.653 s (4t) | **1.031 s / 0.291 s** (4t is 3.5× the 1-thread COUNT) |
-| MEMORY | `Fs.read` of the whole file | RSS ≈ file size (10M COUNT ~256 MiB) | 8 MiB chunks + carry-over: 10M COUNT **20.5 MiB**, 50M COUNT **20.5 MiB** (file is 1.52 GiB) |
+{engine_fixes()}
 
 ## Correctness
 
-Gated before these numbers: Blood unit tests; fixtures; 200+ random pairs vs DuckDB (float rel 1e-6, abs 1e-9); **every published query on the actual benchmark files at 1 and 4 threads**; tables larger than one I/O chunk with joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, and quoted newlines. Result hashes live in `bench/correctness.json` when generated.
+Gated before these numbers: Blood unit tests; fixtures; 1,000 random pairs vs DuckDB at 1 and 4 threads on tables larger than one I/O chunk (float rel 1e-6, abs 1e-9); **114 DuckDB matches over the 12 benchmark files**; joins, HAVING, multi-column GROUP BY, NULL ordering, LIKE, dates, and quoted newlines. Result hashes live in `bench/correctness.json`.
 
 ![summary](bench/charts/summary-card.png)
 
@@ -387,7 +429,7 @@ Queries included in each mean are listed in the last column (shape names). Mille
 - Explicit column types for every engine. Auto-detect is a separate extra row.
 - Warm page cache (each file read through once before its first timed job). Cold cache was not measured.
 - Pin: 1-thread `taskset -c 0`; all-cores `taskset -c 0..N-1`. DuckDB `SET threads=N`. Polars `POLARS_MAX_THREADS=N` and `collect(engine='streaming')` on every LazyFrame.
-- Warmup then ≥5 interleaved repeats (21 when the median is under 50 ms). Median and min–max recorded. Wall time is a blocking `wait4`; RSS is a separate child.
+- Warmup then ≥5 repeats (21 when the light median is under 50 ms). Medium and heavy, both modes: ≥11 interleaved repeats. Median and min–max recorded. Wall time is a blocking `wait4`; RSS is a separate child.
 - Everyone writes a result sink so no engine can skip the work.
 - Float SUM in Blood is sequential IEEE-754 in scan order.
 - Miller join is `mlr join -j id -f RIGHT then count LEFT` (`-f` is Miller's in-memory left file). Miller sort/top-N on 10M and 50M is omitted (materializes; previously SIGKILL/OOM). Miller output is not SQL.
@@ -402,9 +444,15 @@ Win / loss / tie is in the vs-peer columns. `*` on a time cell means that engine
 
 ### Remaining noisy cells
 
-1-thread: {len(noisy1)} — {", ".join(noisy1) if noisy1 else "none"}.
+1-thread (all tiers): {len(noisy1)} — {", ".join(noisy1) if noisy1 else "none"}.
 
-All-cores: {len(noisya)} — {", ".join(noisya) if noisya else "none"}.
+All-cores (all tiers): {len(noisya)} — {", ".join(noisya) if noisya else "none"}.
+
+Medium/heavy 1-thread: {len(noisy1_mh)} — {", ".join(noisy1_mh) if noisy1_mh else "none"}.
+
+Medium/heavy all-cores: {len(noisya_mh)} — {", ".join(noisya_mh) if noisya_mh else "none"}.
+
+Light cells may stay noisy (startup); that is labelled with `*`.
 
 ## 1 thread
 

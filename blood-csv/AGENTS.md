@@ -7,6 +7,7 @@ From-scratch CSV reader and a small SQL subset in Blood. Not a DuckDB replacemen
 - `csv.blood` — RFC 4180 parser, SIMD `u8x32` structural scan, type inference, quote-aware `chunk_ranges`
 - `sql.blood` — lexer/parser for the supported subset; clear errors for everything else
 - `io.blood` — chunked positional reads, glob/dir expand, quote-prefix for parallel splits
+- `ht.blood` — open-addressing i64/str GROUP BY tables and COUNT DISTINCT sets
 - `kernel.blood` — typed columnar hot paths (filter, GROUP BY, top-N, join, radix i64 sort)
 - `exec.blood` — planner + fallback; `try_fast_buf` / `exec_files`
 - `value.blood` — int64 / double / string / date / null
@@ -33,4 +34,6 @@ python3 tests/diff_duckdb.py 1000
 python3 bench/gen_data.py
 python3 bench/run.py
 python3 bench/plot.py
+python3 bench/write_comparison.py
+python3 bench/check_ratios.py
 ```

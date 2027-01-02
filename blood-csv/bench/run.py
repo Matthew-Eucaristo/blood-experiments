@@ -147,6 +147,31 @@ def run_child_rss(cmd: list[str], env: dict[str, str] | None, pin: str | None) -
     }
 
 
+def summarize_samples(samples: list[dict], cmd: list[str], env: dict[str, str] | None, pin: str | None) -> dict:
+    walls = [s["wall_s"] for s in samples]
+    median = statistics.median(walls)
+    rss_run = run_child_rss(cmd, env, pin)
+    rss = rss_run["peak_rss_kib"] if rss_run["rc"] == 0 else 0
+    cpus = [s["cpu_s"] for s in samples]
+    span = max(walls) - min(walls)
+    return {
+        "ok": True,
+        "median_s": median,
+        "min_s": min(walls),
+        "max_s": max(walls),
+        "cpu_s_median": statistics.median(cpus),
+        "reps": len(samples),
+        "peak_rss_kib_median": rss,
+        "peak_rss_kib_max": rss,
+        "sink_bytes": samples[-1]["sink_bytes"],
+        "noisy": (span > 0.05 * median) if median > 0 else False,
+        "samples_s": walls,
+        "rss_separate": True,
+        "wall_blocking_wait4": True,
+        "interleaved": False,
+    }
+
+
 def measure(cmd: list[str], env: dict[str, str] | None, pin: str | None, reps: int, warmup: int) -> dict:
     samples = []
     last = None
@@ -168,27 +193,53 @@ def measure(cmd: list[str], env: dict[str, str] | None, pin: str | None, reps: i
             if last["rc"] != 0:
                 break
             samples.append(last)
-        walls = [s["wall_s"] for s in samples]
-        median = statistics.median(walls)
-    rss_run = run_child_rss(cmd, env, pin)
-    rss = rss_run["peak_rss_kib"] if rss_run["rc"] == 0 else 0
-    cpus = [s["cpu_s"] for s in samples]
-    span = max(walls) - min(walls)
-    return {
-        "ok": True,
-        "median_s": median,
-        "min_s": min(walls),
-        "max_s": max(walls),
-        "cpu_s_median": statistics.median(cpus),
-        "reps": len(samples),
-        "peak_rss_kib_median": rss,
-        "peak_rss_kib_max": rss,
-        "sink_bytes": samples[-1]["sink_bytes"],
-        "noisy": (span > 0.05 * median) if median > 0 else False,
-        "samples_s": walls,
-        "rss_separate": True,
-        "wall_blocking_wait4": True,
-    }
+    return summarize_samples(samples, cmd, env, pin)
+
+
+def measure_interleaved(
+    cmds: dict[str, tuple[list[str], dict | None]],
+    engines: list[str],
+    pin: str | None,
+    reps: int,
+    warmup: int,
+) -> dict[str, dict]:
+    """Round-robin engines each repeat so one engine does not hog the machine."""
+    samples: dict[str, list[dict]] = {e: [] for e in engines}
+    failed: dict[str, dict] = {}
+    for e in engines:
+        cmd, env = cmds[e]
+        for _ in range(warmup):
+            last = run_child_wall(cmd, env, pin)
+            if last["rc"] != 0:
+                failed[e] = {"ok": False, "error": last["stderr"] or f"rc={last['rc']}", "cmd": cmd}
+                break
+    for _ in range(reps):
+        for e in engines:
+            if e in failed:
+                continue
+            cmd, env = cmds[e]
+            last = run_child_wall(cmd, env, pin)
+            if last["rc"] != 0:
+                failed[e] = {
+                    "ok": False,
+                    "error": last["stderr"] or f"rc={last['rc']}",
+                    "cmd": cmd,
+                    "wall_s": last["wall_s"],
+                }
+                continue
+            samples[e].append(last)
+    out: dict[str, dict] = {}
+    for e in engines:
+        if e in failed:
+            out[e] = failed[e]
+            continue
+        if not samples[e]:
+            out[e] = {"ok": False, "error": "no samples", "cmd": cmds[e][0]}
+            continue
+        m = summarize_samples(samples[e], cmds[e][0], cmds[e][1], pin)
+        m["interleaved"] = True
+        out[e] = m
+    return out
 
 
 def warm_file(path: Path) -> None:
@@ -486,20 +537,37 @@ def pin_for(threads: int) -> str:
 def reps_for(job: dict) -> tuple[int, int]:
     b = job.get("bytes") or 0
     if b < 200_000:
-        return 15, 3
-    if b < 5_000_000:
-        return 11, 2
-    if b < 80_000_000:
-        return 7, 1
-    return 5, 1
+        reps, warm = 15, 3
+    elif b < 5_000_000:
+        reps, warm = 11, 2
+    elif b < 80_000_000:
+        reps, warm = 7, 1
+    else:
+        reps, warm = 5, 1
+    if job.get("tier") in ("medium", "heavy"):
+        reps = max(reps, 11)
+        warm = max(warm, 1)
+    return reps, warm
 
 
-def run_mode(mode: str, threads: int, job_list: list[dict]) -> list[dict]:
+def attach_speedups(result: dict) -> None:
+    blood = result["engines"].get("blood") or {}
+    bmed = blood.get("median_s") if blood.get("ok") else None
+    if not bmed:
+        return
+    for eng, m in result["engines"].items():
+        if m.get("ok") and m.get("median_s"):
+            m["speedup_vs_blood"] = m["median_s"] / bmed
+
+
+def run_mode(mode: str, threads: int, job_list: list[dict], skip_ids: set[str] | None = None):
     pin = pin_for(threads)
     engines_cycle = ["blood", "duckdb", "polars", "miller", "rust", "cpp"]
-    rows = []
     warmed = set()
     for job in job_list:
+        if skip_ids and job["id"] in skip_ids:
+            print(f"  skip {mode} {job['id']} (resume)", flush=True)
+            continue
         key = job["path"]
         if key not in warmed:
             print(f"  warm cache {job['file']}", flush=True)
@@ -520,23 +588,24 @@ def run_mode(mode: str, threads: int, job_list: list[dict]) -> list[dict]:
             "mode": mode,
             "engines": {},
         }
-        for eng in engines_cycle:
-            if eng not in cmds:
-                continue
-            cmd, env = cmds[eng]
-            print(f"  {mode} {job['id']} {eng}", flush=True)
-            m = measure(cmd, env, pin, reps, warm)
-            result["engines"][eng] = m
-            if m.get("ok") and result["engines"].get("blood", {}).get("ok"):
-                bmed = result["engines"]["blood"]["median_s"]
-                if bmed and m["median_s"]:
-                    m["speedup_vs_blood"] = m["median_s"] / bmed
-            if not m.get("ok"):
-                print(f"    FAIL {eng}: {m.get('error', '')[:300]}", flush=True)
-        rows.append(result)
-        # incremental dump
+        engines = [e for e in engines_cycle if e in cmds]
+        interleaved = job.get("tier") in ("medium", "heavy")
+        if interleaved:
+            print(f"  {mode} {job['id']} interleaved n={reps} engines={engines}", flush=True)
+            result["engines"] = measure_interleaved(cmds, engines, pin, reps, warm)
+            for eng, m in result["engines"].items():
+                if not m.get("ok"):
+                    print(f"    FAIL {eng}: {m.get('error', '')[:300]}", flush=True)
+        else:
+            for eng in engines:
+                cmd, env = cmds[eng]
+                print(f"  {mode} {job['id']} {eng}", flush=True)
+                m = measure(cmd, env, pin, reps, warm)
+                result["engines"][eng] = m
+                if not m.get("ok"):
+                    print(f"    FAIL {eng}: {m.get('error', '')[:300]}", flush=True)
+        attach_speedups(result)
         yield result
-    return rows
 
 
 def startup_bench() -> dict:
@@ -737,7 +806,7 @@ def group_cardinalities() -> dict:
 
 def attach_geomeans_startup_adjusted(blob: dict) -> None:
     start = blob.get("startup") or {}
-    adj: dict[str, dict[str, list[float]]] = {}
+    adj: dict[str, list[float]] = {}
     included: list[str] = []
     rows = blob.get("thread_1") or []
     for row in rows:
@@ -753,20 +822,23 @@ def attach_geomeans_startup_adjusted(blob: dict) -> None:
             wall = m["median_s"]
             adj_wall = max(0.0, wall - su)
             adj.setdefault(eng, []).append(adj_wall)
-    # speedup vs blood using startup-adjusted walls
-    bloods = adj.get("blood") or []
-    speeds: dict[str, list[float]] = {}
-    if bloods:
-        for eng, walls in adj.items():
-            if eng == "blood":
+    med = {eng: statistics.median(vs) if vs else None for eng, vs in adj.items()}
+    blood_med = med.get("blood") or 0
+    speeds: dict[str, float] = {}
+    if blood_med > 0:
+        for eng, m in med.items():
+            if eng == "blood" or not m:
                 continue
-            for a, b in zip(walls, bloods):
-                if b > 0 and a > 0:
-                    speeds.setdefault(eng, []).append(a / b)
+            speeds[eng] = m / blood_med
     blob.setdefault("geomean_startup_adjusted", {})["thread_1_light"] = {
-        "note": "max(0, median_wall - process_startup). Not the headline. Light jobs are import/startup dominated.",
-        "adjusted_median_s": {eng: statistics.median(vs) if vs else None for eng, vs in adj.items()},
-        "speedup_vs_blood": {eng: geomean(vs) for eng, vs in speeds.items()},
+        "note": (
+            "max(0, median_wall - process_startup). vs Blood is that engine's "
+            "startup-adjusted median divided by Blood's, the same peer/Blood "
+            "formula as the rest of this note. Not the headline. Light jobs "
+            "are import/startup dominated."
+        ),
+        "adjusted_median_s": med,
+        "speedup_vs_blood": speeds,
         "queries": included,
     }
 
@@ -792,49 +864,84 @@ def attach_geomeans(blob: dict) -> None:
         blob.setdefault("geomean_queries", {})[mode] = included
 
 
+def group_high_card_bench() -> dict:
+    """1-thread GROUP BY ghi at 100k / 1M / 5M keys (numeric_1m / 10m / 50m)."""
+    sql = "SELECT ghi, SUM(qty) AS s FROM t GROUP BY ghi"
+    out = {}
+    pin = "0"
+    for fname, keys in (("numeric_1m.csv", 100_000), ("numeric_10m.csv", 1_000_000), ("numeric_50m.csv", 5_000_000)):
+        path = DATA / fname
+        if not path.exists():
+            continue
+        warm_file(path)
+        print(f"  extra group_high {fname} ~{keys} keys", flush=True)
+        cmd = blood(sql, [("t", str(path))], TYPES_NUM, 1)
+        m = measure(cmd, None, pin, 5, 1)
+        m["file"] = fname
+        m["keys"] = keys
+        out[fname] = m
+    return out
+
+
 def main() -> int:
     SINK.parent.mkdir(parents=True, exist_ok=True)
     if not BIN.exists():
         print("build blood-csv first", file=sys.stderr)
         return 2
     job_list = jobs_for() + join_jobs()
-    blob = {
-        "meta": {
-            "cpu": cpuinfo(),
-            "nproc": NPROC,
-            "platform": platform.platform(),
-            "blood_cpu": "native",
-            "blood_toolchain": "0.0.28",
-            "page_cache": "warm (files read through once before each file's first timed job)",
-            "pin": "taskset -c 0 for 1-thread; taskset -c 0..N-1 for all-cores",
-            "rss": "child /proc/pid/status VmHWM, not wait4 ru_maxrss",
-            "speedup": "peer_median / blood_median; >1 means Blood finished sooner",
-            "tie": "ratio inside 0.95..1.05 is a tie",
-            "duckdb_note": "DuckDB is normally used with its own storage or Parquet. Timed jobs are CSV scans so parse is included.",
-            "float_sum": "Blood SUM(double) is sequential IEEE-754 addition in scan order.",
-            "polars_engine": "collect(engine='streaming') on every LazyFrame; POLARS_MAX_THREADS set to the job's thread count",
-            "wall_time": "blocking wait4; RSS sampled in a separate child",
-            "headline_geomean": "medium and heavy 1-thread vs DuckDB; light is startup-dominated and is not the headline",
-            "versions": versions(),
-        },
-        "startup": startup_bench(),
-        "thread_1": [],
-        "thread_all": [],
-        "extra": {},
-        "batch": {},
-        "binary": {},
-    }
+    resume = "--resume" in sys.argv or os.environ.get("BLOOD_CSV_RESUME") == "1"
+    blob = None
+    skip1: set[str] = set()
+    skipa: set[str] = set()
+    if resume and RESULTS.exists():
+        try:
+            blob = json.loads(RESULTS.read_text())
+            skip1 = {r["id"] for r in blob.get("thread_1") or [] if r.get("engines")}
+            skipa = {r["id"] for r in blob.get("thread_all") or [] if r.get("engines")}
+            print(f"resume: skip {len(skip1)} thread_1, {len(skipa)} thread_all", flush=True)
+        except json.JSONDecodeError:
+            blob = None
+    if blob is None:
+        blob = {
+            "meta": {
+                "cpu": cpuinfo(),
+                "nproc": NPROC,
+                "platform": platform.platform(),
+                "blood_cpu": "native",
+                "blood_toolchain": "0.0.28",
+                "page_cache": "warm (files read through once before each file's first timed job)",
+                "pin": "taskset -c 0 for 1-thread; taskset -c 0..N-1 for all-cores",
+                "rss": "child /proc/pid/status VmHWM, not wait4 ru_maxrss",
+                "speedup": "peer_median / blood_median; >1 means Blood finished sooner",
+                "tie": "ratio inside 0.95..1.05 is a tie",
+                "duckdb_note": "DuckDB is normally used with its own storage or Parquet. Timed jobs are CSV scans so parse is included.",
+                "float_sum": "Blood SUM(double) is sequential IEEE-754 addition in scan order.",
+                "polars_engine": "collect(engine='streaming') on every LazyFrame; POLARS_MAX_THREADS set to the job's thread count",
+                "wall_time": "blocking wait4; RSS sampled in a separate child",
+                "headline_geomean": "medium and heavy 1-thread vs DuckDB; light is startup-dominated and is not the headline",
+                "medium_heavy_reps": "≥11 interleaved for medium and heavy, both modes",
+                "versions": versions(),
+            },
+            "startup": startup_bench(),
+            "thread_1": [],
+            "thread_all": [],
+            "extra": {},
+            "batch": {},
+            "binary": {},
+        }
     print("=== 1 thread ===", flush=True)
-    for row in run_mode("thread_1", 1, job_list):
+    for row in run_mode("thread_1", 1, job_list, skip1):
         blob["thread_1"].append(row)
         RESULTS.write_text(json.dumps(blob, indent=2))
     print("=== all cores ===", flush=True)
-    for row in run_mode("thread_all", NPROC, job_list):
+    for row in run_mode("thread_all", NPROC, job_list, skipa):
         blob["thread_all"].append(row)
         RESULTS.write_text(json.dumps(blob, indent=2))
     print("=== extras ===", flush=True)
+    blob.setdefault("extra", {})
     blob["extra"]["autodetect_and_duckdb_load"] = autodectect_and_load(1)
     blob["extra"]["group_cardinalities"] = group_cardinalities()
+    blob["extra"]["group_high_card_1t"] = group_high_card_bench()
     blob["batch"] = batch_bench(1)
     blob["binary"] = binary_meta()
     attach_geomeans(blob)
