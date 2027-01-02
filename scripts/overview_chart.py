@@ -10,6 +10,8 @@ Like-with-like:
   blood-jq      geometric mean of the 12 queries in each of light/medium/heavy
   blood-grep    selective geometric means from results.json (dense and
                 single-file -l early-exit cases are excluded there)
+  blood-csv     geometric mean vs DuckDB CSV scan, queries listed in
+                blood-csv/COMPARISON.md (1 thread). Light is startup-heavy.
 
 CLI wall-time experiments only. blood-http uses a different metric
 (throughput ratio blood/peer) and is plotted by scripts/http_overview_chart.py.
@@ -43,6 +45,7 @@ FF_COLOR = "#3ddc97"
 JQ_COLOR = "#58a6ff"
 GREP_COLOR = "#f07178"
 RG_COLOR = "#9ece6a"
+CSV_COLOR = "#e0af68"
 
 
 def geomean(values: list[float]) -> float:
@@ -86,10 +89,26 @@ def load_grep() -> dict[str, dict[str, float]]:
     return out
 
 
+def load_csv() -> dict[str, float]:
+    data = json.loads((ROOT / "blood-csv" / "bench" / "results.json").read_text())
+    g = data["geomean"]["thread_1"]
+    st = data["startup"]
+    out = {
+        "light": g["light"]["duckdb"],
+        "medium": g["medium"]["duckdb"],
+        "heavy": g["heavy"]["duckdb"],
+    }
+    b = st["blood"]["median_s"]
+    d = st["duckdb"]["median_s"]
+    out["startup"] = d / b
+    return out
+
+
 def main() -> None:
     ff = load_ffmpeg()
     jq = load_jq()
     gr = load_grep()
+    csv = load_csv()
 
     # Chart categories. blood-ffmpeg startup is a -version measurement, not a
     # no-probe job geomean, so it is listed in the README table and omitted here.
@@ -132,12 +151,23 @@ def main() -> None:
             RG_COLOR,
             {key: gr[key]["rg"] for key, _ in categories},
         ),
+        (
+            "blood-csv vs DuckDB 2.0.1 CSV scan (1 thread)",
+            CSV_COLOR,
+            {
+                "startup": csv["startup"],
+                "light": csv["light"],
+                "medium": csv["medium"],
+                "heavy": csv["heavy"],
+            },
+        ),
     ]
 
     print("headline speedups ( >1 = Blood faster )")
     print(f"  ffmpeg no-probe excl 5.1  light={ff['light']:.6f} medium={ff['medium']:.6f} heavy={ff['heavy']:.6f}")
     print(f"  ffmpeg -version  {ff['startup']:.6f}  (table only; not plotted)")
     print(f"  jq               startup={jq['startup']:.6f} light={jq['light']:.6f} medium={jq['medium']:.6f} heavy={jq['heavy']:.6f}")
+    print(f"  csv vs DuckDB    startup={csv['startup']:.6f} light={csv['light']:.6f} medium={csv['medium']:.6f} heavy={csv['heavy']:.6f}")
     for tier, _ in categories:
         print(f"  grep selective {tier:10} vs grep={gr[tier]['grep']:.6f} vs rg={gr[tier]['rg']:.6f}")
 
@@ -160,7 +190,7 @@ def main() -> None:
     fig, ax = plt.subplots(figsize=(14.4, 8.4))
     x = np.arange(len(categories))
     n = len(series)
-    width = 0.18
+    width = 0.15
     offsets = (np.arange(n) - (n - 1) / 2) * width
 
     plotted_max = 1.0
@@ -198,7 +228,7 @@ def main() -> None:
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.11),
-        ncol=2,
+        ncol=3,
         frameon=False,
         labelcolor=FG,
         fontsize=10,
@@ -209,6 +239,7 @@ def main() -> None:
         "Source: each project's bench/results.json · no reruns · log scale · >1 means Blood finished sooner.\n"
         "ffmpeg: geomean of codec/filter ops; probes and channel_mix_51_stereo excluded. "
         "jq: geomean of 12 queries. grep: selective geomeans (dense and single-file -l excluded). "
+        "csv: geomean vs DuckDB CSV scan, 1 thread; light is startup-heavy. "
         "Tiers are analogous job sizes, not identical inputs. "
         "ffmpeg -version startup (72.45×) is in the README table, not this chart.",
         color=MUTED,

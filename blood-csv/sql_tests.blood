@@ -1,0 +1,45 @@
+namespace blood_csv
+
+test "parse select where group having order limit" {
+    let q = parse_sql("SELECT region, COUNT(*) AS n FROM t WHERE qty > 10 GROUP BY region HAVING n > 1 ORDER BY n DESC LIMIT 5")?
+    assert q.selects.len() == 2
+    assert q.group_by.len() == 1
+    assert q.limit is .Some(5)
+    assert q.order_by.len() == 1
+    assert q.order_by[0].desc
+}
+
+test "parse inner equi join" {
+    let q = parse_sql("SELECT a.id, b.x FROM a JOIN b ON a.id = b.id")?
+    assert q.join is .Some(_)
+}
+
+test "unsupported keywords are clear errors" {
+    let hit = false
+    try {
+        let _ = parse_sql("SELECT * FROM t UNION SELECT * FROM u")?
+    } catch {
+        Error { msg } => {
+            hit = msg.contains("unsupported")
+        }
+    }
+    assert hit
+}
+
+test "LIKE prefix contains suffix" {
+    assert like_kind("foo%")? is .Prefix
+    assert like_kind("%foo%")? is .Contains
+    assert like_kind("%foo")? is .Suffix
+    let bad = false
+    try {
+        let _ = like_kind("f%o")?
+    } catch {
+        Error { .. } => { bad = true }
+    }
+    assert bad
+}
+
+test "COUNT DISTINCT and arithmetic" {
+    let q = parse_sql("SELECT COUNT(DISTINCT user_id), qty * price FROM t")?
+    assert q.selects.len() == 2
+}

@@ -1,0 +1,164 @@
+namespace blood_csv
+
+pub fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-csv: experimental CSV reader and SQL subset, not a DuckDB replacement")
+    std.sys.Stdio.eprintln("usage: blood-csv [options] <sql>")
+    std.sys.Stdio.eprintln("  -q, --query SQL          query (or pass SQL as the first non-option)")
+    std.sys.Stdio.eprintln("  -f, --file [name=]PATH   input CSV, directory, or glob (repeatable)")
+    std.sys.Stdio.eprintln("  --threads N              1 = sequential, 0 = all cores (default 1)")
+    std.sys.Stdio.eprintln("  --types a:int64,b:double explicit types (int64, double, string, date)")
+    std.sys.Stdio.eprintln("  --infer-rows N           type-inference sample (default 4096)")
+    std.sys.Stdio.eprintln("  --no-header              first row is data")
+    std.sys.Stdio.eprintln("  --version                print blood-csv-0.1.0")
+    std.sys.Stdio.eprintln("  -h, --help               this help")
+}
+
+pub fn peak_rss_kib() -> u64 needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text("/proc/self/status")?
+    } catch {
+        std.sys.IoError { .. } => return 0
+        std.Malformed { .. } => return 0
+    }
+    for line in text.lines() {
+        if line.len() >= 6 && line[0..6] == "VmHWM:" {
+            let rest = line[6..].trim()
+            let parts = rest.split(" ")
+            if parts.len() > 0 {
+                return std.num.parse_u64(parts[0]) ?? 0
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        run()
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let args = std.os.args()
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        print_help()
+        return 0
+    }
+    if has_flag(args, "--version") {
+        try {
+            std.sys.Stdio.write_out("blood-csv-0.1.0\n")?
+        } catch {
+            std.sys.IoError { .. } => return 1
+        }
+        return 0
+    }
+    try {
+        run_cli(args)?
+        0
+    } catch {
+        Error { msg } => {
+            std.sys.Stdio.eprintln("blood-csv: ${msg}")
+            1
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("blood-csv: io error ${path}")
+            1
+        }
+    }
+}
+
+priv fn has_flag(args: Vec<str>, name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+priv fn run_cli(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    let query = ""
+    let files: Vec<(str, str)> = []
+    let threads: u64 = 1
+    let infer_rows: u64 = 4096
+    let has_header = true
+    let types: Map<str, ColType> = Map.new()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-q" || a == "--query" {
+            i += 1
+            if i >= args.len() { fail err("--query needs SQL") }
+            query = args[i].clone()
+        } else if a == "-f" || a == "--file" {
+            i += 1
+            if i >= args.len() { fail err("--file needs a path") }
+            files.push(parse_file_arg(args[i].clone()))
+        } else if a == "--threads" {
+            i += 1
+            if i >= args.len() { fail err("--threads needs a number") }
+            threads = std.num.parse_u64(args[i]) ?? 1
+        } else if a == "--infer-rows" {
+            i += 1
+            if i >= args.len() { fail err("--infer-rows needs a number") }
+            infer_rows = std.num.parse_u64(args[i]) ?? 4096
+        } else if a == "--types" {
+            i += 1
+            if i >= args.len() { fail err("--types needs a list") }
+            parse_types(args[i].clone(), mut types)?
+        } else if a == "--no-header" {
+            has_header = false
+        } else if a == "--help" || a == "-h" || a == "--version" {
+        } else if a.starts_with("-") {
+            fail err("unknown option ${a}")
+        } else if query.len() == 0 {
+            query = a
+        } else {
+            files.push(parse_file_arg(a))
+        }
+        i += 1
+    }
+    if query.len() == 0 { fail err("missing SQL (see --help)") }
+    let q = parse_sql(query)?
+    let left_spec = resolve_table(q.from, files)?
+    let lefts = expand_csv_paths(left_spec)?
+    let rights: Vec<str> = []
+    if q.join is .Some(j) {
+        let rp = resolve_table(j.table, files)?
+        rights = expand_csv_paths(rp)?
+    }
+    let out = exec_files(q, q.from.alias.clone(), lefts, rights, threads, types, infer_rows, has_header)?
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn parse_file_arg(a: str) -> (str, str) {
+    let eq = a.find("=") catch { NotFound {} => return (stem_of(a), a.clone()) }
+    (a[0..eq].clone(), a[eq + 1..a.len()].clone())
+}
+
+priv fn parse_types(spec: str, mut types: Map<str, ColType>) fails { Error } {
+    let parts = spec.split(",")
+    for p in parts {
+        if p.len() == 0 { continue }
+        let col = p.clone()
+        let ty = "string"
+        let cpos = p.find(":") catch { NotFound {} => fail err("bad --types item ${p}") }
+        col = p[0..cpos].clone()
+        ty = p[cpos + 1..p.len()].clone()
+        types.insert(col.clone(), parse_col_type(ty)?)
+        types.insert(ascii_lower_owned(col), parse_col_type(ty)?)
+    }
+}
+
+priv fn resolve_table(t: TableRef, files: Vec<(str, str)>) -> str fails { Error } {
+    let n = t.name.clone()
+    if n.contains("/") || n.ends_with(".csv") || n.ends_with(".CSV") {
+        return n
+    }
+    for f in files {
+        if ascii_eq_ci(f.0, t.alias) || ascii_eq_ci(f.0, t.name) || ascii_eq_ci(stem_of(f.1), t.name) || ascii_eq_ci(stem_of(f.1), t.alias) {
+            return f.1.clone()
+        }
+    }
+    if files.len() == 1 { return files[0].1.clone() }
+    if files.len() == 0 { return n }
+    fail err("cannot resolve table ${t.name} (pass --file name=path)")
+}

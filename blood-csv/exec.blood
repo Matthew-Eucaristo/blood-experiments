@@ -1,0 +1,1385 @@
+namespace blood_csv
+
+pub struct AggSlot {
+    pub kind: AggKind
+    pub col: u64
+    pub count: u64
+    pub nn: u64
+    pub sum_i: i64
+    pub sum_f: f64
+    pub use_f: bool
+    pub min: Value
+    pub max: Value
+    pub distinct: Set<str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum AggKind {
+    CountAll
+    Count
+    CountD
+    Sum
+    Avg
+    Min
+    Max
+}
+
+pub fn AggSlot.empty(kind: AggKind, col: u64) -> AggSlot {
+    AggSlot {
+        kind,
+        col,
+        count: 0,
+        nn: 0,
+        sum_i: 0,
+        sum_f: 0.0,
+        use_f: false,
+        min: .Null,
+        max: .Null,
+        distinct: Set.new(),
+    }
+}
+
+pub fn AggSlot.clone_empty(s: AggSlot) -> AggSlot {
+    AggSlot.empty(s.kind, s.col)
+}
+
+pub fn update_slot(mut s: AggSlot, row: Vec<Value>) fails { Error } {
+    s.count += 1
+    if s.kind is .CountAll { return }
+    let v = if s.col < row.len() { row[s.col].clone() } else { Value.Null }
+    if v is .Null { return }
+    s.nn += 1
+    match s.kind {
+        .CountAll => {}
+        .Count => {}
+        .CountD => {
+            let _ = s.distinct.insert(value_raw_text(v))
+        }
+        .Sum => add_sum(mut s, v)?
+        .Avg => add_sum(mut s, v)?
+        .Min => {
+            if s.min is .Null || cmp_value(v.clone(), s.min.clone()) is .Less {
+                s.min = v.clone()
+            }
+        }
+        .Max => {
+            if s.max is .Null || cmp_value(v.clone(), s.max.clone()) is .Greater {
+                s.max = v.clone()
+            }
+        }
+    }
+}
+
+priv fn add_sum(mut s: AggSlot, v: Value) fails { Error } {
+    match v {
+        .Int(n) => {
+            if s.use_f {
+                s.sum_f = s.sum_f + n.to_f64()
+            } else {
+                try {
+                    s.sum_i = std.i64.checked_add(s.sum_i, n)?
+                } catch {
+                    std.Overflow {} => fail err("integer overflow in SUM")
+                }
+            }
+        }
+        .Float(x) => {
+            if !s.use_f {
+                s.sum_f = s.sum_i.to_f64()
+                s.use_f = true
+            }
+            s.sum_f = s.sum_f + x
+        }
+        .Date(_) => fail err("sql: SUM/AVG of date is unsupported")
+        .Str(_) => fail err("sql: SUM/AVG of string is unsupported")
+        .Null => {}
+    }
+}
+
+pub fn merge_slot(mut dst: AggSlot, src: AggSlot) fails { Error } {
+    dst.count += src.count
+    dst.nn += src.nn
+    match dst.kind {
+        .CountAll => {}
+        .Count => {}
+        .CountD => {
+            for k in src.distinct.items() {
+                let _ = dst.distinct.insert(k.clone())
+            }
+        }
+        .Sum => merge_sum(mut dst, src)?
+        .Avg => merge_sum(mut dst, src)?
+        .Min => {
+            if src.min is .Null {} else if dst.min is .Null || cmp_value(src.min.clone(), dst.min.clone()) is .Less {
+                dst.min = src.min.clone()
+            }
+        }
+        .Max => {
+            if src.max is .Null {} else if dst.max is .Null || cmp_value(src.max.clone(), dst.max.clone()) is .Greater {
+                dst.max = src.max.clone()
+            }
+        }
+    }
+}
+
+priv fn merge_sum(mut dst: AggSlot, src: AggSlot) fails { Error } {
+    if dst.use_f || src.use_f {
+        let a = if dst.use_f { dst.sum_f } else { dst.sum_i.to_f64() }
+        let b = if src.use_f { src.sum_f } else { src.sum_i.to_f64() }
+        dst.sum_f = a + b
+        dst.use_f = true
+    } else {
+        try {
+            dst.sum_i = std.i64.checked_add(dst.sum_i, src.sum_i)?
+        } catch {
+            std.Overflow {} => fail err("integer overflow in SUM")
+        }
+    }
+}
+
+pub fn finish_slot(s: AggSlot) -> Value fails { Error } {
+    match s.kind {
+        .CountAll => .Int(s.count.to_i64())
+        .Count => .Int(s.nn.to_i64())
+        .CountD => .Int(s.distinct.len().to_i64())
+        .Sum => {
+            if s.nn == 0 { return .Null }
+            if s.use_f { .Float(s.sum_f) } else { .Int(s.sum_i) }
+        }
+        .Avg => {
+            if s.nn == 0 { return .Null }
+            let tot = if s.use_f { s.sum_f } else { s.sum_i.to_f64() }
+            .Float(tot / s.nn.to_f64())
+        }
+        .Min => s.min.clone()
+        .Max => s.max.clone()
+    }
+}
+
+pub struct GRow {
+    pub keys: Vec<Value>
+    pub slots: Vec<AggSlot>
+}
+
+pub fn empty_slots(kinds: Vec<(AggKind, u64)>) -> Vec<AggSlot> {
+    let out: Vec<AggSlot> = []
+    for k in kinds {
+        out.push(AggSlot.empty(k.0, k.1))
+    }
+    out
+}
+
+pub fn eval_value(e: Expr, row: Vec<Value>, table_row: Vec<Value>) -> Value fails { Error } {
+    match e {
+        .Col { .. } => fail err("sql: unbound column in eval")
+        .Star { .. } => fail err("sql: * cannot be evaluated as a scalar")
+        .Lit(v) => v.clone()
+        .CountAll => fail err("sql: aggregate in scalar eval")
+        .Count(_) => fail err("sql: aggregate in scalar eval")
+        .CountDistinct(_) => fail err("sql: aggregate in scalar eval")
+        .Sum(_) => fail err("sql: aggregate in scalar eval")
+        .Avg(_) => fail err("sql: aggregate in scalar eval")
+        .Min(_) => fail err("sql: aggregate in scalar eval")
+        .Max(_) => fail err("sql: aggregate in scalar eval")
+        .Not(x) => {
+            let t = eval_pred(x.get(), row, table_row)?
+            if t is .None { .Null } else if t is .Some(true) { .Int(0) } else { .Int(1) }
+        }
+        .Neg(x) => neg_value(eval_value(x.get(), row, table_row)?)?
+        .And(a, b) => {
+            let x = eval_pred(a.get(), row, table_row)?
+            let y = eval_pred(b.get(), row, table_row)?
+            bool3_and(x, y)
+        }
+        .Or(a, b) => {
+            let x = eval_pred(a.get(), row, table_row)?
+            let y = eval_pred(b.get(), row, table_row)?
+            bool3_or(x, y)
+        }
+        .Add(a, b) => arith(eval_value(a.get(), row, table_row)?, eval_value(b.get(), row, table_row)?, 0)?
+        .Sub(a, b) => arith(eval_value(a.get(), row, table_row)?, eval_value(b.get(), row, table_row)?, 1)?
+        .Mul(a, b) => arith(eval_value(a.get(), row, table_row)?, eval_value(b.get(), row, table_row)?, 2)?
+        .Div(a, b) => arith(eval_value(a.get(), row, table_row)?, eval_value(b.get(), row, table_row)?, 3)?
+        .Cmp(op, a, b) => {
+            let t = cmp_pred(op, eval_value(a.get(), row, table_row)?, eval_value(b.get(), row, table_row)?)
+            if t is .None { .Null } else if t is .Some(true) { .Int(1) } else { .Int(0) }
+        }
+        .IsNull { inner, not } => {
+            let v = eval_value(inner.get(), row, table_row)?
+            let n = v is .Null
+            if not { if n { .Int(0) } else { .Int(1) } } else { if n { .Int(1) } else { .Int(0) } }
+        }
+        .Like { inner, pat, kind } => {
+            let v = eval_value(inner.get(), row, table_row)?
+            if v is .Null { return .Null }
+            let s = value_raw_text(v)
+            let needle = like_needle(pat, kind)
+            if like_match(s, needle, kind) { .Int(1) } else { .Int(0) }
+        }
+    }
+}
+
+// Bound column: Col is rewritten to Lit of a sentinel? Better: use a parallel bound form.
+// We resolve columns to indexes before eval via BindEnv.
+
+pub struct BindEnv {
+    pub left_alias: str
+    pub left: Schema
+    pub right_alias: str
+    pub right: Option<Schema>
+}
+
+pub fn resolve_col(env: BindEnv, table: str, name: str, quoted: bool) -> (u8, u64) fails { Error } {
+    if table.len() == 0 {
+        let l = col_index(env.left, name, quoted)
+        let r: Option<u64> = .None
+        if env.right is .Some(rs) {
+            r = col_index(rs, name, quoted)
+        }
+        if l is .Some(i) && r is .Some(_) { fail err("sql: ambiguous column ${name}") }
+        if l is .Some(i) { return (0, i) }
+        if r is .Some(i) { return (1, i) }
+        fail err("sql: unknown column ${name}")
+    }
+    if ascii_eq_ci(table, env.left_alias) || table == env.left_alias {
+        if col_index(env.left, name, quoted) is .Some(i) { return (0, i) }
+        fail err("sql: unknown column ${table}.${name}")
+    }
+    if env.right is .Some(rs) && (ascii_eq_ci(table, env.right_alias) || table == env.right_alias) {
+        if col_index(rs, name, quoted) is .Some(i) { return (1, i) }
+        fail err("sql: unknown column ${table}.${name}")
+    }
+    fail err("sql: unknown table ${table}")
+}
+
+pub fn col_value(side: u8, idx: u64, left_row: Vec<Value>, right_row: Vec<Value>) -> Value {
+    if side == 0 {
+        if idx < left_row.len() { left_row[idx].clone() } else { .Null }
+    } else {
+        if idx < right_row.len() { right_row[idx].clone() } else { .Null }
+    }
+}
+
+pub fn eval_bound(e: Expr, env: BindEnv, left_row: Vec<Value>, right_row: Vec<Value>) -> Value fails { Error } {
+    match e {
+        .Col { table, name, quoted } => {
+            let r = resolve_col(env, table, name, quoted)?
+            col_value(r.0, r.1, left_row, right_row)
+        }
+        .Star { .. } => fail err("sql: * cannot be evaluated as a scalar")
+        .Lit(v) => v.clone()
+        .CountAll => fail err("sql: aggregate used as a scalar")
+        .Count(_) => fail err("sql: aggregate used as a scalar")
+        .CountDistinct(_) => fail err("sql: aggregate used as a scalar")
+        .Sum(_) => fail err("sql: aggregate used as a scalar")
+        .Avg(_) => fail err("sql: aggregate used as a scalar")
+        .Min(_) => fail err("sql: aggregate used as a scalar")
+        .Max(_) => fail err("sql: aggregate used as a scalar")
+        .Not(x) => {
+            let t = pred_bound(x.get(), env, left_row, right_row)?
+            if t is .None { .Null } else if t is .Some(true) { .Int(0) } else { .Int(1) }
+        }
+        .Neg(x) => neg_value(eval_bound(x.get(), env, left_row, right_row)?)?
+        .And(a, b) => bool3_and(pred_bound(a.get(), env, left_row, right_row)?, pred_bound(b.get(), env, left_row, right_row)?)
+        .Or(a, b) => bool3_or(pred_bound(a.get(), env, left_row, right_row)?, pred_bound(b.get(), env, left_row, right_row)?)
+        .Add(a, b) => arith(eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?, 0)?
+        .Sub(a, b) => arith(eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?, 1)?
+        .Mul(a, b) => arith(eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?, 2)?
+        .Div(a, b) => arith(eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?, 3)?
+        .Cmp(op, a, b) => {
+            let t = cmp_pred(op, eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?)
+            if t is .None { .Null } else if t is .Some(true) { .Int(1) } else { .Int(0) }
+        }
+        .IsNull { inner, not } => {
+            let v = eval_bound(inner.get(), env, left_row, right_row)?
+            let n = v is .Null
+            if not { if n { .Int(0) } else { .Int(1) } } else { if n { .Int(1) } else { .Int(0) } }
+        }
+        .Like { inner, pat, kind } => {
+            let v = eval_bound(inner.get(), env, left_row, right_row)?
+            if v is .Null { return .Null }
+            let needle = like_needle(pat, kind)
+            if like_match(value_raw_text(v), needle, kind) { .Int(1) } else { .Int(0) }
+        }
+    }
+}
+
+pub fn pred_bound(e: Expr, env: BindEnv, left_row: Vec<Value>, right_row: Vec<Value>) -> Option<bool> fails { Error } {
+    match e {
+        .And(a, b) => {
+            let x = pred_bound(a.get(), env, left_row, right_row)?
+            let y = pred_bound(b.get(), env, left_row, right_row)?
+            match (x, y) {
+                (.Some(false), _) => .Some(false)
+                (_, .Some(false)) => .Some(false)
+                (.Some(true), .Some(true)) => .Some(true)
+                _ => .None
+            }
+        }
+        .Or(a, b) => {
+            let x = pred_bound(a.get(), env, left_row, right_row)?
+            let y = pred_bound(b.get(), env, left_row, right_row)?
+            match (x, y) {
+                (.Some(true), _) => .Some(true)
+                (_, .Some(true)) => .Some(true)
+                (.Some(false), .Some(false)) => .Some(false)
+                _ => .None
+            }
+        }
+        .Not(x) => {
+            let t = pred_bound(x.get(), env, left_row, right_row)?
+            if t is .None { .None } else if t is .Some(true) { .Some(false) } else { .Some(true) }
+        }
+        .Cmp(op, a, b) => cmp_pred(op, eval_bound(a.get(), env, left_row, right_row)?, eval_bound(b.get(), env, left_row, right_row)?)
+        .IsNull { inner, not } => {
+            let v = eval_bound(inner.get(), env, left_row, right_row)?
+            let n = v is .Null
+            if not { .Some(!n) } else { .Some(n) }
+        }
+        .Like { inner, pat, kind } => {
+            let v = eval_bound(inner.get(), env, left_row, right_row)?
+            if v is .Null { return .None }
+            let needle = like_needle(pat, kind)
+            .Some(like_match(value_raw_text(v), needle, kind))
+        }
+        _ => {
+            let v = eval_bound(e, env, left_row, right_row)?
+            if v is .Null { .None } else { .Some(truthy(v)) }
+        }
+    }
+}
+
+priv fn truthy(v: Value) -> bool {
+    match v {
+        .Null => false
+        .Int(n) => n != 0
+        .Float(x) => x != 0.0 && !std.f64.is_nan(x)
+        .Str(s) => s.len() > 0
+        .Date(_) => true
+    }
+}
+
+priv fn bool3_and(a: Option<bool>, b: Option<bool>) -> Value {
+    match (a, b) {
+        (.Some(false), _) => .Int(0)
+        (_, .Some(false)) => .Int(0)
+        (.Some(true), .Some(true)) => .Int(1)
+        _ => .Null
+    }
+}
+
+priv fn bool3_or(a: Option<bool>, b: Option<bool>) -> Value {
+    match (a, b) {
+        (.Some(true), _) => .Int(1)
+        (_, .Some(true)) => .Int(1)
+        (.Some(false), .Some(false)) => .Int(0)
+        _ => .Null
+    }
+}
+
+priv fn cmp_pred(op: CmpOp, a: Value, b: Value) -> Option<bool> {
+    if a is .Null || b is .Null { return .None }
+    let o = cmp_value(a, b)
+    match op {
+        .Eq => .Some(o is .Equal)
+        .Ne => .Some(!(o is .Equal))
+        .Lt => .Some(o is .Less)
+        .Le => .Some(o is .Less || o is .Equal)
+        .Gt => .Some(o is .Greater)
+        .Ge => .Some(o is .Greater || o is .Equal)
+    }
+}
+
+priv fn neg_value(v: Value) -> Value fails { Error } {
+    match v {
+        .Null => .Null
+        .Int(n) => {
+            try { .Int(std.i64.checked_neg(n)?) } catch { std.Overflow {} => fail err("integer overflow") }
+        }
+        .Float(x) => .Float(0.0 - x)
+        _ => fail err("sql: cannot negate this value")
+    }
+}
+
+priv fn arith(a: Value, b: Value, op: u8) -> Value fails { Error } {
+    if a is .Null || b is .Null { return .Null }
+    if a is .Float(_) || b is .Float(_) || op == 3 {
+        let x = as_f64(a)?
+        let y = as_f64(b)?
+        if op == 0 { return .Float(x + y) }
+        if op == 1 { return .Float(x - y) }
+        if op == 2 { return .Float(x * y) }
+        return .Float(x / y)
+    }
+    if a is .Int(x) && b is .Int(y) {
+        try {
+            if op == 0 { return .Int(std.i64.checked_add(x, y)?) }
+            if op == 1 { return .Int(std.i64.checked_sub(x, y)?) }
+            if op == 2 { return .Int(std.i64.checked_mul(x, y)?) }
+            return Value.Float(x.to_f64() / y.to_f64())
+        } catch {
+            std.Overflow {} => fail err("integer overflow")
+        }
+    }
+    fail err("sql: unsupported arithmetic types")
+}
+
+priv fn as_f64(v: Value) -> f64 fails { Error } {
+    match v {
+        .Int(n) => n.to_f64()
+        .Float(x) => x
+        .Date(d) => d.to_i64().to_f64()
+        _ => fail err("sql: cannot convert to double")
+    }
+}
+
+// unused leftover from an earlier draft
+priv fn eval_pred(_e: Expr, _row: Vec<Value>, _t: Vec<Value>) -> Option<bool> fails { Error } {
+    fail err("internal")
+}
+
+pub fn expand_selects(q: Query, env: BindEnv) -> Vec<SelectItem> fails { Error } {
+    let out: Vec<SelectItem> = []
+    for it in q.selects {
+        match it.expr {
+            .Star { table } => {
+                if table.len() == 0 || ascii_eq_ci(table, env.left_alias) {
+                    let i: u64 = 0
+                    while i < env.left.names.len() {
+                        out.push(SelectItem {
+                            expr: .Col { table: env.left_alias.clone(), name: env.left.names[i].clone(), quoted: true },
+                            alias: env.left.names[i].clone(),
+                        })
+                        i += 1
+                    }
+                }
+                if env.right is .Some(rs) && (table.len() == 0 || ascii_eq_ci(table, env.right_alias)) {
+                    let i: u64 = 0
+                    while i < rs.names.len() {
+                        out.push(SelectItem {
+                            expr: .Col { table: env.right_alias.clone(), name: rs.names[i].clone(), quoted: true },
+                            alias: rs.names[i].clone(),
+                        })
+                        i += 1
+                    }
+                }
+                if table.len() != 0 && !ascii_eq_ci(table, env.left_alias) && !(env.right is .Some(_) && ascii_eq_ci(table, env.right_alias)) {
+                    fail err("sql: unknown table ${table} in *")
+                }
+            }
+            _ => { out.push(it.clone()) }
+        }
+    }
+    out
+}
+
+pub fn collect_aggs(e: Expr, mut out: Vec<(AggKind, Expr)>) {
+    match e {
+        .CountAll => out.push((.CountAll, e.clone()))
+        .Count(x) => out.push((.Count, x.get()))
+        .CountDistinct(x) => out.push((.CountD, x.get()))
+        .Sum(x) => out.push((.Sum, x.get()))
+        .Avg(x) => out.push((.Avg, x.get()))
+        .Min(x) => out.push((.Min, x.get()))
+        .Max(x) => out.push((.Max, x.get()))
+        .Not(x) => collect_aggs(x.get(), mut out)
+        .Neg(x) => collect_aggs(x.get(), mut out)
+        .And(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Or(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Add(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Sub(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Mul(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Div(a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .Cmp(_, a, b) => { collect_aggs(a.get(), mut out); collect_aggs(b.get(), mut out) }
+        .IsNull { inner, .. } => collect_aggs(inner.get(), mut out)
+        .Like { inner, .. } => collect_aggs(inner.get(), mut out)
+        _ => {}
+    }
+}
+
+pub fn materialize_row(buf: [u8], mut spans: Vec<Span>, schema: Schema, needed: Vec<bool>) -> Vec<Value> fails { Error } {
+    let row: Vec<Value> = []
+    let i: u64 = 0
+    let n = schema.types.len()
+    pad_row(mut spans, n, if spans.len() > 0 { spans[spans.len() - 1].end } else { 0 })
+    while i < n {
+        if i < needed.len() && needed[i] && i < spans.len() {
+            row.push(parse_value(buf, spans[i], schema.types[i])?)
+        } else {
+            row.push(.Null)
+        }
+        i += 1
+    }
+    row
+}
+
+pub fn needed_mask(env: BindEnv, exprs: Vec<Expr>, extra: Vec<Expr>) -> (Vec<bool>, Vec<bool>) {
+    let left = Vec.filled(env.left.types.len(), false)
+    let rn = if env.right is .Some(rs) { rs.types.len() } else { 0 }
+    let right = Vec.filled(rn, false)
+    for e in exprs { mark_needed(e, env, mut left, mut right) }
+    for e in extra { mark_needed(e, env, mut left, mut right) }
+    (left, right)
+}
+
+priv fn mark_needed(e: Expr, env: BindEnv, mut left: Vec<bool>, mut right: Vec<bool>) {
+    match e {
+        .Col { table, name, quoted } => {
+            try {
+                let r = resolve_col(env, table, name, quoted)?
+                if r.0 == 0 {
+                    if r.1 < left.len() { left[r.1] = true }
+                } else if r.1 < right.len() { right[r.1] = true }
+            } catch {
+                Error { .. } => {}
+            }
+        }
+        .Count(x) => mark_needed(x.get(), env, mut left, mut right)
+        .CountDistinct(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Sum(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Avg(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Min(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Max(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Not(x) => mark_needed(x.get(), env, mut left, mut right)
+        .Neg(x) => mark_needed(x.get(), env, mut left, mut right)
+        .And(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Or(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Add(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Sub(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Mul(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Div(a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .Cmp(_, a, b) => { mark_needed(a.get(), env, mut left, mut right); mark_needed(b.get(), env, mut left, mut right) }
+        .IsNull { inner, .. } => mark_needed(inner.get(), env, mut left, mut right)
+        .Like { inner, .. } => mark_needed(inner.get(), env, mut left, mut right)
+        .Star { .. } => {
+            let i: u64 = 0
+            while i < left.len() { left[i] = true; i += 1 }
+            let j: u64 = 0
+            while j < right.len() { right[j] = true; j += 1 }
+        }
+        _ => {}
+    }
+}
+
+priv fn agg_col_index(e: Expr, env: BindEnv) -> u64 fails { Error } {
+    match e {
+        .Col { table, name, quoted } => {
+            let r = resolve_col(env, table, name, quoted)?
+            if r.0 != 0 { fail err("sql: aggregate on the right table is unsupported in this build") }
+            r.1
+        }
+        .Lit(_) => std.u64.MAX
+        _ => fail err("sql: aggregate argument must be a column")
+    }
+}
+
+pub fn plan_aggs(selects: Vec<SelectItem>, having: Option<Expr>, env: BindEnv) -> Vec<(AggKind, u64)> fails { Error } {
+    let tmp: Vec<(AggKind, Expr)> = []
+    for it in selects { collect_aggs(it.expr, mut tmp) }
+    if having is .Some(h) { collect_aggs(h, mut tmp) }
+    let out: Vec<(AggKind, u64)> = []
+    for a in tmp {
+        if a.0 is .CountAll {
+            out.push((.CountAll, std.u64.MAX))
+        } else {
+            out.push((a.0, agg_col_index(a.1, env)?))
+        }
+    }
+    out
+}
+
+pub fn group_key(exprs: Vec<Expr>, env: BindEnv, left_row: Vec<Value>, right_row: Vec<Value>) -> (Vec<u8>, Vec<Value>) fails { Error } {
+    let vals: Vec<Value> = []
+    let key = std.bytes.Bytes.new()
+    for e in exprs {
+        let v = eval_bound(e, env, left_row, right_row)?
+        vals.push(v.clone())
+        let enc = encode_value(v)
+        key.push_bytes(enc.view_of())
+        key.push_byte(0x1F)
+    }
+    (key.into_vec(), vals)
+}
+
+pub fn where_ok(q: Query, env: BindEnv, left_row: Vec<Value>, right_row: Vec<Value>) -> bool fails { Error } {
+    if q.where_e is .Some(e) {
+        let t = pred_bound(e, env, left_row, right_row)?
+        t is .Some(true)
+    } else {
+        true
+    }
+}
+
+pub fn rows_to_csv(header: Vec<str>, rows: Vec<Vec<Value>>) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < header.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str(csv_quote_if_needed(header[i]))
+        i += 1
+    }
+    b.push_byte('\n')
+    for row in rows {
+        let j: u64 = 0
+        while j < row.len() {
+            if j > 0 { b.push_byte(',') }
+            match row[j] {
+                .Null => {}
+                .Str(s) => b.push_str(csv_quote_if_needed(s))
+                _ => b.push_str(value_to_csv(row[j].clone()))
+            }
+            j += 1
+        }
+        b.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn keys_to_row(group_by: Vec<Expr>, env: BindEnv, keys: Vec<Value>) -> Vec<Value> {
+    let n = env.left.types.len()
+    let row = Vec.filled(n, Value.Null)
+    let i: u64 = 0
+    while i < group_by.len() && i < keys.len() {
+        match group_by[i] {
+            .Col { table, name, quoted } => {
+                try {
+                    let r = resolve_col(env, table, name, quoted)?
+                    if r.0 == 0 && r.1 < row.len() {
+                        row[r.1] = keys[i].clone()
+                    }
+                } catch {
+                    Error { .. } => {}
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    row
+}
+
+priv fn fast_count_csv(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], nthreads: u64) -> Option<str> needs { std.tasks.Tasks } {
+    if q.where_e is .Some(_) { return .None }
+    if q.group_by.len() > 0 { return .None }
+    if q.join is .Some(_) { return .None }
+    if selects.len() != 1 { return .None }
+    if !(selects[0].expr is .CountAll) { return .None }
+    let n = try {
+        if nthreads <= 1 {
+            count_data_rows(buf, env.left.body_start)?
+        } else {
+            let ranges = chunk_ranges(buf, env.left.body_start, nthreads)?
+            let parts = std.tasks.par_map(ranges, { r => count_records_range(buf, r.0, r.1) })
+            let t: u64 = 0
+            for p in parts { t += p }
+            t
+        }
+    } catch {
+        Error { .. } => return .None
+    }
+    .Some(emit_count_csv(selects[0].alias, n))
+}
+
+pub fn exec_buffers(q: Query, left_alias: str, left_buf: [u8], right: Option<(str, [u8])>, threads: u64, explicit: Map<str, ColType>, infer_rows: u64, has_header: bool) -> str needs { std.tasks.Tasks } fails { Error } {
+    let left_schema = infer_schema(left_buf, has_header, infer_rows, explicit)?
+    let right_schema: Option<Schema> = .None
+    let right_alias = ""
+    let right_buf: [u8] = b""
+    let has_right = false
+    if right is .Some(pair) {
+        right_alias = pair.0.clone()
+        right_buf = pair.1
+        right_schema = .Some(infer_schema(right_buf, has_header, infer_rows, explicit)?)
+        has_right = true
+    }
+    let env = BindEnv {
+        left_alias: left_alias.clone(),
+        left: left_schema.clone(),
+        right_alias: right_alias.clone(),
+        right: right_schema.clone(),
+    }
+    let selects = expand_selects(q, env)?
+    let has_agg = false
+    for it in selects {
+        if expr_is_agg(it.expr) { has_agg = true }
+    }
+    if q.group_by.len() > 0 { has_agg = true }
+    let extra: Vec<Expr> = []
+    if q.where_e is .Some(w) { extra.push(w.clone()) }
+    if q.join is .Some(j) {
+        extra.push(j.left.clone())
+        extra.push(j.right.clone())
+    }
+    for g in q.group_by { extra.push(g.clone()) }
+    if q.having is .Some(h) { extra.push(h.clone()) }
+    for o in q.order_by { extra.push(o.expr.clone()) }
+    let sel_e: Vec<Expr> = []
+    for it in selects { sel_e.push(it.expr.clone()) }
+    let mask = needed_mask(env, sel_e, extra)
+    let nthreads = if threads == 0 { std.tasks.Tasks.width() } else { threads }
+    if nthreads < 1 { nthreads = 1 }
+    if try_fast_buf(q, selects, env, left_buf, right_buf, has_right, nthreads)? is .Some(s) {
+        return s
+    }
+    if has_right {
+        return exec_join(q, selects, env, left_buf, right_buf, mask.0, mask.1, has_header, has_agg)?
+    }
+    if has_agg {
+        if !has_right {
+            if fast_count_csv(q, selects, env, left_buf, nthreads) is .Some(s) { return s }
+        }
+        return exec_agg(q, selects, env, left_buf, mask.0, nthreads, has_header)?
+    }
+    exec_scan(q, selects, env, left_buf, mask.0, nthreads, has_header)?
+}
+
+priv fn topn_insert(ords: Vec<Order>, env: BindEnv, mut best: Vec<Vec<Value>>, move row: Vec<Value>, lim: u64) fails { Error } {
+    if lim == 0 { return }
+    if best.len() < lim {
+        best.push(move row)
+        let i = best.len() - 1
+        while i > 0 {
+            let c = cmp_order(ords, env, best[i].clone(), best[i - 1].clone())?
+            if c is .Less {
+                let tmp = best[i].clone()
+                best[i] = best[i - 1].clone()
+                best[i - 1] = tmp
+                i -= 1
+            } else {
+                break
+            }
+        }
+        return
+    }
+    let last = best.len() - 1
+    let c = cmp_order(ords, env, row.clone(), best[last].clone())?
+    if !(c is .Less) { return }
+    best[last] = row
+    let i = last
+    while i > 0 {
+        let c2 = cmp_order(ords, env, best[i].clone(), best[i - 1].clone())?
+        if c2 is .Less {
+            let tmp = best[i].clone()
+            best[i] = best[i - 1].clone()
+            best[i - 1] = tmp
+            i -= 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn scan_topn_range(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, lo: u64, hi: u64, lim: u64) -> Vec<Vec<Value>> fails { Error } {
+    let empty_right: Vec<Value> = []
+    let spans: Vec<Span> = []
+    let best: Vec<Vec<Value>> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = materialize_row(buf, mut spans, env.left, needed)?
+        if where_ok(q, env, row, empty_right)? {
+            topn_insert(q.order_by.clone(), env, mut best, move row, lim)?
+        }
+        pos = nxt ?? pos
+        if pos > hi { break }
+    }
+    best
+}
+
+priv fn scan_topn_range_res(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, lo: u64, hi: u64, lim: u64) -> Result<Vec<Vec<Value>>, Error> {
+    try { .Ok(scan_topn_range(q, env, buf, needed, lo, hi, lim)?) } catch { Error { msg } => .Err(Error { msg: msg.clone() }) }
+}
+
+priv fn exec_scan(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], needed: Vec<bool>, nthreads: u64, has_header: bool) -> str needs { std.tasks.Tasks } fails { Error } {
+    if q.order_by.len() > 0 && q.limit is .Some(_) {
+        let lim = q.limit ?? 0
+        let ranges = chunk_ranges(buf, env.left.body_start, nthreads)?
+        let best: Vec<Vec<Value>> = []
+        if nthreads <= 1 || ranges.len() <= 1 {
+            best = scan_topn_range(q, env, buf, needed, env.left.body_start, buf.len(), lim)?
+        } else {
+            let parts = std.tasks.par_map(ranges, { r =>
+                scan_topn_range_res(q, env, buf, needed, r.0, r.1, lim)
+            })
+            for p in move parts {
+                match move p {
+                    .Ok(chunk) => {
+                        for row in move chunk {
+                            topn_insert(q.order_by.clone(), env, mut best, move row, lim)?
+                        }
+                    }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        return finish_scan(q, selects, env, move best)?
+    }
+    let empty_right: Vec<Value> = []
+    let spans: Vec<Span> = []
+    let rows: Vec<Vec<Value>> = []
+    let ranges = chunk_ranges(buf, env.left.body_start, nthreads)?
+    if nthreads <= 1 || ranges.len() <= 1 {
+        let pos = env.left.body_start
+        loop {
+            let nxt = parse_record(buf, pos, mut spans)?
+            if nxt is .None { break }
+            let row = materialize_row(buf, mut spans, env.left, needed)?
+            if where_ok(q, env, row, empty_right)? {
+                rows.push(row)
+            }
+            pos = nxt ?? pos
+        }
+    } else {
+        let parts = std.tasks.par_map(ranges, { r =>
+            scan_range_res(q, selects, env, buf, needed, r.0, r.1)
+        })
+        for p in move parts {
+            match move p {
+                .Ok(chunk) => { for row in move chunk { rows.push(move row) } }
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+    }
+    finish_scan(q, selects, env, move rows)?
+}
+
+priv fn scan_range_res(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], needed: Vec<bool>, lo: u64, hi: u64) -> Result<Vec<Vec<Value>>, Error> {
+    try { .Ok(scan_range(q, selects, env, buf, needed, lo, hi)?) } catch { Error { msg } => .Err(Error { msg: msg.clone() }) }
+}
+
+priv fn agg_range_res(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, kinds: Vec<(AggKind, u64)>, lo: u64, hi: u64) -> Result<Vec<AggSlot>, Error> {
+    try {
+        let local = empty_slots(kinds)
+        agg_range(q, env, buf, needed, kinds, mut local, lo, hi)?
+        .Ok(local)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+priv fn group_range_res(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, kinds: Vec<(AggKind, u64)>, lo: u64, hi: u64) -> Result<Map<Vec<u8>, GRow>, Error> {
+    try {
+        let local: Map<Vec<u8>, GRow> = Map.new()
+        group_range(q, env, buf, needed, kinds, mut local, lo, hi)?
+        .Ok(local)
+    } catch {
+        Error { msg } => .Err(Error { msg: msg.clone() })
+    }
+}
+
+priv fn scan_range(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], needed: Vec<bool>, lo: u64, hi: u64) -> Vec<Vec<Value>> fails { Error } {
+    let empty_right: Vec<Value> = []
+    let spans: Vec<Span> = []
+    let rows: Vec<Vec<Value>> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = materialize_row(buf, mut spans, env.left, needed)?
+        if where_ok(q, env, row, empty_right)? {
+            rows.push(row)
+        }
+        pos = nxt ?? pos
+        if pos > hi { break }
+    }
+    rows
+}
+
+priv fn project_row(selects: Vec<SelectItem>, env: BindEnv, left_row: Vec<Value>, right_row: Vec<Value>) -> Vec<Value> fails { Error } {
+    let out: Vec<Value> = []
+    for it in selects {
+        out.push(eval_bound(it.expr, env, left_row, right_row)?)
+    }
+    out
+}
+
+priv fn take_limit(q: Query, move rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    if q.limit is .Some(n) && rows.len() > n {
+        let keep: Vec<Vec<Value>> = []
+        let i: u64 = 0
+        while i < n {
+            keep.push(rows[i].clone())
+            i += 1
+        }
+        keep
+    } else {
+        rows
+    }
+}
+
+priv fn finish_scan(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows: Vec<Vec<Value>>) -> str fails { Error } {
+    let sorted = if q.order_by.len() > 0 { sort_rows(q, env, move rows)? } else { rows }
+    let limited = take_limit(q, move sorted)
+    let empty_right: Vec<Value> = []
+    let out: Vec<Vec<Value>> = []
+    for row in limited {
+        out.push(project_row(selects, env, row, empty_right)?)
+    }
+    let header: Vec<str> = []
+    for it in selects { header.push(it.alias.clone()) }
+    rows_to_csv(header, out)
+}
+
+pub fn finish_rows(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows: Vec<Vec<Value>>) -> str fails { Error } {
+    let out = if q.order_by.len() > 0 {
+        sort_proj(q, selects, env, move rows)?
+    } else {
+        rows
+    }
+    let limited = take_limit(q, move out)
+    let header: Vec<str> = []
+    for it in selects { header.push(it.alias.clone()) }
+    rows_to_csv(header, limited)
+}
+
+priv fn eval_on_output(e: Expr, selects: Vec<SelectItem>, row: Vec<Value>) -> Option<Value> {
+    match e {
+        .Col { name, quoted, .. } => {
+            let i: u64 = 0
+            for it in selects {
+                let hit = if quoted { it.alias == name } else { ascii_eq_ci(it.alias, name) }
+                if hit {
+                    if i < row.len() { return .Some(row[i].clone()) }
+                    return .Some(Value.Null)
+                }
+                i += 1
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn sort_proj(q: Query, selects: Vec<SelectItem>, env: BindEnv, move rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> fails { Error } {
+    let ords = q.order_by.clone()
+    let n = rows.len()
+    let idx: Vec<u64> = []
+    let i: u64 = 0
+    while i < n {
+        idx.push(i)
+        i += 1
+    }
+    idx.sort_by({ (ia: u64, ib: u64) -> std.Ordering =>
+        cmp_order_proj(ords, selects, env, rows[ia].clone(), rows[ib].clone())?
+    })?
+    let out: Vec<Vec<Value>> = []
+    for k in idx {
+        out.push(rows[k].clone())
+    }
+    out
+}
+
+priv fn cmp_order_proj(ords: Vec<Order>, selects: Vec<SelectItem>, env: BindEnv, a: Vec<Value>, b: Vec<Value>) -> std.Ordering fails { Error } {
+    let empty: Vec<Value> = []
+    for o in ords {
+        let va = if eval_on_output(o.expr, selects, a) is .Some(v) { v } else { eval_bound(o.expr, env, a, empty)? }
+        let vb = if eval_on_output(o.expr, selects, b) is .Some(v) { v } else { eval_bound(o.expr, env, b, empty)? }
+        if va is .Null && vb is .Null { continue }
+        if va is .Null { return .Greater }
+        if vb is .Null { return .Less }
+        let c = cmp_value(va, vb)
+        if c is .Equal { continue }
+        if o.desc {
+            if c is .Less { return .Greater }
+            return .Less
+        }
+        return c
+    }
+    .Equal
+}
+
+priv fn sort_rows(q: Query, env: BindEnv, move rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> fails { Error } {
+    let ords = q.order_by.clone()
+    let n = rows.len()
+    if n <= 1 { return rows }
+    let empty: Vec<Value> = []
+    let keys: Vec<Vec<Value>> = []
+    let i: u64 = 0
+    while i < n {
+        let k: Vec<Value> = []
+        for o in ords {
+            k.push(eval_bound(o.expr, env, rows[i], empty)?)
+        }
+        keys.push(k)
+        i += 1
+    }
+    let idx: Vec<u64> = []
+    i = 0
+    while i < n {
+        idx.push(i)
+        i += 1
+    }
+    idx.sort_by({ (ia: u64, ib: u64) -> std.Ordering =>
+        cmp_key_vecs(ords, keys[ia], keys[ib])
+    })
+    let out: Vec<Vec<Value>> = []
+    for k in idx {
+        out.push(rows[k].clone())
+    }
+    out
+}
+
+priv fn cmp_key_vecs(ords: Vec<Order>, a: Vec<Value>, b: Vec<Value>) -> std.Ordering {
+    let i: u64 = 0
+    while i < ords.len() && i < a.len() && i < b.len() {
+        let va = a[i].clone()
+        let vb = b[i].clone()
+        if va is .Null && vb is .Null {
+            i += 1
+            continue
+        }
+        if va is .Null { return .Greater }
+        if vb is .Null { return .Less }
+        let c = cmp_value(va, vb)
+        if c is .Equal {
+            i += 1
+            continue
+        }
+        if ords[i].desc {
+            if c is .Less { return .Greater }
+            return .Less
+        }
+        return c
+    }
+    .Equal
+}
+
+priv fn cmp_order(ords: Vec<Order>, env: BindEnv, a: Vec<Value>, b: Vec<Value>) -> std.Ordering fails { Error } {
+    let empty: Vec<Value> = []
+    for o in ords {
+        let va = eval_bound(o.expr, env, a, empty)?
+        let vb = eval_bound(o.expr, env, b, empty)?
+        if va is .Null && vb is .Null { continue }
+        if va is .Null { return .Greater }
+        if vb is .Null { return .Less }
+        let c = cmp_value(va, vb)
+        if c is .Equal { continue }
+        if o.desc {
+            if c is .Less { return .Greater }
+            return .Less
+        }
+        return c
+    }
+    .Equal
+}
+
+priv fn exec_agg(q: Query, selects: Vec<SelectItem>, env: BindEnv, buf: [u8], needed: Vec<bool>, nthreads: u64, has_header: bool) -> str needs { std.tasks.Tasks } fails { Error } {
+    let kinds = plan_aggs(selects, q.having, env)?
+    let grouped = q.group_by.len() > 0
+    let ranges = chunk_ranges(buf, env.left.body_start, nthreads)?
+    if !grouped {
+        let slots = empty_slots(kinds)
+        if nthreads <= 1 || ranges.len() <= 1 {
+            agg_range(q, env, buf, needed, kinds, mut slots, env.left.body_start, buf.len())?
+        } else {
+            let parts = std.tasks.par_map(ranges, { r =>
+                agg_range_res(q, env, buf, needed, kinds, r.0, r.1)
+            })
+            for p in move parts {
+                match move p {
+                    .Ok(local) => {
+                        let i: u64 = 0
+                        while i < slots.len() && i < local.len() {
+                            merge_slot(mut slots[i], local[i].clone())?
+                            i += 1
+                        }
+                    }
+                    .Err(e) => fail err(e.msg.clone())
+                }
+            }
+        }
+        let empty_right: Vec<Value> = []
+        let dummy: Vec<Value> = []
+        let out_row = finish_select_aggs(selects, env, dummy, empty_right, slots)?
+        if q.having is .Some(h) {
+            if !(pred_bound(h, env, dummy, empty_right)? is .Some(true)) {
+                let header: Vec<str> = []
+                for it in selects { header.push(it.alias.clone()) }
+                return rows_to_csv(header, [])
+            }
+        }
+        let header: Vec<str> = []
+        for it in selects { header.push(it.alias.clone()) }
+        let mut_rows: Vec<Vec<Value>> = [out_row]
+        let ordered = if q.order_by.len() > 0 { sort_rows(q, env, move mut_rows)? } else { mut_rows }
+        let final_rows = if q.limit is .Some(n) && n == 0 { [] } else { ordered }
+        return rows_to_csv(header, final_rows)
+    }
+    let groups: Map<Vec<u8>, GRow> = Map.new()
+    if nthreads <= 1 || ranges.len() <= 1 {
+        group_range(q, env, buf, needed, kinds, mut groups, env.left.body_start, buf.len())?
+    } else {
+        let parts = std.tasks.par_map(ranges, { r =>
+            group_range_res(q, env, buf, needed, kinds, r.0, r.1)
+        })
+        for p in move parts {
+            match move p {
+                .Ok(local) => merge_groups(mut groups, local)?
+                .Err(e) => fail err(e.msg.clone())
+            }
+        }
+    }
+    let empty_right: Vec<Value> = []
+    let rows: Vec<Vec<Value>> = []
+    for g in groups.values() {
+        let dummy = keys_to_row(q.group_by, env, g.keys)
+        if q.having is .Some(h) {
+            if !(pred_having(h, selects, env, dummy, empty_right, g.slots)?) { continue }
+        }
+        rows.push(finish_select_aggs(selects, env, dummy, empty_right, g.slots)?)
+    }
+    finish_rows(q, selects, env, move rows)?
+}
+
+pub fn pred_having(h: Expr, selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> bool fails { Error } {
+    let t = pred_bound(rewrite_aggs(h, slots)?, env, keys, right)?
+    t is .Some(true)
+}
+
+priv fn rewrite_aggs(e: Expr, slots: Vec<AggSlot>) -> Expr fails { Error } {
+    match e {
+        .CountAll => .Lit(finish_slot(slots[0])?)
+        .Count(_) => .Lit(finish_slot(pick_kind(slots, .Count)?)?)
+        .CountDistinct(_) => .Lit(finish_slot(pick_kind(slots, .CountD)?)?)
+        .Sum(_) => .Lit(finish_slot(pick_kind(slots, .Sum)?)?)
+        .Avg(_) => .Lit(finish_slot(pick_kind(slots, .Avg)?)?)
+        .Min(_) => .Lit(finish_slot(pick_kind(slots, .Min)?)?)
+        .Max(_) => .Lit(finish_slot(pick_kind(slots, .Max)?)?)
+        .Not(x) => .Not(Box.new(rewrite_aggs(x.get(), slots)?))
+        .Neg(x) => .Neg(Box.new(rewrite_aggs(x.get(), slots)?))
+        .And(a, b) => .And(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Or(a, b) => .Or(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Add(a, b) => .Add(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Sub(a, b) => .Sub(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Mul(a, b) => .Mul(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Div(a, b) => .Div(Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .Cmp(op, a, b) => .Cmp(op, Box.new(rewrite_aggs(a.get(), slots)?), Box.new(rewrite_aggs(b.get(), slots)?))
+        .IsNull { inner, not } => .IsNull { inner: Box.new(rewrite_aggs(inner.get(), slots)?), not }
+        .Like { inner, pat, kind } => .Like { inner: Box.new(rewrite_aggs(inner.get(), slots)?), pat: pat.clone(), kind }
+        _ => e.clone()
+    }
+}
+
+priv fn pick_kind(slots: Vec<AggSlot>, k: AggKind) -> AggSlot fails { Error } {
+    for s in slots {
+        if s.kind == k { return s.clone() }
+    }
+    fail err("sql: missing aggregate for HAVING")
+}
+
+pub fn finish_select_aggs(selects: Vec<SelectItem>, env: BindEnv, keys: Vec<Value>, right: Vec<Value>, slots: Vec<AggSlot>) -> Vec<Value> fails { Error } {
+    let out: Vec<Value> = []
+    for it in selects {
+        if expr_is_agg(it.expr) {
+            out.push(eval_bound(rewrite_aggs(it.expr, slots)?, env, keys, right)?)
+        } else {
+            out.push(eval_bound(it.expr, env, keys, right)?)
+        }
+    }
+    out
+}
+
+priv fn agg_range(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, kinds: Vec<(AggKind, u64)>, mut slots: Vec<AggSlot>, lo: u64, hi: u64) fails { Error } {
+    let empty_right: Vec<Value> = []
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = materialize_row(buf, mut spans, env.left, needed)?
+        if where_ok(q, env, row, empty_right)? {
+            let i: u64 = 0
+            while i < slots.len() {
+                update_slot(mut slots[i], row)?
+                i += 1
+            }
+        }
+        pos = nxt ?? pos
+    }
+}
+
+priv fn group_range(q: Query, env: BindEnv, buf: [u8], needed: Vec<bool>, kinds: Vec<(AggKind, u64)>, mut groups: Map<Vec<u8>, GRow>, lo: u64, hi: u64) fails { Error } {
+    let empty_right: Vec<Value> = []
+    let spans: Vec<Span> = []
+    let pos = lo
+    loop {
+        if pos >= hi { break }
+        let nxt = parse_record(buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = materialize_row(buf, mut spans, env.left, needed)?
+        if where_ok(q, env, row, empty_right)? {
+            let gk = group_key(q.group_by, env, row, empty_right)?
+            let init = GRow { keys: gk.1.clone(), slots: empty_slots(kinds) }
+            let idx = groups.ensure(gk.0.clone(), init)
+            let vals = groups.values_view_mut()
+            let i: u64 = 0
+            while i < vals[idx].slots.len() {
+                update_slot(mut vals[idx].slots[i], row)?
+                i += 1
+            }
+        }
+        pos = nxt ?? pos
+    }
+}
+
+priv fn merge_groups(mut dst: Map<Vec<u8>, GRow>, src: Map<Vec<u8>, GRow>) fails { Error } {
+    for e in src.entries() {
+        let k = e.0
+        let g = e.1
+        if dst.index_of_slice_opt(k.view_of()) is .Some(idx) {
+            let vals = dst.values_view_mut()
+            let i: u64 = 0
+            while i < vals[idx].slots.len() && i < g.slots.len() {
+                merge_slot(mut vals[idx].slots[i], g.slots[i].clone())?
+                i += 1
+            }
+        } else {
+            dst.insert(k.clone(), g.clone())
+        }
+    }
+}
+
+priv fn exec_join(q: Query, selects: Vec<SelectItem>, env: BindEnv, left_buf: [u8], right_buf: [u8], need_l: Vec<bool>, need_r: Vec<bool>, has_header: bool, has_agg: bool) -> str fails { Error } {
+    let empty: Vec<Value> = []
+    if !(q.join is .Some(_)) { fail err("sql: missing join") }
+    let j = q.join ?? fail err("sql: missing join")
+    let build: Map<Vec<u8>, Vec<Vec<Value>>> = Map.new()
+    let spans: Vec<Span> = []
+    let pos = (env.right ?? fail err("sql: missing right schema")).body_start
+    let rschema = env.right ?? fail err("sql: missing right schema")
+    loop {
+        let nxt = parse_record(right_buf, pos, mut spans)?
+        if nxt is .None { break }
+        let row = materialize_row(right_buf, mut spans, rschema, need_r)?
+        let kv = eval_bound(j.right, env, empty, row)?
+        if !(kv is .Null) {
+            let key = encode_value(kv)
+            let idx = build.ensure(key.clone(), [])
+            let vals = build.values_view_mut()
+            vals[idx].push(row.clone())
+        }
+        pos = nxt ?? pos
+    }
+    let lpos = env.left.body_start
+    let rows: Vec<Vec<Value>> = []
+    let kinds = plan_aggs(selects, q.having, env)?
+    let groups: Map<Vec<u8>, GRow> = Map.new()
+    let slots = empty_slots(kinds)
+    loop {
+        let nxt = parse_record(left_buf, lpos, mut spans)?
+        if nxt is .None { break }
+        let lrow = materialize_row(left_buf, mut spans, env.left, need_l)?
+        let kv = eval_bound(j.left, env, lrow, empty)?
+        if !(kv is .Null) {
+            let key = encode_value(kv)
+            if build.get_cloned(key) is .Some(matches) {
+                for rrow in matches {
+                    if where_ok(q, env, lrow, rrow)? {
+                        if has_agg {
+                            if q.group_by.len() > 0 {
+                                let gk = group_key(q.group_by, env, lrow, rrow)?
+                                let init = GRow { keys: gk.1.clone(), slots: empty_slots(kinds) }
+                                let idx = groups.ensure(gk.0.clone(), init)
+                                let vals = groups.values_view_mut()
+                                let i: u64 = 0
+                                while i < vals[idx].slots.len() {
+                                    update_slot(mut vals[idx].slots[i], lrow)?
+                                    i += 1
+                                }
+                            } else {
+                                let i: u64 = 0
+                                while i < slots.len() {
+                                    update_slot(mut slots[i], lrow)?
+                                    i += 1
+                                }
+                            }
+                        } else {
+                            rows.push(project_row(selects, env, lrow, rrow)?)
+                        }
+                    }
+                }
+            }
+        }
+        lpos = nxt ?? lpos
+    }
+    if has_agg {
+        if q.group_by.len() > 0 {
+            let empty_right: Vec<Value> = []
+            let out: Vec<Vec<Value>> = []
+            for g in groups.values() {
+                out.push(finish_select_aggs(selects, env, g.keys, empty_right, g.slots)?)
+            }
+            return finish_rows(q, selects, env, move out)?
+        }
+        let dummy: Vec<Value> = []
+        let empty_right: Vec<Value> = []
+        let out_row = finish_select_aggs(selects, env, dummy, empty_right, slots)?
+        let header: Vec<str> = []
+        for it in selects { header.push(it.alias.clone()) }
+        return rows_to_csv(header, [out_row])
+    }
+    finish_rows(q, selects, env, move rows)?
+}
+
+pub fn exec_sql_mem(sql: str, tables: Vec<(str, Vec<u8>)>, threads: u64) -> str needs { std.tasks.Tasks } fails { Error } {
+    let q = parse_sql(sql)?
+    if tables.len() == 0 { fail err("no input table") }
+    let left_name = q.from.alias.clone()
+    let left_buf: Vec<u8> = tables[0].1.clone()
+    let found = false
+    for t in tables {
+        if ascii_eq_ci(t.0, q.from.alias) || ascii_eq_ci(t.0, q.from.name) || t.0 == q.from.path {
+            left_buf = t.1.clone()
+            found = true
+        }
+    }
+    if !found && tables.len() == 1 {
+        left_buf = tables[0].1.clone()
+        found = true
+    }
+    if !found { fail err("unknown table ${q.from.name}") }
+    let right_owned: Vec<u8> = []
+    let right_alias = ""
+    let has_right = false
+    if q.join is .Some(j) {
+        for t in tables {
+            if ascii_eq_ci(t.0, j.table.alias) || ascii_eq_ci(t.0, j.table.name) {
+                right_owned = t.1.clone()
+                right_alias = j.table.alias.clone()
+                has_right = true
+            }
+        }
+        if !has_right { fail err("unknown join table ${j.table.name}") }
+    }
+    let right: Option<(str, [u8])> = if has_right {
+        .Some((right_alias.clone(), right_owned.view_of()))
+    } else {
+        .None
+    }
+    let explicit: Map<str, ColType> = Map.new()
+    exec_buffers(q, left_name, left_buf.view_of(), right, threads, explicit, 4096, true)?
+}
+
+pub fn stem_of(path: str) -> str {
+    let s = path.clone()
+    let slash = s.find("/") catch { NotFound {} => 0 }
+    if slash > 0 || (s.len() > 0 && s.byte(0) == '/') {
+        let last: u64 = 0
+        let i: u64 = 0
+        let b: [u8] = s
+        while i < b.len() {
+            if b[i] == '/' { last = i + 1 }
+            i += 1
+        }
+        s = s[last..s.len()].clone()
+    }
+    if s.ends_with(".csv") || s.ends_with(".CSV") {
+        if s.len() > 4 { s[0..s.len() - 4].clone() } else { s }
+    } else {
+        s
+    }
+}

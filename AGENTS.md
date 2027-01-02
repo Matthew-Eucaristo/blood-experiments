@@ -13,7 +13,7 @@ A monorepo of independent [Blood](https://blood-lang.org) language experiments. 
 
 ## Speedup
 
-CLI tools, blood-raytracer, and blood-chess perft: `baseline_median / blood_median` (or `peer_median / blood_median`) wall time. A value above 1 means the Blood program finished sooner. Prefer like-with-like summaries: blood-ffmpeg geomeans without probe ops and without `channel_mix_51_stereo`, blood-grep selective geomeans, blood-raytracer four-scene geomean at 1 thread, blood-chess five-job perft geomean vs the C++ and Rust ports of the same generator.
+CLI tools, blood-raytracer, and blood-chess perft: `baseline_median / blood_median` (or `peer_median / blood_median`) wall time. A value above 1 means the Blood program finished sooner. Prefer like-with-like summaries: blood-ffmpeg geomeans without probe ops and without `channel_mix_51_stereo`, blood-grep selective geomeans, blood-raytracer four-scene geomean at 1 thread, blood-chess five-job perft geomean vs the C++ and Rust ports of the same generator, blood-csv geomean vs DuckDB CSV scan at 1 thread (not DuckDB-on-Parquet; never mix 1-thread and all-cores).
 
 HTTP: `blood_rps / peer_rps`. A value above 1 means Blood served more requests per second. Headlines are single-core, 64 connections. nginx JSON / echo / CPU run in njs; only plaintext, static, and churn are native-nginx comparisons.
 
@@ -21,4 +21,4 @@ Redis-compatible: `blood_ops / peer_ops`. A value above 1 means Blood served mor
 
 ## Builds
 
-A newer `blood` on PATH may refuse an older pin. Run `blood toolchain install X.Y.Z` (or `sh install.sh --version X.Y.Z`), then set `BLOOD_TOOLCHAIN` to the version in that project's `package.blood`. `blood build` without `--dev` is a release build; spell `--release` when matching a published binary. Do not add root-level ignore rules that match a project directory name (`blood-jq`, `blood-grep`, `blood-http`, `blood-redis`, `blood-raytracer`, `blood-chess`, …).
+A newer `blood` on PATH may refuse an older pin. Run `blood toolchain install X.Y.Z` (or `sh install.sh --version X.Y.Z`), then set `BLOOD_TOOLCHAIN` to the version in that project's `package.blood`. `blood build` without `--dev` is a release build; spell `--release` when matching a published binary. Do not add root-level ignore rules that match a project directory name (`blood-jq`, `blood-grep`, `blood-http`, `blood-redis`, `blood-raytracer`, `blood-chess`, `blood-csv`, …).
